@@ -1,0 +1,154 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Sonora server</title>
+<style>
+:root{color-scheme:dark;--bg:#0e1013;--card:#181b20;--line:#2a2f37;--text:#f2f4f7;--dim:#a3abb8;--accent:#ff8a4c;--bad:#ff6b6b}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font:15px/1.5 system-ui,sans-serif}
+main{max-width:860px;margin:0 auto;padding:24px 16px 64px}
+header{display:flex;align-items:center;gap:12px;margin-bottom:20px}
+h1{font-size:22px;margin:0;flex:1}h2{font-size:17px;margin:0 0 4px}
+p{margin:0 0 12px;color:var(--dim)}
+section,.box{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:18px;margin-bottom:16px}
+.box{max-width:400px;margin:10vh auto}
+label{display:block;margin:0 0 12px;color:var(--dim);font-size:13px}
+input:not([type=checkbox]),select{display:block;width:100%;margin-top:4px;padding:10px 12px;border-radius:8px;border:1px solid var(--line);background:var(--bg);color:var(--text);font:inherit}
+button{font:inherit;font-weight:600;border:0;border-radius:99px;padding:9px 18px;background:var(--accent);color:#1b0d04;cursor:pointer}
+button.quiet{background:transparent;color:var(--text);border:1px solid var(--line)}button.bad{color:var(--bad)}
+button:disabled{opacity:.5}:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.row{display:flex;align-items:center;gap:12px;padding:10px 0;border-top:1px solid var(--line);flex-wrap:wrap}
+.row>div{flex:1;min-width:180px;overflow-wrap:anywhere}.row small{display:block;color:var(--dim)}
+.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:12px}.stats b{display:block;font-size:24px}.stats span{color:var(--dim)}
+progress{width:100%;accent-color:var(--accent)}
+code{background:var(--bg);padding:8px 10px;border-radius:8px;display:block;overflow-wrap:anywhere;user-select:all}
+.err{color:var(--bad)}.check{display:flex;gap:8px;align-items:center;color:var(--text);font-size:15px}
+dialog{background:var(--card);color:var(--text);border:1px solid var(--line);border-radius:12px;width:min(520px,94vw);padding:20px}dialog::backdrop{background:#000a}
+.folders{max-height:240px;overflow:auto;border:1px solid var(--line);border-radius:8px;margin-bottom:12px}
+.folders button{display:block;width:100%;text-align:left;background:none;color:var(--text);border-radius:0;font-weight:400}.folders button:hover{background:var(--line)}
+.end{display:flex;gap:8px;justify-content:flex-end}
+</style>
+<main id="app"></main>
+<dialog id="dlg"></dialog>
+<script>
+"use strict";
+const $ = s => document.querySelector(s), app = $("#app"), dlg = $("#dlg");
+let token = localStorage.token, timer;
+// Builds elements with text nodes only, so names from files can never run as code.
+function el(tag, attrs, ...kids) {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs || {})) k.startsWith("on") ? e.addEventListener(k.slice(2), v) : v === true ? e[k] = true : v !== false && v != null && e.setAttribute(k, v);
+  e.append(...kids.flat().filter(k => k != null && k !== false)); return e;
+}
+async function api(method, path, body) {
+  const r = await fetch("/api/v1" + path, {method, headers: {...(token && {Authorization: "Bearer " + token}), ...(body && {"Content-Type": "application/json"})}, body: body && JSON.stringify(body)});
+  const t = await r.text(); let j = null; try { j = t ? JSON.parse(t) : null } catch {}
+  if (r.status === 401 && path !== "/login") { delete localStorage.token; token = null; start(); }
+  if (!r.ok) throw Error(j?.error || "The server did not accept that.");
+  return j;
+}
+function form(button, fields, submit) {
+  const err = el("p", {class: "err", role: "alert"});
+  return el("form", {onsubmit: async e => {
+    e.preventDefault(); const b = e.submitter; b.disabled = true; err.textContent = "";
+    try { await submit(Object.fromEntries(new FormData(e.target)), e.target) } catch (x) { err.textContent = x.message }
+    b.disabled = false;
+  }}, fields, err, el("div", {class: "end"}, dlg.open && el("button", {type: "button", class: "quiet", onclick: () => dlg.close()}, "Cancel"), el("button", {}, button)));
+}
+const field = (label, name, attrs) => el("label", {}, label, el("input", {name, required: true, ...attrs}));
+const size = b => b > 1e12 ? (b / 1e12).toFixed(1) + " TB" : b > 1e9 ? (b / 1e9).toFixed(1) + " GB" : (b / 1e6).toFixed(0) + " MB";
+const hours = ms => Math.round(ms / 36e5).toLocaleString() + " h";
+function open(title, build) { dlg.replaceChildren(el("h2", {}, title)); dlg.showModal(); dlg.append(...[build()].flat()); }
+
+async function start() {
+  clearInterval(timer);
+  const info = await api("GET", "/server");
+  document.title = info.name;
+  if (info.setupRequired || !token) return signIn(info);
+  const me = await api("GET", "/me");
+  if (!me.admin) return app.replaceChildren(el("div", {class: "box"}, el("h2", {}, "Signed in as " + me.name), el("p", {}, "Use the Sonora app to listen. Only administrators can change server settings."), el("button", {onclick: signOut}, "Sign out")));
+  dashboard();
+}
+function signIn(info) {
+  const first = info.setupRequired;
+  app.replaceChildren(el("div", {class: "box"}, el("h1", {}, first ? "Welcome to Sonora" : info.name),
+    el("p", {}, first ? "Name your server and make the administrator account." : "Sign in to manage this server."),
+    form(first ? "Set up server" : "Sign in", [
+      first && field("Server name", "server_name", {value: "Sonora"}),
+      field("User name", "username", {autocomplete: "username"}),
+      field(first ? "Password (at least 8 characters)" : "Password", "password", {type: "password", autocomplete: first ? "new-password" : "current-password", minlength: first ? 8 : null}),
+    ], async v => { token = localStorage.token = (await api("POST", first ? "/setup" : "/login", {...v, device: "Web interface"})).token; await start(); })));
+}
+async function signOut() { try { await api("POST", "/logout") } catch {} delete localStorage.token; token = null; start(); }
+
+function dashboard() {
+  const title = el("h1"), stats = el("div", {class: "stats"}), scan = el("div"), libs = el("div"), users = el("div"), remote = el("div");
+  app.replaceChildren(
+    el("header", {}, title, el("button", {class: "quiet", onclick: rename}, "Rename"), el("button", {class: "quiet", onclick: signOut}, "Sign out")),
+    el("section", {}, stats),
+    el("section", {}, el("h2", {}, "Libraries"), el("p", {}, "New and changed files are picked up on their own."), libs, scan,
+      el("div", {class: "end"}, el("button", {class: "quiet", onclick: () => api("POST", "/admin/scan").then(status)}, "Scan now"), el("button", {onclick: addLibrary}, "Add library"))),
+    el("section", {}, el("h2", {}, "Users"), users, el("div", {class: "end"}, el("button", {onclick: () => editUser()}, "Add user"))),
+    el("section", {}, el("h2", {}, "Remote access"), el("p", {}, "Listen away from home without port forwarding. The connection is encrypted between your device and this server. When a direct connection is not possible, it goes through a public relay that cannot read it."), remote));
+  let known = [], last = "", lastRemote = "";
+  async function rename() { open("Rename server", () => form("Save", [field("Server name", "name", {value: title.textContent})], async v => { await api("PUT", "/admin/settings", v); dlg.close(); status(); })); }
+  async function status() {
+    const s = await api("GET", "/admin/status"); title.textContent = s.name;
+    stats.replaceChildren(...[[s.tracks.toLocaleString(), "tracks"], [hours(s.durationMs), "of audio"], [size(s.bytes), "on disk"], [s.devices, "devices online"]].map(([b, t]) => el("div", {}, el("b", {}, b), el("span", {}, t))));
+    const c = s.scan;
+    scan.replaceChildren(...[
+      c.running && el("p", {}, c.total ? `Reading ${c.done.toLocaleString()} of ${c.total.toLocaleString()} files` : "Looking for changes"), c.running && el("progress", {max: c.total || 1, value: c.total ? c.done : null}),
+      !c.running && c.waveformsLeft > 0 && el("p", {}, `Preparing waveforms, ${c.waveformsLeft.toLocaleString()} left`),
+      c.errors.length > 0 && el("details", {}, el("summary", {class: "err"}, `${c.errors.length} problem${c.errors.length > 1 ? "s" : ""}`), c.errors.map(e => el("p", {}, e)))].filter(Boolean));
+    if (last !== c.running + "/" + s.tracks) { last = c.running + "/" + s.tracks; loadLibs(); }
+    const r = s.remote, now = JSON.stringify(r);
+    if (now !== lastRemote) {
+      lastRemote = now;
+      remote.replaceChildren(...[
+        el("label", {class: "check"}, el("input", {type: "checkbox", checked: r.enabled, onchange: async e => { e.target.disabled = true; try { await api("PUT", "/admin/settings", {remote: e.target.checked}) } catch (x) { alertText(x.message) } lastRemote = ""; status(); }}), "Allow remote access"),
+        r.enabled && r.error && el("p", {class: "err"}, r.error),
+        r.enabled && r.code && el("p", {}, r.reachable ? "Ready. Enter this code as the server address in the Sonora app:" : "Connecting to the relay. You can already copy the code:"), r.enabled && r.code && el("code", {}, r.code),
+        r.tailscale && el("p", {}, "Tailscale is running on this computer, so this address also works from your Tailscale devices:"), r.tailscale && el("code", {}, r.tailscale)].filter(Boolean));
+    }
+  }
+  const alertText = m => open("That did not work", () => [el("p", {}, m), el("div", {class: "end"}, el("button", {onclick: () => dlg.close()}, "Close"))]);
+  const confirmBox = (t, text, label, go) => open(t, () => [el("p", {}, text), form(label, [], async () => { await go(); dlg.close(); })]);
+  async function loadLibs() {
+    known = await api("GET", "/admin/libraries");
+    libs.replaceChildren(...known.map(l => el("div", {class: "row"}, el("div", {}, l.name, el("small", {}, `${l.kind === "music" ? "Music" : "Audiobooks"}, ${l.tracks.toLocaleString()} tracks, ${l.path}`)),
+      el("button", {class: "quiet bad", onclick: () => confirmBox(`Remove ${l.name}?`, "Your files stay on disk. Likes, playlist entries and listening history for these tracks are deleted.", "Remove library", async () => { await api("DELETE", "/admin/libraries/" + l.id); status(); loadLibs(); })}, "Remove"))));
+    if (!known.length) libs.replaceChildren(el("p", {}, "No libraries yet. Add the folder that holds your music."));
+  }
+  async function loadUsers() {
+    users.replaceChildren(...(await api("GET", "/admin/users")).map(u => el("div", {class: "row"}, el("div", {}, u.name, el("small", {}, (u.admin ? "Administrator" : u.allLibraries ? "All libraries" : `${u.libraries.length} libraries`) + (u.seen ? ", last seen " + new Date(u.seen).toLocaleString() : ", never signed in"))),
+      el("button", {class: "quiet", onclick: () => editUser(u)}, "Edit"),
+      el("button", {class: "quiet bad", onclick: () => confirmBox(`Remove ${u.name}?`, "Their playlists, likes and listening history are deleted.", "Remove user", async () => { await api("DELETE", "/admin/users/" + u.id); loadUsers(); })}, "Remove"))));
+  }
+  function editUser(u) {
+    open(u ? "Edit " + u.name : "Add user", () => {
+      const box = (name, label, on, value) => el("label", {class: "check"}, el("input", {type: "checkbox", name, checked: !!on, value: value ?? "on"}), label);
+      const pick = el("div", {hidden: u ? u.allLibraries : true}, known.map(l => box("lib", l.name, u?.libraries.includes(l.id), l.id)));
+      const all = box("all", "Can use all libraries", u ? u.allLibraries : true); all.firstChild.onchange = e => pick.hidden = e.target.checked;
+      return form(u ? "Save" : "Add user", [!u && field("User name", "name", {autocomplete: "off"}), field(u ? "New password (leave empty to keep)" : "Password (at least 8 characters)", "password", {type: "password", autocomplete: "new-password", minlength: 8, required: !u}), box("admin", "Administrator", u?.admin), all, pick],
+        async (v, f) => {
+          const b = {admin: !!v.admin, allLibraries: !!v.all, libraries: new FormData(f).getAll("lib").map(Number)};
+          if (v.password) b.password = v.password; if (!u) b.name = v.name;
+          await api(u ? "PUT" : "POST", "/admin/users" + (u ? "/" + u.id : ""), b); dlg.close(); loadUsers();
+        });
+    });
+  }
+  function addLibrary() {
+    open("Add library", () => {
+      const path = field("Folder on the server", "path", {placeholder: "/music"}), input = path.lastChild, list = el("div", {class: "folders"});
+      const go = async p => { try { const r = await api("GET", "/admin/browse?path=" + encodeURIComponent(p)); if (p) input.value = r.path;
+        list.replaceChildren(...[r.parent != null && el("button", {type: "button", onclick: () => go(r.parent)}, "↑ Up"), ...r.folders.map(f => el("button", {type: "button", onclick: () => go(f.path)}, "📁 " + f.name))].filter(Boolean)) } catch (x) { list.replaceChildren(el("p", {class: "err"}, x.message)) } };
+      input.onchange = () => go(input.value); go("");
+      return form("Add library", [field("Name", "name", {value: "Music"}), el("label", {}, "Type", el("select", {name: "kind"}, el("option", {value: "music"}, "Music"), el("option", {value: "audiobook"}, "Audiobooks"))), path, list],
+        async v => { await api("POST", "/admin/libraries", v); dlg.close(); status(); loadLibs(); });
+    });
+  }
+  status(); loadUsers(); timer = setInterval(() => document.hidden || status().catch(() => {}), 2000);
+}
+start().catch(e => app.replaceChildren(el("p", {class: "err"}, e.message)));
+</script>

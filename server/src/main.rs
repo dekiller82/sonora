@@ -1,0 +1,107 @@
+mod api;
+mod db;
+mod hub;
+mod remote;
+mod scan;
+
+use anyhow::{Context, Result};
+use clap::Parser;
+use std::collections::HashMap;
+use std::net::SocketAddr;
+use std::path::PathBuf;
+use std::sync::mpsc::Sender;
+use std::sync::{Arc, Mutex};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+pub struct App {
+    pub dir: PathBuf,
+    pub port: u16,
+    pub db: db::Db,
+    pub hub: hub::Hub,
+    pub scan_tx: Sender<scan::Msg>,
+    pub scan_status: Mutex<scan::Status>,
+    pub wave_lock: Mutex<()>,
+    pub link_key: [u8; 32],
+    pub logins: Mutex<HashMap<String, (u32, i64)>>,
+    pub remote: remote::Remote,
+}
+
+/// Self-hosted music server. Everything except these two options is set in the web interface.
+#[derive(Parser)]
+#[command(version)]
+struct Args {
+    /// Folder for the database and artwork
+    #[arg(long, default_value = "sonora-data")]
+    data: PathBuf,
+    /// Address and port to listen on
+    #[arg(long, default_value = "0.0.0.0:4747")]
+    listen: SocketAddr,
+}
+
+pub fn now_ms() -> i64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64)
+}
+
+pub fn random_hex(bytes: usize) -> String {
+    hex::encode(&rand::random::<[u8; 32]>()[..bytes])
+}
+
+/// Reads a private key from the data folder, making it on the first run.
+pub fn secret(dir: &std::path::Path, name: &str) -> Result<[u8; 32]> {
+    let path = dir.join(name);
+    if let Ok(b) = std::fs::read(&path) {
+        return b.try_into().map_err(|_| anyhow::anyhow!("{} is damaged", path.display()));
+    }
+    let key: [u8; 32] = rand::random();
+    scan::write_atomic(&path, &key).with_context(|| format!("write {}", path.display()))?;
+    Ok(key)
+}
+
+#[tokio::main]
+async fn main() -> Result<()> {
+    use tracing_subscriber::prelude::*;
+    let filter = tracing_subscriber::filter::Targets::new()
+        .with_default(tracing::Level::ERROR)
+        .with_target("sonora_server", tracing::Level::INFO);
+    tracing_subscriber::registry().with(tracing_subscriber::fmt::layer()).with(filter).init();
+    let args = Args::parse();
+    std::fs::create_dir_all(args.data.join("art")).with_context(|| format!("create {}", args.data.display()))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&args.data, std::fs::Permissions::from_mode(0o700))?;
+    }
+    let listener =
+        tokio::net::TcpListener::bind(args.listen).await.with_context(|| format!("cannot listen on {}", args.listen))?;
+    let port = listener.local_addr()?.port();
+    let (scan_tx, scan_rx) = std::sync::mpsc::channel();
+    let app = Arc::new(App {
+        db: db::Db::open(&args.data.join("sonora.db"))?,
+        link_key: secret(&args.data, "link.key")?,
+        remote: remote::Remote::default(),
+        dir: args.data,
+        port,
+        hub: Default::default(),
+        scan_tx,
+        scan_status: Default::default(),
+        wave_lock: Default::default(),
+        logins: Default::default(),
+    });
+    if app.db.setting("server_id").is_none() {
+        app.db.set_setting("server_id", &random_hex(8))?;
+    }
+    let scanner = app.clone();
+    std::thread::Builder::new().name("scanner".into()).spawn(move || scan::run(scanner, scan_rx))?;
+    if app.db.setting("remote").as_deref() == Some("1") {
+        let app = app.clone();
+        tokio::spawn(async move { remote::start(app).await });
+    }
+    tracing::info!("Sonora {} is ready: open http://localhost:{port} to set it up", env!("CARGO_PKG_VERSION"));
+    axum::serve(listener, api::router(app.clone()).into_make_service_with_connect_info::<SocketAddr>())
+        .with_graceful_shutdown(async {
+            let _ = tokio::signal::ctrl_c().await;
+        })
+        .await?;
+    remote::stop(&app).await;
+    Ok(())
+}

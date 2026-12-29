@@ -1,0 +1,466 @@
+use crate::{App, db::next_rev, now_ms, random_hex};
+use anyhow::{Context, Result, anyhow, bail};
+use lofty::config::ParseOptions;
+use lofty::file::{AudioFile, FileType, TaggedFileExt};
+use lofty::picture::PictureType;
+use lofty::probe::Probe;
+use lofty::tag::ItemKey;
+use notify::{RecursiveMode, Watcher};
+use rusqlite::{OptionalExtension, params};
+use serde::Serialize;
+use sha2::{Digest, Sha256};
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::mpsc::{Receiver, RecvTimeoutError, TryRecvError};
+use std::time::{Duration, UNIX_EPOCH};
+
+pub enum Msg {
+    Scan,
+    Changed,
+}
+
+#[derive(Clone, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Status {
+    pub running: bool,
+    pub done: usize,
+    pub total: usize,
+    pub updated: usize,
+    pub removed: usize,
+    pub waveforms_left: usize,
+    pub finished_at: i64,
+    pub errors: Vec<String>,
+}
+
+pub struct Library {
+    pub id: i64,
+    pub name: String,
+    pub path: PathBuf,
+}
+
+pub fn libraries(app: &App) -> Result<Vec<Library>> {
+    let c = app.db.lock();
+    let mut q = c.prepare("SELECT id,name,path FROM libraries ORDER BY name")?;
+    let rows = q.query_map([], |r| {
+        Ok(Library { id: r.get(0)?, name: r.get(1)?, path: PathBuf::from(r.get::<_, String>(2)?) })
+    })?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+/// Runs scans one at a time: at start, on request, after file changes, and every six hours.
+pub fn run(app: Arc<App>, rx: Receiver<Msg>) {
+    let mut watched: Vec<PathBuf> = Vec::new();
+    let mut _watcher = None;
+    loop {
+        scan_all(&app);
+        let roots: Vec<PathBuf> = libraries(&app).unwrap_or_default().into_iter().map(|l| l.path).collect();
+        if roots != watched {
+            _watcher = watch(&app, &roots);
+            watched = roots;
+        }
+        if !fill_waveforms(&app, &rx) {
+            loop {
+                match rx.recv_timeout(Duration::from_secs(6 * 3600)) {
+                    Ok(Msg::Changed) => settle(&rx),
+                    Ok(Msg::Scan) | Err(RecvTimeoutError::Timeout) => {}
+                    Err(RecvTimeoutError::Disconnected) => return,
+                }
+                break;
+            }
+        }
+    }
+}
+
+/// Waits until files stop changing, so half-copied albums are not indexed.
+fn settle(rx: &Receiver<Msg>) {
+    while matches!(rx.recv_timeout(Duration::from_secs(5)), Ok(Msg::Changed)) {}
+}
+
+fn watch(app: &Arc<App>, roots: &[PathBuf]) -> Option<notify::RecommendedWatcher> {
+    let tx = app.scan_tx.clone();
+    let mut w = notify::recommended_watcher(move |e: notify::Result<notify::Event>| {
+        if e.map_or(true, |e| !e.kind.is_access()) {
+            let _ = tx.send(Msg::Changed);
+        }
+    })
+    .map_err(|e| tracing::warn!("file watching unavailable, using timed scans: {e}"))
+    .ok()?;
+    for r in roots {
+        if let Err(e) = w.watch(r, RecursiveMode::Recursive) {
+            tracing::warn!("cannot watch {}, using timed scans: {e}", r.display());
+        }
+    }
+    Some(w)
+}
+
+fn report(app: &App, msg: String) {
+    tracing::warn!("scan: {msg}");
+    let mut s = app.scan_status.lock().unwrap();
+    if s.errors.len() < 200 {
+        s.errors.push(msg);
+    }
+}
+
+fn scan_all(app: &App) {
+    *app.scan_status.lock().unwrap() = Status { running: true, ..Default::default() };
+    match libraries(app) {
+        Ok(libs) => {
+            for l in libs {
+                if let Err(e) = scan_library(app, &l) {
+                    report(app, format!("{}: {e:#}", l.name));
+                }
+            }
+        }
+        Err(e) => report(app, format!("cannot read libraries: {e:#}")),
+    }
+    let mut s = app.scan_status.lock().unwrap();
+    s.running = false;
+    s.finished_at = now_ms();
+    let changed = s.updated + s.removed > 0;
+    drop(s);
+    if changed {
+        app.hub.library_changed();
+    }
+}
+
+struct Found {
+    rel: String,
+    path: PathBuf,
+    size: i64,
+    mtime: i64,
+}
+
+fn scan_library(app: &App, lib: &Library) -> Result<()> {
+    std::fs::read_dir(&lib.path).context("folder not readable, its tracks were left as they were")?;
+    let mut known: HashMap<String, (String, i64, i64, bool)> = HashMap::new();
+    {
+        let c = app.db.lock();
+        let mut q = c.prepare("SELECT relpath,id,size,mtime,missing FROM tracks WHERE library_id=?")?;
+        let mut rows = q.query([lib.id])?;
+        while let Some(r) = rows.next()? {
+            known.insert(r.get(0)?, (r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?));
+        }
+    }
+    let (mut seen, mut todo, mut complete) = (HashSet::new(), Vec::new(), true);
+    let walk = walkdir::WalkDir::new(&lib.path).follow_links(true).into_iter();
+    for entry in walk.filter_entry(|e| e.depth() == 0 || !e.file_name().to_string_lossy().starts_with('.')) {
+        let entry = match entry {
+            Ok(e) => e,
+            Err(e) => {
+                complete = false;
+                report(app, format!("{}: {e}", lib.name));
+                continue;
+            }
+        };
+        let ext = entry.path().extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+        if !entry.file_type().is_file() || !sonora_media::EXTENSIONS.contains(&ext.as_str()) {
+            continue;
+        }
+        let Some(rel) = entry.path().strip_prefix(&lib.path).ok().and_then(|p| p.to_str()) else {
+            report(app, format!("{}: file name is not valid Unicode", entry.path().display()));
+            continue;
+        };
+        let rel = rel.replace('\\', "/");
+        let Ok(meta) = std::fs::metadata(entry.path()) else {
+            complete = false;
+            continue;
+        };
+        let mtime = meta.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map_or(0, |d| d.as_millis() as i64);
+        let size = meta.len() as i64;
+        if !known.get(&rel).is_some_and(|k| !k.3 && k.1 == size && k.2 == mtime) {
+            todo.push(Found { rel: rel.clone(), path: entry.into_path(), size, mtime });
+        }
+        seen.insert(rel);
+    }
+    if seen.is_empty() && known.values().any(|k| !k.3) {
+        bail!("folder is empty but had tracks before, so they were kept (is the drive mounted?)");
+    }
+    // Mark missing tracks first, so a moved file can take over its old entry.
+    if complete {
+        for (rel, k) in &known {
+            if !k.3 && !seen.contains(rel) {
+                let c = app.db.lock();
+                c.execute("UPDATE tracks SET missing=1, rev=? WHERE id=?", params![next_rev(&c)?, k.0])?;
+                drop(c);
+                app.scan_status.lock().unwrap().removed += 1;
+            }
+        }
+    }
+    app.scan_status.lock().unwrap().total += todo.len();
+    let mut folder_art = HashMap::new();
+    for f in todo {
+        let result = index_file(app, lib, &f, &mut folder_art);
+        let mut s = app.scan_status.lock().unwrap();
+        s.done += 1;
+        match result {
+            Ok(()) => s.updated += 1,
+            Err(e) => {
+                drop(s);
+                report(app, format!("{}: {e:#}", f.rel));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn number(s: &str) -> i64 {
+    s.split('/').next().unwrap_or("").trim().parse().unwrap_or(0)
+}
+
+fn year(s: &str) -> i64 {
+    s.as_bytes().windows(4).find(|w| w.iter().all(u8::is_ascii_digit)).map_or(0, |w| number(std::str::from_utf8(w).unwrap()))
+}
+
+/// Splits "03 - Title" into its number and title.
+fn split_name(stem: &str) -> (i64, &str) {
+    let digits = stem.bytes().take_while(u8::is_ascii_digit).count();
+    let rest = stem[digits..].trim_start_matches([' ', '.', '_', '-']);
+    if (1..=3).contains(&digits) && rest.len() < stem.len() - digits && !rest.is_empty() {
+        (number(&stem[..digits]), rest)
+    } else {
+        (0, stem)
+    }
+}
+
+fn index_file(app: &App, lib: &Library, f: &Found, folder_art: &mut HashMap<PathBuf, String>) -> Result<()> {
+    let file = Probe::open(&f.path)?.options(ParseOptions::new()).guess_file_type()?.read()?;
+    let props = file.properties();
+    let tags: Vec<_> = file.primary_tag().into_iter().chain(file.tags()).collect();
+    let get = |keys: &[ItemKey]| -> String {
+        keys.iter()
+            .flat_map(|k| tags.iter().filter_map(move |t| t.get_string(*k)))
+            .map(str::trim)
+            .find(|s| !s.is_empty())
+            .unwrap_or("")
+            .to_owned()
+    };
+    let stem = f.path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+    let (name_no, name_title) = split_name(&stem);
+    let or = |a: String, b: &str| if a.is_empty() { b.to_owned() } else { a };
+
+    let title = or(get(&[ItemKey::TrackTitle]), name_title);
+    let album_artist_tag = get(&[ItemKey::AlbumArtist]);
+    let artist = or(or(get(&[ItemKey::TrackArtist]), &album_artist_tag), "Unknown artist");
+    let folder = f.path.parent().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let album = or(get(&[ItemKey::AlbumTitle]), &folder);
+    let compilation = get(&[ItemKey::FlagCompilation]) == "1";
+    let album_artist = or(album_artist_tag, if compilation { "Various Artists" } else { &artist });
+    let mut track_no = number(&get(&[ItemKey::TrackNumber]));
+    if track_no == 0 {
+        track_no = name_no;
+    }
+    let gain = |k| get(&[k]).to_lowercase().trim_end_matches("db").trim().parse::<f64>().ok();
+
+    let ext = f.path.extension().unwrap_or_default().to_string_lossy().to_lowercase();
+    let bits = props.bit_depth().unwrap_or(0) as i64;
+    let codec = match file.file_type() {
+        FileType::Flac => "flac",
+        FileType::Mpeg => "mp3",
+        FileType::Opus => "opus",
+        FileType::Vorbis => "vorbis",
+        FileType::Wav | FileType::Aiff => "pcm",
+        FileType::Mp4 if bits > 0 => "alac", // AAC has no bit depth
+        FileType::Mp4 | FileType::Aac => "aac",
+        _ => &ext,
+    };
+    let lossless = matches!(codec, "flac" | "alac" | "pcm");
+    let embedded = tags
+        .iter()
+        .flat_map(|t| t.pictures())
+        .min_by_key(|p| p.pic_type() != PictureType::CoverFront)
+        .map(|p| p.data());
+    let dir = f.path.parent().unwrap_or(&lib.path).to_owned();
+    let mut art = folder_art.entry(dir.clone()).or_insert_with(|| folder_cover(app, &dir)).clone();
+    if art.is_empty() {
+        art = embedded.map(|b| save_art(app, b)).unwrap_or_default();
+    }
+
+    let c = app.db.lock();
+    let mut id: Option<String> =
+        c.query_row("SELECT id FROM tracks WHERE library_id=? AND relpath=?", params![lib.id, f.rel], |r| r.get(0)).optional()?;
+    if id.is_none() {
+        // A renamed or moved file keeps its id, so likes, playlists and history survive.
+        id = c
+            .query_row(
+                "SELECT id FROM tracks WHERE missing=1 AND library_id=? AND size=? AND mtime=? LIMIT 1",
+                params![lib.id, f.size, f.mtime],
+                |r| r.get(0),
+            )
+            .optional()?;
+    }
+    let id = id.unwrap_or_else(|| random_hex(12));
+    c.execute(
+        "INSERT INTO tracks(id,library_id,relpath,size,mtime,title,artist,album,album_artist,track_no,disc_no,year,genre,duration_ms,
+           codec,sample_rate,bit_depth,channels,bitrate,lossless,gain,album_gain,art,added,missing,rev)
+         VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,0,?25)
+         ON CONFLICT(id) DO UPDATE SET relpath=?3,size=?4,mtime=?5,title=?6,artist=?7,album=?8,album_artist=?9,track_no=?10,disc_no=?11,
+           year=?12,genre=?13,duration_ms=?14,codec=?15,sample_rate=?16,bit_depth=?17,channels=?18,bitrate=?19,lossless=?20,gain=?21,
+           album_gain=?22,art=?23,missing=0,rev=?25",
+        params![
+            id, lib.id, f.rel, f.size, f.mtime, title, artist, album, album_artist, track_no,
+            number(&get(&[ItemKey::DiscNumber])),
+            year(&get(&[ItemKey::OriginalReleaseDate, ItemKey::RecordingDate, ItemKey::ReleaseDate, ItemKey::Year])),
+            get(&[ItemKey::Genre]),
+            props.duration().as_millis() as i64,
+            codec,
+            props.sample_rate().unwrap_or(0),
+            bits,
+            props.channels().unwrap_or(0),
+            props.audio_bitrate().or(props.overall_bitrate()).unwrap_or(0),
+            lossless,
+            gain(ItemKey::ReplayGainTrackGain),
+            gain(ItemKey::ReplayGainAlbumGain),
+            art,
+            now_ms(),
+            next_rev(&c)?
+        ],
+    )?;
+    Ok(())
+}
+
+fn folder_cover(app: &App, dir: &Path) -> String {
+    let mut best: Option<(usize, PathBuf)> = None;
+    for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let p = e.path();
+        let lower = |s: Option<&std::ffi::OsStr>| s.unwrap_or_default().to_string_lossy().to_lowercase();
+        if !["jpg", "jpeg", "png", "webp"].contains(&lower(p.extension()).as_str()) {
+            continue;
+        }
+        if let Some(rank) = ["cover", "folder", "front", "album"].iter().position(|n| *n == lower(p.file_stem())) {
+            if best.as_ref().is_none_or(|b| rank < b.0) {
+                best = Some((rank, p));
+            }
+        }
+    }
+    best.and_then(|(_, p)| std::fs::read(p).ok()).map(|b| save_art(app, &b)).unwrap_or_default()
+}
+
+fn save_art(app: &App, bytes: &[u8]) -> String {
+    if image::guess_format(bytes).is_err() {
+        return String::new();
+    }
+    let id = hex::encode(&Sha256::digest(bytes)[..12]);
+    let path = app.dir.join("art").join(&id);
+    if !path.exists() {
+        if let Err(e) = write_atomic(&path, bytes) {
+            tracing::warn!("cannot save artwork: {e}");
+            return String::new();
+        }
+    }
+    id
+}
+
+pub fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let tmp = path.with_extension(format!("tmp{}", random_hex(4)));
+    std::fs::write(&tmp, bytes)?;
+    std::fs::rename(&tmp, path).inspect_err(|_| drop(std::fs::remove_file(&tmp)))
+}
+
+pub fn track_path(app: &App, id: &str) -> Result<Option<(PathBuf, i64, i64)>> {
+    let row = app
+        .db
+        .lock()
+        .query_row(
+            "SELECT l.path,t.relpath,t.mtime,t.duration_ms FROM tracks t JOIN libraries l ON l.id=t.library_id WHERE t.id=? AND t.missing=0",
+            [id],
+            |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get(2)?, r.get(3)?)),
+        )
+        .optional()?;
+    Ok(row.map(|(root, rel, mtime, ms)| (Path::new(&root).join(rel), mtime, ms)))
+}
+
+pub const WAVE_POINTS: usize = 1000;
+
+/// Returns the stored waveform of a track, making it on first use. Blocking.
+pub fn waveform(app: &App, id: &str) -> Result<Vec<u8>> {
+    let stored = |app: &App| {
+        app.db
+            .lock()
+            .query_row("SELECT w.peaks FROM waveforms w JOIN tracks t ON t.id=w.track_id AND t.mtime=w.mtime WHERE t.id=?", [id], |r| r.get(0))
+            .optional()
+    };
+    if let Some(p) = stored(app)? {
+        return Ok(p);
+    }
+    let _one_at_a_time = app.wave_lock.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(p) = stored(app)? {
+        return Ok(p);
+    }
+    let (path, mtime, ms) = track_path(app, id)?.ok_or_else(|| anyhow!("no such track"))?;
+    let peaks = make_waveform(&path, ms)?;
+    app.db.lock().execute(
+        "INSERT INTO waveforms VALUES(?1,?2,?3) ON CONFLICT(track_id) DO UPDATE SET mtime=?2, peaks=?3",
+        params![id, mtime, peaks],
+    )?;
+    Ok(peaks)
+}
+
+/// Loudest sample in each of 1000 equal slices, scaled so the loudest slice is 255.
+fn make_waveform(path: &Path, duration_ms: i64) -> Result<Vec<u8>> {
+    let ext = path.extension().unwrap_or_default().to_string_lossy();
+    let mut dec = sonora_media::Decoder::open(Box::new(std::fs::File::open(path)?), &ext)?;
+    let total = (duration_ms.max(1) as f64 / 1000.0 * dec.rate as f64).max(1.0);
+    let channels = dec.channels.max(1);
+    let mut peaks = vec![0f32; WAVE_POINTS];
+    let mut frame = 0u64;
+    while let Some(block) = dec.next()? {
+        for s in block.chunks_exact(channels) {
+            let i = ((frame as f64 * WAVE_POINTS as f64 / total) as usize).min(WAVE_POINTS - 1);
+            peaks[i] = s.iter().fold(peaks[i], |m, v| m.max(v.abs()));
+            frame += 1;
+        }
+    }
+    if frame == 0 {
+        bail!("no audio decoded");
+    }
+    let top = peaks.iter().fold(1e-6f32, |m, v| m.max(*v));
+    Ok(peaks.iter().map(|p| (p / top * 255.0).round() as u8).collect())
+}
+
+/// Builds missing waveforms. Returns true when it stopped early because a new scan is due.
+fn fill_waveforms(app: &App, rx: &Receiver<Msg>) -> bool {
+    let ids: Vec<String> = {
+        let c = app.db.lock();
+        let Ok(mut q) = c.prepare(
+            "SELECT t.id FROM tracks t LEFT JOIN waveforms w ON w.track_id=t.id AND w.mtime=t.mtime
+             WHERE t.missing=0 AND w.track_id IS NULL ORDER BY t.added DESC",
+        ) else {
+            return false;
+        };
+        q.query_map([], |r| r.get(0)).map(|r| r.flatten().collect()).unwrap_or_default()
+    };
+    for (i, id) in ids.iter().enumerate() {
+        app.scan_status.lock().unwrap().waveforms_left = ids.len() - i;
+        match rx.try_recv() {
+            Ok(Msg::Changed) => {
+                settle(rx);
+                return true;
+            }
+            Ok(Msg::Scan) => return true,
+            Err(TryRecvError::Disconnected) => return false,
+            Err(TryRecvError::Empty) => {}
+        }
+        if let Err(e) = waveform(app, id) {
+            report(app, format!("waveform: {e:#}"));
+        }
+    }
+    app.scan_status.lock().unwrap().waveforms_left = 0;
+    false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn names_and_numbers() {
+        assert_eq!(split_name("03 - Song"), (3, "Song"));
+        assert_eq!(split_name("99 Luftballons"), (99, "Luftballons"));
+        assert_eq!(split_name("1999"), (0, "1999"));
+        assert_eq!(split_name("7empest"), (0, "7empest"));
+        assert_eq!(number("4/12"), 4);
+        assert_eq!(year("2004-05-01"), 2004);
+        assert_eq!(year(""), 0);
+    }
+}
