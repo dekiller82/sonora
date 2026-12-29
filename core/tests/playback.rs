@@ -1,0 +1,208 @@
+//! Plays real files into a captured output and compares every sample.
+
+use sonora_core::library::{Song, Source, Track};
+use sonora_core::output::{Feed, Output, Shared, ring};
+use sonora_core::player::{Listened, Player, Repeat, State};
+use sonora_media::Decoder;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering::*};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+fn audio(name: &str) -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/audio").join(name)
+}
+
+fn decode(name: &str) -> Vec<f32> {
+    let ext = name.rsplit('.').next().unwrap();
+    let mut d = Decoder::open(Box::new(std::fs::File::open(audio(name)).unwrap()), ext).unwrap();
+    let mut out = vec![];
+    while let Some(b) = d.next().unwrap() {
+        out.extend_from_slice(b);
+    }
+    out
+}
+
+fn song(file: &str) -> Arc<Song> {
+    let track = Track {
+        id: file.into(), library: 1, title: file.into(), artist: "x".into(), album: "x".into(), album_artist: "x".into(), track_no: 1,
+        disc_no: 1, year: 0, genre: String::new(), duration_ms: 1000, codec: String::new(), sample_rate: 44100, bit_depth: 16, channels: 2,
+        bitrate: 0, lossless: true, gain: None, album_gain: None, art: String::new(), added: 0, size: 0, ext: String::new(),
+    };
+    Arc::new(Song { key: file.into(), sources: vec![Source { server: "s".into(), track, audiobook: false }] })
+}
+
+struct FakeDevice {
+    rate: u32,
+    running: Arc<AtomicBool>,
+    gone: Arc<AtomicBool>,
+}
+impl Output for FakeDevice {
+    fn rate(&self) -> u32 {
+        self.rate
+    }
+    fn set_running(&self, on: bool) {
+        self.running.store(on, SeqCst);
+    }
+}
+impl Drop for FakeDevice {
+    fn drop(&mut self) {
+        self.gone.store(true, SeqCst);
+    }
+}
+
+struct Rig {
+    player: Player,
+    heard: Arc<Mutex<Vec<f32>>>,
+    listened: Arc<Mutex<Vec<(String, i64)>>>,
+    opened: Arc<Mutex<Vec<u32>>>,
+}
+
+/// `only_rate` acts like a device that supports a single sample rate. It runs about ten times faster than real time.
+fn rig(only_rate: Option<u32>) -> Rig {
+    let (heard, listened, opened) = (Arc::new(Mutex::new(vec![])), Arc::new(Mutex::new(vec![])), Arc::new(Mutex::new(vec![])));
+    let (h, l, o) = (heard.clone(), listened.clone(), opened.clone());
+    let player = Player::new(
+        Box::new(|s, _| {
+            let name = &s.key;
+            Decoder::open(Box::new(std::fs::File::open(audio(name))?), name.rsplit('.').next().unwrap())
+        }),
+        Box::new(move |want, shared: Arc<Shared>| {
+            let rate = only_rate.unwrap_or(want);
+            o.lock().unwrap().push(rate);
+            let (prod, mut feed): (_, Feed) = ring(rate, shared.clone());
+            let (running, gone) = (Arc::new(AtomicBool::new(true)), Arc::new(AtomicBool::new(false)));
+            let (r, g, h) = (running.clone(), gone.clone(), h.clone());
+            std::thread::spawn(move || {
+                let mut buf = vec![0f32; rate as usize / 100 * 2];
+                while !g.load(SeqCst) {
+                    if r.load(SeqCst) {
+                        let before = shared.played.load(SeqCst);
+                        feed.fill(&mut buf);
+                        let n = (shared.played.load(SeqCst) - before) as usize * 2;
+                        h.lock().unwrap().extend_from_slice(&buf[..n]);
+                    }
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+            });
+            Ok((prod, Box::new(FakeDevice { rate, running, gone }) as Box<dyn Output>))
+        }),
+        Box::new(move |x: Listened| l.lock().unwrap().push((x.song.key.clone(), x.ms))),
+    );
+    Rig { player, heard, listened, opened }
+}
+
+fn wait(p: &Player, what: &str, ok: impl Fn(&State) -> bool) -> State {
+    let t = Instant::now();
+    loop {
+        let s = p.state().borrow().clone();
+        if ok(&s) {
+            return s;
+        }
+        assert!(t.elapsed() < Duration::from_secs(10), "timed out waiting for {what}: {s:?}");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
+fn play_to_end(r: &Rig, files: &[&str]) -> Vec<f32> {
+    r.player.play(files.iter().map(|f| song(f)).collect(), 0, 0);
+    wait(&r.player, "start", |s| s.playing && !s.loading);
+    wait(&r.player, "end", |s| !s.playing);
+    r.heard.lock().unwrap().clone()
+}
+
+#[test]
+fn lossless_files_play_bit_exact_and_without_gap() {
+    let whole = [decode("a.flac"), decode("b.flac")].concat();
+    assert_eq!(whole.len(), 2 * 2 * 44100);
+    for files in [["a.flac", "b.flac"], ["a.m4a", "b.m4a"], ["a.flac", "b.m4a"]] {
+        let r = rig(None);
+        assert!(play_to_end(&r, &files) == whole, "{files:?} differs from the source");
+        assert_eq!(*r.opened.lock().unwrap(), [44100], "the device must open once, at the rate of the file");
+    }
+}
+
+#[test]
+fn lossy_files_have_no_padding_at_the_joins() {
+    for ext in ["mp3", "opus"] {
+        let r = rig(None);
+        let n = play_to_end(&r, &[&format!("a.{ext}"), &format!("b.{ext}")]).len() / 2;
+        let rate = r.opened.lock().unwrap()[0] as usize;
+        assert!(n.abs_diff(rate * 2) <= 2, "{ext}: {n} frames at {rate}");
+    }
+}
+
+#[test]
+fn seeking_lands_on_the_exact_sample() {
+    for name in ["a.flac", "a.m4a", "a.mp3", "a.opus"] {
+        let all = decode(name);
+        let mut d = Decoder::open(Box::new(std::fs::File::open(audio(name)).unwrap()), name.rsplit('.').next().unwrap()).unwrap();
+        for ms in [500, 100, 900, 0] {
+            d.seek(ms as f64 / 1000.0).unwrap();
+            let rate = d.rate as usize;
+            let got = d.next().unwrap().unwrap().to_vec();
+            let at = ms * rate / 1000 * 2;
+            let n = got.len().min(200);
+            let diff = got[..n].iter().zip(&all[at..at + n]).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
+            let limit = if name.ends_with("flac") || name.ends_with("m4a") { 0.0 } else { 0.03 };
+            assert!(diff <= limit, "{name} at {ms} ms is off by {diff}");
+        }
+    }
+}
+
+#[test]
+fn a_device_with_another_rate_gets_converted_sound_of_the_right_length() {
+    let r = rig(Some(48000));
+    let heard = play_to_end(&r, &["a.flac", "b.flac"]);
+    assert_eq!(heard.len() / 2, 96000);
+    // No click where the songs meet: neighbouring samples stay close.
+    let mid = &heard[2 * 47800..2 * 48200];
+    let jump = mid.chunks(2).zip(mid[2..].chunks(2)).map(|(a, b)| (a[0] - b[0]).abs()).fold(0.0, f32::max);
+    assert!(jump < 0.12, "jump of {jump}");
+}
+
+#[test]
+fn controls_and_statistics() {
+    let r = rig(None);
+    let p = &r.player;
+    p.play(["a.flac", "missing.flac", "b.flac"].map(song).to_vec(), 0, 0);
+    p.set_playing(false);
+    wait(p, "pause", |s| !s.playing && !s.loading && s.current.is_some());
+    p.seek(600);
+    let s = wait(p, "seek", |s| s.position_ms == 600);
+    assert_eq!((s.file_rate, s.output_rate), (44100, 44100));
+    p.next();
+    // A file that cannot be opened is skipped and reported.
+    let s = wait(p, "skip", |s| s.index == 2);
+    assert!(s.error.unwrap().contains("missing.flac"));
+    p.previous();
+    wait(p, "previous", |s| s.index != 1 || s.error.is_some());
+    let r = rig(None);
+    r.player.set_repeat(Repeat::One);
+    r.player.play(vec![song("a.flac"), song("b.flac")], 0, 0);
+    let t = Instant::now();
+    while r.listened.lock().unwrap().len() < 2 && t.elapsed() < Duration::from_secs(10) {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(r.listened.lock().unwrap()[..2], [("a.flac".to_string(), 1000), ("a.flac".to_string(), 1000)]);
+}
+
+#[test]
+fn queue_edits_keep_the_current_song() {
+    let r = rig(None);
+    let p = &r.player;
+    p.play((0..20).map(|_| song("a.flac")).collect(), 5, 0);
+    p.set_playing(false);
+    let s = wait(p, "load", |s| !s.playing && !s.loading && s.current.is_some());
+    let now = s.current.unwrap().uid;
+    p.set_shuffle(true);
+    assert_eq!(p.queue()[0].uid, now);
+    p.set_shuffle(false);
+    assert_eq!(p.queue()[5].uid, now);
+    p.enqueue(vec![song("b.flac")], true);
+    assert_eq!(p.queue()[6].song.key, "b.flac");
+    p.move_to(p.queue()[6].uid, 0);
+    p.remove(p.queue()[1].uid);
+    let s = wait(p, "index", |s| s.queue_len == 20);
+    assert_eq!(p.queue()[s.index].uid, now);
+}

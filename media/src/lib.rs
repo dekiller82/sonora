@@ -2,7 +2,7 @@
 
 use anyhow::{Context, Result, anyhow};
 use std::sync::OnceLock;
-use symphonia::core::codecs::audio::{AudioDecoder, AudioDecoderOptions};
+use symphonia::core::codecs::audio::{well_known::CODEC_ID_OPUS, AudioDecoder, AudioDecoderOptions};
 use symphonia::core::codecs::registry::CodecRegistry;
 use symphonia::core::errors::Error;
 use symphonia::core::formats::probe::Hint;
@@ -34,6 +34,7 @@ pub struct Decoder {
     time_base: TimeBase,
     buf: Vec<f32>,
     skip_until: Option<f64>,
+    lead_in: f64,
     pub rate: u32,
     pub channels: usize,
 }
@@ -48,12 +49,21 @@ impl Decoder {
             .context("unsupported file format")?;
         let t = format.default_track(TrackType::Audio).ok_or_else(|| anyhow!("no audio track"))?;
         let track = t.id;
-        let params = t.codec_params.as_ref().and_then(|p| p.audio()).ok_or_else(|| anyhow!("unknown codec"))?;
+        let mut params = t.codec_params.as_ref().and_then(|p| p.audio()).ok_or_else(|| anyhow!("unknown codec"))?.clone();
+        // In Ogg Opus, time zero lies a little into the first packet. The decoder only knows that for the
+        // first packet it sees, which is wrong after a seek, so the offset is handled here instead.
+        let mut lead_in = 0.0;
+        if params.codec == CODEC_ID_OPUS && format.format_info().short_name == "ogg" {
+            lead_in = t.delay.unwrap_or(0) as f64 / 48_000.0;
+            if let Some(head) = params.extra_data.as_mut().filter(|d| d.len() >= 12) {
+                head[10..12].fill(0);
+            }
+        }
         let mut time_base = t.time_base;
         if time_base.is_none() {
             time_base = params.sample_rate.and_then(TimeBase::try_from_recip);
         }
-        let decoder = codecs().make_audio_decoder(params, &AudioDecoderOptions::default()).context("unsupported codec")?;
+        let decoder = codecs().make_audio_decoder(&params, &AudioDecoderOptions::default()).context("unsupported codec")?;
         let mut d = Self {
             time_base: time_base.ok_or_else(|| anyhow!("unknown time base"))?,
             rate: params.sample_rate.unwrap_or(0),
@@ -62,7 +72,8 @@ impl Decoder {
             decoder,
             track,
             buf: Vec::new(),
-            skip_until: None,
+            skip_until: (lead_in > 0.0).then_some(0.0),
+            lead_in,
         };
         // Some containers only reveal the real format in the first packet.
         if d.rate == 0 || d.channels == 0 {
@@ -85,7 +96,7 @@ impl Decoder {
             if packet.track_id != self.track {
                 continue;
             }
-            let start = self.time_base.calc_time_saturating(packet.pts).as_secs_f64();
+            let start = self.time_base.calc_time_saturating(packet.pts.saturating_add(packet.trim_start)).as_secs_f64() - self.lead_in;
             let audio = match self.decoder.decode(&packet) {
                 Ok(a) => a,
                 Err(Error::DecodeError(_)) => continue, // one damaged packet should not stop the song
@@ -112,10 +123,16 @@ impl Decoder {
 
     /// Seeks to an exact sample position.
     pub fn seek(&mut self, seconds: f64) -> Result<()> {
-        let time = Time::try_from_secs_f64(seconds.max(0.0)).ok_or_else(|| anyhow!("bad seek position"))?;
+        // Start a little early: MP3, AAC and Opus frames depend on the ones before them.
+        let time = Time::try_from_secs_f64((seconds - 0.12).max(0.0)).ok_or_else(|| anyhow!("bad seek position"))?;
         self.format.seek(SeekMode::Accurate, SeekTo::Time { time, track_id: Some(self.track) })?;
         self.decoder.reset();
         self.skip_until = Some(seconds.max(0.0));
         Ok(())
     }
+}
+
+/// What a file reader must implement to be decoded.
+pub mod source {
+    pub use symphonia::core::io::MediaSource;
 }

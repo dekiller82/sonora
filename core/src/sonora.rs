@@ -1,0 +1,778 @@
+use crate::library::{self, Filter, Song, Source};
+use crate::output::open_device;
+use crate::player::{Listened, Player};
+use crate::server::{self, Config, Play, Server};
+use crate::source::HttpSource;
+use crate::{now_ms, random_id, write_atomic};
+use anyhow::{Context, Result, anyhow, bail};
+use futures_util::{SinkExt, StreamExt};
+use reqwest::{Client, Method};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use sonora_media::Decoder;
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, RwLock, Weak};
+use std::time::Duration;
+use tokio::sync::{Notify, broadcast};
+use tokio::task::JoinHandle;
+use tokio_tungstenite::tungstenite::{self, Message, client::IntoClientRequest};
+
+/// Something changed, so the interface should read it again.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Event {
+    Library,
+    Servers,
+    UserData,
+    Downloads,
+    Devices,
+}
+
+#[derive(Clone, Debug)]
+pub struct Device {
+    pub id: String,
+    pub name: String,
+    pub kind: String,
+    pub this: bool,
+    pub state: Value,
+}
+
+#[derive(Clone, Debug)]
+pub struct PlaylistView {
+    pub id: String,
+    pub server: String,
+    pub name: String,
+    pub owner: String,
+    pub mine: bool,
+    pub updated: i64,
+    pub songs: Vec<Arc<Song>>,
+}
+
+#[derive(Default, Serialize, Deserialize)]
+struct Settings {
+    device_id: String,
+    output: Option<String>,
+}
+
+#[derive(Default)]
+struct Merged {
+    songs: Vec<Song>,
+    by_id: HashMap<(String, String), usize>,
+    by_key: HashMap<String, usize>,
+}
+
+struct Link {
+    server: Arc<Server>,
+    task: JoinHandle<()>,
+    outgoing: tokio::sync::mpsc::Sender<Value>,
+    devices: Arc<Mutex<Vec<Device>>>,
+}
+
+pub struct Sonora {
+    dir: PathBuf,
+    device_name: String,
+    device_kind: String,
+    http: Client,
+    settings: Arc<Mutex<Settings>>,
+    links: RwLock<Vec<Link>>,
+    merged: RwLock<Arc<Merged>>,
+    downloads: RwLock<HashSet<(String, String)>>,
+    wanted: Mutex<Vec<(Source, String)>>,
+    download_ready: Notify,
+    events: broadcast::Sender<Event>,
+    player: std::sync::OnceLock<Player>,
+    rt: tokio::runtime::Handle,
+}
+
+/// Uses the certificate roots built into the app, which works the same on every system.
+#[allow(deprecated)] // the ring provider builds on every system we target
+fn http_client() -> Result<Client> {
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let roots = rustls::RootCertStore { roots: webpki_roots::TLS_SERVER_ROOTS.to_vec() };
+    let tls = rustls::ClientConfig::builder().with_root_certificates(roots).with_no_client_auth();
+    Ok(Client::builder()
+        .tls_backend_preconfigured(tls)
+        .connect_timeout(Duration::from_secs(20))
+        .read_timeout(Duration::from_secs(30))
+        .build()?)
+}
+
+impl Sonora {
+    /// Opens the app's data in `dir`. Must run inside a Tokio runtime.
+    pub fn open(dir: &Path, device_name: &str, device_kind: &str) -> Result<Arc<Self>> {
+        for d in ["servers", "downloads", "cache"] {
+            std::fs::create_dir_all(dir.join(d)).with_context(|| format!("create {}", dir.display()))?;
+        }
+        let read = |name: &str| std::fs::read(dir.join(name)).ok();
+        let mut settings: Settings = read("settings.json").and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+        if settings.device_id.is_empty() {
+            settings.device_id = random_id();
+            write_atomic(&dir.join("settings.json"), &serde_json::to_vec(&settings)?)?;
+        }
+        let configs: Vec<Config> = match read("servers.json") {
+            Some(b) => serde_json::from_slice(&b).context("the saved server list is damaged")?,
+            None => vec![],
+        };
+        let mut downloads = HashSet::new();
+        for s in std::fs::read_dir(dir.join("downloads"))?.flatten() {
+            for f in std::fs::read_dir(s.path()).into_iter().flatten().flatten() {
+                let p = f.path();
+                if p.extension().is_some_and(|e| e != "part") {
+                    if let Some(id) = p.file_stem() {
+                        downloads.insert((s.file_name().to_string_lossy().into(), id.to_string_lossy().into()));
+                    }
+                }
+            }
+        }
+        let app = Arc::new(Self {
+            dir: dir.to_owned(),
+            device_name: device_name.into(),
+            device_kind: device_kind.into(),
+            http: http_client()?,
+            settings: Arc::new(Mutex::new(settings)),
+            links: Default::default(),
+            merged: Default::default(),
+            downloads: RwLock::new(downloads),
+            wanted: Default::default(),
+            download_ready: Notify::new(),
+            events: broadcast::channel(64).0,
+            player: Default::default(),
+            rt: tokio::runtime::Handle::current(),
+        });
+        let (opener, listener) = (Arc::downgrade(&app), Arc::downgrade(&app));
+        let settings = app.settings.clone();
+        let player = Player::new(
+            Box::new(move |song, cancel| opener.upgrade().ok_or_else(|| anyhow!("closing"))?.open_song(song, cancel)),
+            Box::new(move |rate, shared| {
+                let name = settings.lock().unwrap().output.clone();
+                open_device(name.as_deref(), rate, shared)
+            }),
+            Box::new(move |l| {
+                if let Some(app) = listener.upgrade() {
+                    app.listened(l);
+                }
+            }),
+        );
+        let _ = app.player.set(player);
+        for c in configs {
+            app.connect(Arc::new(Server::new(c, app.http.clone(), &app.dir, None)));
+        }
+        app.rebuild();
+        tokio::spawn(download_loop(Arc::downgrade(&app)));
+        tokio::spawn(report_state(Arc::downgrade(&app)));
+        Ok(app)
+    }
+
+    pub fn player(&self) -> &Player {
+        self.player.get().expect("set in open")
+    }
+
+    pub fn events(&self) -> broadcast::Receiver<Event> {
+        self.events.subscribe()
+    }
+
+    fn emit(&self, e: Event) {
+        let _ = self.events.send(e);
+    }
+
+    // ---- Servers ----
+
+    pub fn servers(&self) -> Vec<Arc<Server>> {
+        self.links.read().unwrap().iter().map(|l| l.server.clone()).collect()
+    }
+
+    fn server(&self, id: &str) -> Result<Arc<Server>> {
+        self.servers().into_iter().find(|s| s.config.id == id).ok_or_else(|| anyhow!("This server was removed."))
+    }
+
+    fn save_servers(&self) -> Result<()> {
+        let c: Vec<_> = self.servers().iter().map(|s| s.config.clone()).collect();
+        Ok(write_atomic(&self.dir.join("servers.json"), &serde_json::to_vec(&c)?)?)
+    }
+
+    pub async fn server_info(&self, address: &str) -> Result<server::Info> {
+        server::info(&self.http, &server::resolve(address).await?).await
+    }
+
+    pub async fn add_server(self: &Arc<Self>, address: &str, username: &str, password: &str) -> Result<()> {
+        let (config, base) = server::sign_in(&self.http, address, username, password, &self.device_name).await?;
+        self.unlink(&config.id); // signing in again replaces the old entry
+        let s = Arc::new(Server::new(config, self.http.clone(), &self.dir, Some(base)));
+        s.sync().await?;
+        self.connect(s);
+        self.save_servers()?;
+        self.rebuild();
+        self.emit(Event::Servers);
+        Ok(())
+    }
+
+    fn unlink(&self, id: &str) -> Option<Arc<Server>> {
+        let mut links = self.links.write().unwrap();
+        let i = links.iter().position(|l| l.server.config.id == id)?;
+        let l = links.remove(i);
+        l.task.abort();
+        Some(l.server)
+    }
+
+    /// Signs out and deletes this server's data and downloads from the device.
+    pub async fn remove_server(&self, id: &str) -> Result<()> {
+        let Some(s) = self.unlink(id) else { return Ok(()) };
+        self.save_servers()?;
+        s.forget();
+        self.wanted.lock().unwrap().retain(|(w, _)| w.server != id);
+        self.downloads.write().unwrap().retain(|(server, _)| server != id);
+        let _ = std::fs::remove_dir_all(self.dir.join("downloads").join(id));
+        self.rebuild();
+        self.emit(Event::Servers);
+        let _ = tokio::time::timeout(Duration::from_secs(5), s.request(Method::POST, "/logout", None)).await;
+        Ok(())
+    }
+
+    fn connect(self: &Arc<Self>, server: Arc<Server>) {
+        let (outgoing, rx) = tokio::sync::mpsc::channel(32);
+        let devices = Arc::new(Mutex::new(vec![]));
+        let task = self.rt.spawn(link_loop(Arc::downgrade(self), server.clone(), devices.clone(), rx));
+        self.links.write().unwrap().push(Link { server, task, outgoing, devices });
+    }
+
+    // ---- Library ----
+
+    fn rebuild(&self) {
+        let sources = self.servers().into_iter().flat_map(|s| {
+            let lib = s.library.read().unwrap().clone();
+            let books: HashSet<i64> = lib.libraries.iter().filter(|l| l.kind == "audiobook").map(|l| l.id).collect();
+            lib.tracks
+                .values()
+                .map(|t| Source { server: s.config.id.clone(), audiobook: books.contains(&t.library), track: t.clone() })
+                .collect::<Vec<_>>()
+        });
+        let songs = library::merge(sources);
+        let by_key = songs.iter().enumerate().map(|(i, s)| (s.key.clone(), i)).collect();
+        *self.merged.write().unwrap() = Arc::new(Merged { by_id: library::index(&songs), by_key, songs });
+        self.emit(Event::Library);
+    }
+
+    fn all(&self) -> Arc<Merged> {
+        self.merged.read().unwrap().clone()
+    }
+
+    pub fn song(&self, key: &str) -> Option<Arc<Song>> {
+        let m = self.all();
+        m.by_key.get(key).map(|i| Arc::new(m.songs[*i].clone()))
+    }
+
+    pub fn song_by_id(&self, server: &str, id: &str) -> Option<Arc<Song>> {
+        let m = self.all();
+        m.by_id.get(&(server.to_owned(), id.to_owned())).map(|i| Arc::new(m.songs[*i].clone()))
+    }
+
+    pub fn songs(&self, f: &Filter) -> Vec<Song> {
+        library::filter(&self.all().songs, f, &self.liked(), &self.downloads.read().unwrap())
+    }
+
+    /// Keys of liked songs. A like on any server counts.
+    pub fn liked(&self) -> HashSet<String> {
+        self.liked_at().into_keys().collect()
+    }
+
+    pub fn liked_at(&self) -> HashMap<String, i64> {
+        let m = self.all();
+        let mut out = HashMap::new();
+        for s in self.servers() {
+            for l in &s.user.read().unwrap().likes {
+                if let Some(i) = m.by_id.get(&(s.config.id.clone(), l.track.clone())) {
+                    let at = out.entry(m.songs[*i].key.clone()).or_insert(l.at);
+                    *at = l.at.max(*at);
+                }
+            }
+        }
+        out
+    }
+
+    /// Likes or unlikes a song on every server that has it.
+    pub async fn set_liked(&self, key: &str, on: bool) -> Result<()> {
+        let song = self.song(key).ok_or_else(|| anyhow!("This song is no longer in your library."))?;
+        let method = if on { Method::PUT } else { Method::DELETE };
+        let mut result = Err(anyhow!("No server with this song is online."));
+        for c in &song.sources {
+            let s = self.server(&c.server)?;
+            let r = async {
+                s.request(method.clone(), &format!("/tracks/{}/like", c.track.id), None).await?;
+                s.sync_user().await
+            };
+            match r.await {
+                Ok(()) => result = Ok(()),
+                Err(e) if result.is_err() => result = Err(e),
+                Err(_) => {}
+            }
+        }
+        self.emit(Event::UserData);
+        result
+    }
+
+    pub fn playlists(&self) -> Vec<PlaylistView> {
+        let mut out = vec![];
+        for s in self.servers() {
+            for p in &s.user.read().unwrap().playlists {
+                out.push(PlaylistView {
+                    id: p.id.clone(), server: s.config.id.clone(), name: p.name.clone(), owner: p.owner.clone(), mine: p.mine, updated: p.updated,
+                    songs: p.tracks.iter().filter_map(|t| self.song_by_id(&s.config.id, t)).collect(),
+                });
+            }
+        }
+        out.sort_by_key(|p| std::cmp::Reverse(p.updated));
+        out
+    }
+
+    fn ids_on(&self, server: &str, keys: &[String]) -> Result<Vec<String>> {
+        keys.iter()
+            .map(|k| {
+                let song = self.song(k).ok_or_else(|| anyhow!("This song is no longer in your library."))?;
+                song.sources.iter().find(|c| c.server == server).map(|c| c.track.id.clone()).ok_or_else(|| {
+                    anyhow!("“{}” is not on the server that holds this playlist.", song.track().title)
+                })
+            })
+            .collect()
+    }
+
+    /// Makes a playlist. It lives on the first server that has all of its songs.
+    pub async fn create_playlist(&self, name: &str, keys: &[String]) -> Result<()> {
+        let servers = self.servers();
+        let s = servers
+            .iter()
+            .filter(|s| s.problem.read().unwrap().is_empty())
+            .find(|s| self.ids_on(&s.config.id, keys).is_ok())
+            .ok_or_else(|| anyhow!("No online server has all of these songs."))?;
+        let tracks = self.ids_on(&s.config.id, keys)?;
+        s.request(Method::POST, "/playlists", Some(json!({"name": name, "tracks": tracks}))).await?;
+        s.sync_user().await?;
+        self.emit(Event::UserData);
+        Ok(())
+    }
+
+    /// Changes the name or the songs of a playlist.
+    pub async fn save_playlist(&self, server: &str, id: &str, name: Option<String>, keys: Option<Vec<String>>) -> Result<()> {
+        let s = self.server(server)?;
+        let tracks = keys.map(|k| self.ids_on(server, &k)).transpose()?;
+        s.request(Method::PUT, &format!("/playlists/{id}"), Some(json!({"name": name, "tracks": tracks}))).await?;
+        s.sync_user().await?;
+        self.emit(Event::UserData);
+        Ok(())
+    }
+
+    pub async fn delete_playlist(&self, server: &str, id: &str) -> Result<()> {
+        let s = self.server(server)?;
+        s.request(Method::DELETE, &format!("/playlists/{id}"), None).await?;
+        s.sync_user().await?;
+        self.emit(Event::UserData);
+        Ok(())
+    }
+
+    /// Listening totals of every online server.
+    pub async fn stats(&self, from: i64, offset_minutes: i64) -> Vec<(String, Value)> {
+        let mut out = vec![];
+        for s in self.servers() {
+            if let Ok(r) = s.request(Method::GET, &format!("/stats?from={from}&offset={offset_minutes}"), None).await {
+                if let Ok(v) = r.json().await {
+                    out.push((s.config.id.clone(), v));
+                }
+            }
+        }
+        out
+    }
+
+    // ---- Files ----
+
+    async fn cached(&self, name: &str, server: &str, path: &str) -> Result<Vec<u8>> {
+        let file = self.dir.join("cache").join(name);
+        if let Ok(b) = tokio::fs::read(&file).await {
+            return Ok(b);
+        }
+        let b = self.server(server)?.request(Method::GET, path, None).await?.bytes().await?.to_vec();
+        if let Err(e) = write_atomic(&file, &b) {
+            tracing::warn!("cannot cache {name}: {e}");
+        }
+        Ok(b)
+    }
+
+    pub async fn artwork(&self, server: &str, art: &str, size: u32) -> Result<Vec<u8>> {
+        if art.is_empty() || !art.bytes().all(|b| b.is_ascii_hexdigit()) {
+            bail!("no artwork");
+        }
+        self.cached(&format!("{art}-{size}"), server, &format!("/art/{art}?size={size}")).await
+    }
+
+    /// 1000 loudness values from 0 to 255 for the seek bar.
+    pub async fn waveform(&self, key: &str) -> Result<Vec<u8>> {
+        let song = self.song(key).ok_or_else(|| anyhow!("unknown song"))?;
+        let mut last = anyhow!("no server");
+        for c in &song.sources {
+            match self.cached(&format!("{}-{}.wave", c.track.id, c.track.size), &c.server, &format!("/tracks/{}/waveform", c.track.id)).await {
+                Ok(b) => return Ok(b),
+                Err(e) => last = e,
+            }
+        }
+        Err(last)
+    }
+
+    fn download_path(&self, c: &Source) -> PathBuf {
+        self.dir.join("downloads").join(&c.server).join(format!("{}.{}", c.track.id, c.track.ext))
+    }
+
+    fn open_song(&self, song: &Song, cancel: Arc<std::sync::atomic::AtomicUsize>) -> Result<Decoder> {
+        for c in &song.sources {
+            if let Ok(f) = std::fs::File::open(self.download_path(c)) {
+                return Decoder::open(Box::new(f), &c.track.ext);
+            }
+        }
+        // Prefer servers that are online, and fall back to the next copy when one fails.
+        let mut copies: Vec<_> = song.sources.iter().filter_map(|c| Some((c, self.server(&c.server).ok()?))).collect();
+        copies.sort_by_key(|(_, s)| !s.problem.read().unwrap().is_empty());
+        let mut last = anyhow!("This song is not on any of your servers.");
+        for (c, s) in copies {
+            if cancel.load(std::sync::atomic::Ordering::Relaxed) > 0 {
+                break;
+            }
+            let r = self.rt.block_on(s.base()).map(str::to_owned).and_then(|base| {
+                let url = format!("{base}/api/v1/tracks/{}/stream", c.track.id);
+                let src = HttpSource::new(self.http.clone(), self.rt.clone(), url, s.config.token.clone(), c.track.size as u64, cancel.clone());
+                Decoder::open(Box::new(src), &c.track.ext)
+            });
+            match r {
+                Ok(d) => return Ok(d),
+                Err(e) => last = e,
+            }
+        }
+        Err(last)
+    }
+
+    pub fn is_downloaded(&self, song: &Song) -> bool {
+        let d = self.downloads.read().unwrap();
+        song.sources.iter().any(|c| d.contains(&(c.server.clone(), c.track.id.clone())))
+    }
+
+    /// Songs still waiting to be downloaded.
+    pub fn downloading(&self) -> Vec<String> {
+        self.wanted.lock().unwrap().iter().map(|(_, k)| k.clone()).collect()
+    }
+
+    pub fn download(&self, keys: &[String]) {
+        {
+            let mut w = self.wanted.lock().unwrap();
+            for song in keys.iter().filter_map(|k| self.song(k)) {
+                if !self.is_downloaded(&song) && !w.iter().any(|(_, k)| *k == song.key) {
+                    w.push((song.sources[0].clone(), song.key.clone()));
+                }
+            }
+        }
+        self.download_ready.notify_one();
+        self.emit(Event::Downloads);
+    }
+
+    pub fn remove_downloads(&self, keys: &[String]) {
+        self.wanted.lock().unwrap().retain(|(_, k)| !keys.contains(k));
+        for c in keys.iter().filter_map(|k| self.song(k)).flat_map(|s| s.sources.clone()) {
+            let _ = std::fs::remove_file(self.download_path(&c));
+            self.downloads.write().unwrap().remove(&(c.server, c.track.id));
+        }
+        self.emit(Event::Downloads);
+    }
+
+    async fn fetch(&self, c: &Source) -> Result<()> {
+        let path = self.download_path(c);
+        let part = path.with_extension("part");
+        tokio::fs::create_dir_all(path.parent().expect("has a parent")).await?;
+        let r = self.server(&c.server)?.request(Method::GET, &format!("/tracks/{}/stream", c.track.id), None).await?;
+        let mut file = tokio::fs::File::create(&part).await?;
+        let (mut body, mut size) = (r.bytes_stream(), 0);
+        while let Some(b) = body.next().await {
+            let b = b?;
+            size += b.len() as i64;
+            tokio::io::AsyncWriteExt::write_all(&mut file, &b).await?;
+        }
+        file.sync_all().await?;
+        drop(file);
+        if size != c.track.size {
+            bail!("the file changed on the server");
+        }
+        tokio::fs::rename(&part, &path).await?;
+        Ok(())
+    }
+
+    // ---- Listening ----
+
+    fn listened(&self, l: Listened) {
+        // One server keeps each play, so combined statistics count it once.
+        let c = &l.song.sources[0];
+        let Ok(s) = self.server(&c.server) else { return };
+        s.add_play(Play { id: random_id(), track: c.track.id.clone(), at: l.at, ms: l.ms, device: self.device_name.clone() });
+        self.rt.spawn(async move { s.send_plays().await });
+    }
+
+    /// Where to continue an audiobook chapter or file.
+    pub fn saved_position(&self, song: &Song) -> i64 {
+        let mut best = (0, 0);
+        for c in song.sources.iter().filter(|c| c.audiobook) {
+            if let Ok(s) = self.server(&c.server) {
+                for p in s.user.read().unwrap().progress.iter().filter(|p| p.track == c.track.id) {
+                    best = best.max((p.at, p.position_ms));
+                }
+            }
+        }
+        // Starting over is better than opening the last seconds.
+        if best.1 > song.track().duration_ms - 10_000 { 0 } else { best.1 }
+    }
+
+    async fn save_position(&self, song: &Song, ms: i64) {
+        for c in song.sources.iter().filter(|c| c.audiobook) {
+            let Ok(s) = self.server(&c.server) else { continue };
+            let p = server::Progress { track: c.track.id.clone(), position_ms: ms, at: now_ms() };
+            {
+                let mut u = s.user.write().unwrap();
+                u.progress.retain(|x| x.track != p.track);
+                u.progress.push(p.clone());
+            }
+            let _ = s.request(Method::PUT, "/progress", Some(json!(p))).await;
+        }
+    }
+
+    /// Plays songs by key. Audiobooks continue where they stopped when `at_ms` is not given.
+    pub fn play(&self, keys: &[String], index: usize, at_ms: Option<i64>) {
+        let start = keys.get(index).cloned();
+        let songs: Vec<_> = keys.iter().filter_map(|k| self.song(k)).collect();
+        let index = songs.iter().take(index + 1).rposition(|s| Some(&s.key) == start.as_ref()).unwrap_or(0);
+        if let Some(s) = songs.get(index) {
+            let at = at_ms.unwrap_or_else(|| self.saved_position(s));
+            self.player().play(songs, index, at);
+        }
+    }
+
+    pub fn output_name(&self) -> Option<String> {
+        self.settings.lock().unwrap().output.clone()
+    }
+
+    pub fn set_output(&self, name: Option<String>) -> Result<()> {
+        {
+            let mut s = self.settings.lock().unwrap();
+            s.output = name;
+            write_atomic(&self.dir.join("settings.json"), &serde_json::to_vec(&*s)?)?;
+        }
+        self.player().output_changed();
+        Ok(())
+    }
+
+    // ---- Other devices ----
+
+    pub fn devices(&self) -> Vec<Device> {
+        let mut out: Vec<Device> = vec![];
+        for l in self.links.read().unwrap().iter() {
+            for d in l.devices.lock().unwrap().iter() {
+                if !out.iter().any(|o| o.id == d.id) {
+                    out.push(d.clone());
+                }
+            }
+        }
+        out
+    }
+
+    /// Sends a command to another device through a server that both use.
+    pub fn send_command(&self, device: &str, command: Value) -> Result<()> {
+        for l in self.links.read().unwrap().iter() {
+            if l.devices.lock().unwrap().iter().any(|d| d.id == device) {
+                l.outgoing.try_send(json!({"type": "command", "to": device, "command": command}))?;
+                return Ok(());
+            }
+        }
+        bail!("This device is no longer online.")
+    }
+
+    /// Moves what plays here to another device.
+    pub fn transfer(&self, device: &str) -> Result<()> {
+        let s = self.player().state().borrow().clone();
+        // Long queues are cut to the part around the current song, to keep the message small.
+        let from = s.index.saturating_sub(20);
+        let keys: Vec<_> = self.player().queue().into_iter().skip(from).take(500).map(|i| i.song.key.clone()).collect();
+        self.send_command(device, json!({"action": "play", "keys": keys, "index": s.index - from, "positionMs": s.position_ms}))?;
+        self.player().set_playing(false);
+        Ok(())
+    }
+
+    fn obey(&self, c: &Value) {
+        let p = self.player();
+        match c["action"].as_str().unwrap_or_default() {
+            "play" => {
+                let keys: Vec<String> = serde_json::from_value(c["keys"].clone()).unwrap_or_default();
+                self.play(&keys, c["index"].as_u64().unwrap_or(0) as usize, c["positionMs"].as_i64());
+            }
+            "pause" => p.set_playing(false),
+            "resume" => p.set_playing(true),
+            "next" => p.next(),
+            "previous" => p.previous(),
+            "seek" => p.seek(c["positionMs"].as_i64().unwrap_or(0)),
+            "volume" => p.set_volume(c["volume"].as_f64().unwrap_or(1.0) as f32),
+            other => tracing::warn!("unknown command {other}"),
+        }
+    }
+}
+
+/// Keeps a live connection to one server: fetches changes and passes messages between devices.
+async fn link_loop(app: Weak<Sonora>, s: Arc<Server>, devices: Arc<Mutex<Vec<Device>>>, mut rx: tokio::sync::mpsc::Receiver<Value>) {
+    let mut wait = Duration::from_secs(1);
+    loop {
+        let r = link(&app, &s, &devices, &mut rx, &mut wait).await;
+        let Some(app) = app.upgrade() else { return };
+        *s.problem.write().unwrap() = r.err().map_or_else(|| "The connection was lost.".into(), |e| e.to_string());
+        devices.lock().unwrap().clear();
+        app.emit(Event::Servers);
+        app.emit(Event::Devices);
+        drop(app);
+        tokio::time::sleep(wait).await;
+        wait = (wait * 2).min(Duration::from_secs(60));
+    }
+}
+
+async fn sync(app: &Weak<Sonora>, s: &Server) -> Result<()> {
+    let changed = s.sync().await?;
+    if let Some(app) = app.upgrade() {
+        if changed {
+            app.rebuild();
+        }
+        app.emit(Event::UserData);
+    }
+    Ok(())
+}
+
+async fn link(
+    app: &Weak<Sonora>,
+    s: &Arc<Server>,
+    devices: &Mutex<Vec<Device>>,
+    rx: &mut tokio::sync::mpsc::Receiver<Value>,
+    wait: &mut Duration,
+) -> Result<()> {
+    let url = format!("{}/api/v1/connect", s.base().await?).replacen("http", "ws", 1);
+    let mut req = url.into_client_request()?;
+    req.headers_mut().insert("authorization", format!("Bearer {}", s.config.token).parse()?);
+    let (mut ws, _) = tokio_tungstenite::connect_async(req).await.map_err(|e| match e {
+        tungstenite::Error::Http(r) if r.status() == 401 => anyhow!("Please sign in to this server again."),
+        _ => anyhow!("The server cannot be reached."),
+    })?;
+    let me = {
+        let app = app.upgrade().ok_or_else(|| anyhow!("closing"))?;
+        let id = app.settings.lock().unwrap().device_id.clone();
+        let hello = json!({"type": "hello", "device": {"id": id, "name": app.device_name, "kind": app.device_kind}});
+        ws.send(Message::text(hello.to_string())).await?;
+        ws.send(Message::text(json!({"type": "state", "state": state_json(&app)}).to_string())).await?;
+        id
+    };
+    // After the link is up, so that no change can slip in between.
+    sync(app, s).await?;
+    s.problem.write().unwrap().clear();
+    if let Some(app) = app.upgrade() {
+        app.emit(Event::Servers);
+    }
+    *wait = Duration::from_secs(1);
+    loop {
+        tokio::select! {
+            // The server pings every 25 seconds, so a longer silence means the connection is dead.
+            m = tokio::time::timeout(Duration::from_secs(60), ws.next()) => {
+                let Some(m) = m.context("The connection was lost.")? else { return Ok(()) };
+                let Message::Text(t) = m? else { continue };
+                let v: Value = serde_json::from_str(&t)?;
+                match v["type"].as_str().unwrap_or_default() {
+                    "library" => sync(app, s).await?,
+                    "devices" => {
+                        let list = v["devices"].as_array().into_iter().flatten().map(|d| {
+                            let text = |k: &str| d[k].as_str().unwrap_or_default().to_owned();
+                            Device { id: text("id"), name: text("name"), kind: text("kind"), this: d["id"] == me.as_str(), state: d["state"].clone() }
+                        }).collect();
+                        *devices.lock().unwrap() = list;
+                        if let Some(app) = app.upgrade() { app.emit(Event::Devices) }
+                    }
+                    "command" => if let Some(app) = app.upgrade() { app.obey(&v["command"]) },
+                    _ => {}
+                }
+            }
+            m = rx.recv() => {
+                let Some(m) = m else { return Ok(()) };
+                ws.send(Message::text(m.to_string())).await?;
+            }
+        }
+    }
+}
+
+fn state_json(app: &Sonora) -> Value {
+    let s = app.player().state().borrow().clone();
+    match &s.current {
+        Some(i) => json!({"playing": s.playing, "key": i.song.key, "title": i.song.track().title, "artist": i.song.track().artist,
+            "positionMs": s.position_ms, "durationMs": s.duration_ms, "at": now_ms(), "volume": s.volume}),
+        None => json!({"playing": false, "volume": s.volume}),
+    }
+}
+
+/// Tells other devices what plays here, and saves audiobook positions.
+async fn report_state(app: Weak<Sonora>) {
+    let Some(mut rx) = app.upgrade().map(|a| a.player().state()) else { return };
+    let (mut last, mut expected, mut saved_at) = (None, 0i64, 0i64);
+    while rx.changed().await.is_ok() {
+        let s = rx.borrow_and_update().clone();
+        let Some(app) = app.upgrade() else { return };
+        let what = (s.playing, s.current.as_ref().map(|i| i.uid), s.volume.to_bits());
+        let now = now_ms();
+        // While a song simply plays on, other devices can work out the position themselves.
+        let jumped = (s.position_ms - expected - if s.playing { now } else { 0 }).abs() > 1500;
+        let changed = last != Some(what);
+        if (changed || jumped) && !s.loading {
+            expected = s.position_ms - if s.playing { now } else { 0 };
+            last = Some(what);
+            let msg = json!({"type": "state", "state": state_json(&app)});
+            for l in app.links.read().unwrap().iter() {
+                let _ = l.outgoing.try_send(msg.clone());
+            }
+        }
+        if let Some(i) = s.current.filter(|i| i.song.sources[0].audiobook) {
+            if !s.loading && (now - saved_at > 15_000 || (changed && !s.playing)) {
+                saved_at = now;
+                app.save_position(&i.song, s.position_ms).await;
+            }
+        }
+    }
+}
+
+async fn download_loop(app: Weak<Sonora>) {
+    let mut failures = 0;
+    loop {
+        let Some(a) = app.upgrade() else { return };
+        let job = a.wanted.lock().unwrap().first().cloned();
+        let Some((c, key)) = job else {
+            a.download_ready.notified().await;
+            continue;
+        };
+        let result = a.fetch(&c).await;
+        let still_wanted = a.wanted.lock().unwrap().iter().any(|(_, k)| *k == key);
+        match result {
+            Ok(()) if still_wanted => {
+                a.downloads.write().unwrap().insert((c.server.clone(), c.track.id.clone()));
+                a.wanted.lock().unwrap().retain(|(_, k)| *k != key);
+                failures = 0;
+            }
+            Ok(()) => drop(std::fs::remove_file(a.download_path(&c))),
+            Err(e) => {
+                tracing::warn!("download: {e:#}");
+                failures += 1;
+                // Try the other songs first, and slow down while the server is away.
+                {
+                    let mut w = a.wanted.lock().unwrap();
+                    if let Some(i) = w.iter().position(|(_, k)| *k == key) {
+                        let j = w.remove(i);
+                        w.push(j);
+                    }
+                }
+                drop(a);
+                tokio::time::sleep(Duration::from_secs((failures * 5).min(120))).await;
+                continue;
+            }
+        }
+        a.emit(Event::Downloads);
+    }
+}
+

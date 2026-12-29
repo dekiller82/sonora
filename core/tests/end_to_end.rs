@@ -1,0 +1,192 @@
+//! Runs real servers and uses them the way an app does. Build the server first: `cargo build -p sonora-server`.
+
+use serde_json::json;
+use sonora_core::library::Filter;
+use sonora_core::{Event, Sonora, tunnel};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+struct Host {
+    proc: Child,
+    base: String,
+    port: u16,
+    dir: PathBuf,
+    music: PathBuf,
+}
+impl Drop for Host {
+    fn drop(&mut self) {
+        let _ = self.proc.kill();
+        let _ = self.proc.wait();
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+fn target_dir() -> PathBuf {
+    let mut p = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../target/debug/sonora-server");
+    p.set_extension(std::env::consts::EXE_EXTENSION);
+    p
+}
+
+fn spawn(dir: &Path, port: u16) -> Child {
+    Command::new(target_dir())
+        .args(["--data", dir.join("data").to_str().unwrap(), "--listen", &format!("127.0.0.1:{port}")])
+        .stdout(Stdio::null())
+        .spawn()
+        .expect("build the server first: cargo build -p sonora-server")
+}
+
+async fn host(name: &str, files: &[(&str, &str)]) -> Host {
+    let dir = std::env::temp_dir().join(format!("sonora-test-{name}-{}", sonora_core::random_id()));
+    let music = dir.join("music");
+    std::fs::create_dir_all(&music).unwrap();
+    for (from, to) in files {
+        let to = music.join(to);
+        std::fs::create_dir_all(to.parent().unwrap()).unwrap();
+        std::fs::copy(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/audio").join(from), to).unwrap();
+    }
+    let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let h = Host { proc: spawn(&dir, port), base: format!("http://127.0.0.1:{port}"), port, dir, music };
+    until("the server to start", async || reqwest_get(&h.base).await).await;
+    h
+}
+
+async fn reqwest_get(base: &str) -> bool {
+    tokio::net::TcpStream::connect(base.trim_start_matches("http://")).await.is_ok()
+}
+
+async fn until(what: &str, mut ok: impl AsyncFnMut() -> bool) {
+    let t = Instant::now();
+    while !ok().await {
+        assert!(t.elapsed() < Duration::from_secs(20), "timed out waiting for {what}");
+        tokio::time::sleep(Duration::from_millis(30)).await;
+    }
+}
+
+fn app(name: &str) -> (Arc<Sonora>, PathBuf) {
+    let dir = std::env::temp_dir().join(format!("sonora-app-{name}-{}", sonora_core::random_id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    (Sonora::open(&dir, name, "desktop").unwrap(), dir)
+}
+
+async fn add_library(app: &Sonora, h: &Host) {
+    let s = app.servers().into_iter().find(|s| s.config.address == h.base).unwrap();
+    let body = json!({"name": "Music", "kind": "music", "path": h.music});
+    s.request("POST".parse().unwrap(), "/admin/libraries", Some(body)).await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn two_servers_become_one_library() {
+    // Both servers have a.flac at the same place in the tags, and each has something of its own.
+    let one = host("one", &[("a.flac", "Band/Album/01 First.flac"), ("b.flac", "Band/Album/02 Second.flac")]).await;
+    let two = host("two", &[("a.mp3", "Band/Album/01 First.mp3"), ("b.opus", "Other/Record/01 Third.opus")]).await;
+    let (app, dir) = app("phone");
+    for h in [&one, &two] {
+        app.add_server(&h.base, "eren", "correct horse").await.unwrap();
+        add_library(&app, h).await;
+    }
+    let all = || app.songs(&Filter::default());
+    until("both libraries", async || all().iter().map(|s| s.sources.len()).sum::<usize>() == 4).await;
+    let songs = all();
+    let titles: Vec<_> = songs.iter().map(|s| (s.track().title.as_str(), s.sources.len(), s.track().lossless)).collect();
+    assert_eq!(titles, [("First", 2, true), ("Second", 1, true), ("Third", 1, false)]);
+
+    // Filters by server and quality.
+    let id = |h: &Host| app.servers().into_iter().find(|s| s.config.address == h.base).unwrap().config.id.clone();
+    let on_two = app.songs(&Filter { servers: vec![id(&two)], ..Default::default() });
+    assert_eq!(on_two.iter().map(|s| s.track().codec.as_str()).collect::<Vec<_>>(), ["mp3", "opus"]);
+    assert_eq!(app.songs(&Filter { lossless_only: true, ..Default::default() }).len(), 2);
+
+    // Likes reach every copy. Playlists hold songs of one server, and say so.
+    let (first, second, third) = (songs[0].key.clone(), songs[1].key.clone(), songs[2].key.clone());
+    app.set_liked(&first, true).await.unwrap();
+    assert_eq!(app.servers().iter().map(|s| s.user.read().unwrap().likes.len()).collect::<Vec<_>>(), [1, 1]);
+    app.create_playlist("Mine", &[first.clone(), second.clone(), first.clone()]).await.unwrap();
+    assert_eq!(app.playlists()[0].songs.len(), 3);
+    let e = app.create_playlist("Mixed", &[second.clone(), third.clone()]).await.unwrap_err();
+    assert!(e.to_string().contains("No online server has all"));
+
+    assert_eq!(app.waveform(&first).await.unwrap().len(), 1000);
+
+    // Downloads are complete copies, and stay usable when the server is gone.
+    app.download(&[second.clone()]);
+    until("the download", async || app.downloading().is_empty()).await;
+    let c = &songs[1].sources[0];
+    let copy = std::fs::read(dir.join("downloads").join(&c.server).join(format!("{}.flac", c.track.id))).unwrap();
+    assert!(copy == std::fs::read(one.music.join("Band/Album/02 Second.flac")).unwrap());
+
+    // A renamed file keeps its id, so the like survives.
+    std::fs::rename(one.music.join("Band/Album"), one.music.join("Band/Renamed")).unwrap();
+    std::fs::rename(two.music.join("Band/Album/01 First.mp3"), two.music.join("Band/Album/09 Moved.mp3")).unwrap();
+    until("the rename", async || all().iter().any(|s| s.track().title == "Moved")).await;
+    until("the like to follow", async || app.liked().len() == 2).await;
+
+    drop(app);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn devices_see_each_other_and_take_commands() {
+    let h = host("hub", &[("a.flac", "Band/Album/01 First.flac")]).await;
+    let ((phone, d1), (desktop, d2)) = (app("phone"), app("desktop"));
+    phone.add_server(&h.base, "eren", "correct horse").await.unwrap();
+    desktop.add_server(&h.base, "eren", "correct horse").await.unwrap();
+    assert!(desktop.add_server(&h.base, "eren", "wrong password").await.unwrap_err().to_string().contains("Wrong user name"));
+    until("both devices", async || phone.devices().len() == 2 && desktop.devices().len() == 2).await;
+    let other = phone.devices().into_iter().find(|d| !d.this).unwrap();
+    assert_eq!(other.name, "desktop");
+    phone.send_command(&other.id, json!({"action": "volume", "volume": 0.25})).unwrap();
+    until("the volume", async || desktop.player().state().borrow().volume == 0.25).await;
+    until("the report", async || phone.devices().iter().any(|d| !d.this && d.state["volume"] == 0.25)).await;
+    for d in [d1, d2] {
+        let _ = std::fs::remove_dir_all(d);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn library_survives_restarts_and_comes_back_online() {
+    let mut h = host("restart", &[("a.flac", "Band/Album/01 First.flac")]).await;
+    let (app, dir) = app("laptop");
+    app.add_server(&h.base, "eren", "correct horse").await.unwrap();
+    add_library(&app, &h).await;
+    until("the library", async || app.songs(&Filter::default()).len() == 1).await;
+    h.proc.kill().unwrap();
+    h.proc.wait().unwrap();
+    until("offline", async || !app.servers()[0].problem.read().unwrap().is_empty()).await;
+    let again = Sonora::open(&dir, "laptop", "desktop").unwrap();
+    assert_eq!(again.songs(&Filter::default()).len(), 1);
+    h.proc = spawn(&h.dir, h.port);
+    let mut events = again.events();
+    until("online again", async || again.servers()[0].problem.read().unwrap().is_empty()).await;
+    assert!(std::iter::from_fn(|| events.try_recv().ok()).any(|e| e == Event::Servers));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// The same code path as remote access, but between two endpoints on this computer, without public relays.
+#[tokio::test(flavor = "multi_thread")]
+async fn tunnel_carries_http() {
+    use iroh::endpoint::presets;
+    let ep = iroh::Endpoint::builder(presets::N0DisableRelay).alpns(vec![b"sonora/http/1".to_vec()]).bind().await.unwrap();
+    let addr = ep.addr();
+    tokio::spawn(async move {
+        let conn = ep.accept().await.unwrap().await.unwrap();
+        while let Ok((mut tx, mut rx)) = conn.accept_bi().await {
+            tokio::spawn(async move {
+                let mut b = [0; 4];
+                rx.read_exact(&mut b).await.unwrap();
+                tx.write_all(&b.map(|c| c + 1)).await.unwrap();
+                tx.finish().unwrap();
+            });
+        }
+    });
+    let base = tunnel::open_addr(addr).await.unwrap();
+    for _ in 0..3 {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let mut s = tokio::net::TcpStream::connect(base.trim_start_matches("http://")).await.unwrap();
+        s.write_all(b"HAL9").await.unwrap();
+        let mut out = vec![];
+        tokio::time::timeout(Duration::from_secs(10), s.read_to_end(&mut out)).await.unwrap().unwrap();
+        assert_eq!(out, b"IBM:");
+    }
+}
