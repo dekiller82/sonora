@@ -399,7 +399,13 @@ impl Sonora {
             for p in &s.user.read().unwrap().playlists {
                 out.push(PlaylistView {
                     id: p.id.clone(), server: s.config.id.clone(), name: p.name.clone(), owner: p.owner.clone(), mine: p.mine, sharing: p.sharing, updated: p.updated,
-                    songs: p.tracks.iter().filter_map(|t| self.song_by_id(&s.config.id, t)).collect(),
+                    songs: if p.items.is_empty() { &p.tracks } else { &p.items }
+                        .iter()
+                        .filter_map(|t| match t.strip_prefix(ELSEWHERE) {
+                            Some(key) => self.song(key),
+                            None => self.song_by_id(&s.config.id, t),
+                        })
+                        .collect(),
                 });
             }
         }
@@ -407,27 +413,34 @@ impl Sonora {
         out
     }
 
-    fn ids_on(&self, server: &str, keys: &[String]) -> Result<Vec<String>> {
+    /// How a playlist on `server` names these songs. Songs from elsewhere go by their key.
+    fn items_on(&self, server: &Server, keys: &[String]) -> Result<Vec<String>> {
+        let mixed = server.user.read().unwrap().mixed_playlists;
         keys.iter()
             .map(|k| {
                 let song = self.song(k).ok_or_else(|| anyhow!("This song is no longer in your library."))?;
-                song.sources.iter().find(|c| c.server == server).map(|c| c.track.id.clone()).ok_or_else(|| {
-                    anyhow!("“{}” is not on the server that holds this playlist.", song.track().title)
-                })
+                match song.sources.iter().find(|c| c.server == server.config.id) {
+                    Some(c) => Ok(c.track.id.clone()),
+                    None if mixed => Ok(format!("{ELSEWHERE}{k}")),
+                    None => bail!("“{}” is on another server. Update the server “{}” to mix them in one playlist.", song.track().title, server.config.name),
+                }
             })
             .collect()
     }
 
-    /// Makes a playlist. It lives on the first server that has all of its songs.
+    /// Makes a playlist. It lives on the server that has most of its songs.
     pub async fn create_playlist(&self, name: &str, keys: &[String]) -> Result<()> {
         let servers = self.servers();
+        let songs: Vec<_> = keys.iter().filter_map(|k| self.song(k)).collect();
+        let has = |s: &Server| songs.iter().filter(|x| x.sources.iter().any(|c| c.server == s.config.id)).count();
         let s = servers
             .iter()
             .filter(|s| s.problem.read().unwrap().is_empty())
-            .find(|s| self.ids_on(&s.config.id, keys).is_ok())
-            .ok_or_else(|| anyhow!("No online server has all of these songs."))?;
-        let tracks = self.ids_on(&s.config.id, keys)?;
-        s.request(Method::POST, "/playlists", Some(json!({"name": name, "tracks": tracks}))).await?;
+            .rev() // the first of equals wins
+            .max_by_key(|s| has(s))
+            .ok_or_else(|| anyhow!("No server is online."))?;
+        let items = self.items_on(s, keys)?;
+        s.request(Method::POST, "/playlists", Some(playlist_body(Some(name.into()), Some(items), None))).await?;
         s.sync_user().await?;
         self.emit(Event::UserData);
         Ok(())
@@ -436,8 +449,18 @@ impl Sonora {
     /// Changes the name or the songs of a playlist.
     pub async fn save_playlist(&self, server: &str, id: &str, name: Option<String>, keys: Option<Vec<String>>, sharing: Option<u8>) -> Result<()> {
         let s = self.server(server)?;
-        let tracks = keys.map(|k| self.ids_on(server, &k)).transpose()?;
-        s.request(Method::PUT, &format!("/playlists/{id}"), Some(json!({"name": name, "tracks": tracks, "sharing": sharing}))).await?;
+        let mut items = keys.map(|k| self.items_on(&s, &k)).transpose()?;
+        if let Some(items) = &mut items {
+            // Songs from servers that this app does not know stay where they were.
+            let before = s.user.read().unwrap().playlists.iter().find(|p| p.id == id).map(|p| p.items.clone()).unwrap_or_default();
+            for (i, item) in before.iter().enumerate() {
+                if item.strip_prefix(ELSEWHERE).is_some_and(|k| self.song(k).is_none()) {
+                    let at = before[..i].last().and_then(|p| items.iter().position(|x| x == p)).map_or(if i == 0 { 0 } else { items.len() }, |p| p + 1);
+                    items.insert(at, item.clone());
+                }
+            }
+        }
+        s.request(Method::PUT, &format!("/playlists/{id}"), Some(playlist_body(name, items, sharing))).await?;
         s.sync_user().await?;
         self.emit(Event::UserData);
         Ok(())
@@ -982,6 +1005,15 @@ fn state_json(app: &Sonora) -> Value {
 }
 
 /// Tells other devices what plays here, and saves audiobook positions.
+/// Marks a song in a playlist that the playlist's own server does not have.
+const ELSEWHERE: &str = "key:";
+
+/// Older servers read `tracks`, and newer ones `items`.
+fn playlist_body(name: Option<String>, items: Option<Vec<String>>, sharing: Option<u8>) -> Value {
+    let tracks = items.as_ref().map(|i| i.iter().filter(|t| !t.starts_with(ELSEWHERE)).collect::<Vec<_>>());
+    json!({"name": name, "sharing": sharing, "tracks": tracks, "items": items})
+}
+
 async fn report_state(app: Weak<Sonora>) {
     let Some(mut rx) = app.upgrade().map(|a| a.player().state()) else { return };
     let (mut last, mut expected, mut saved_at) = (None, 0i64, 0i64);

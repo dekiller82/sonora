@@ -98,14 +98,31 @@ async fn two_servers_become_one_library() {
     assert_eq!(on_two.iter().map(|s| s.track().codec.as_str()).collect::<Vec<_>>(), ["mp3", "opus"]);
     assert_eq!(app.songs(&Filter { lossless_only: true, ..Default::default() }).len(), 2);
 
-    // Likes reach every copy. Playlists hold songs of one server, and say so.
+    // Likes reach every copy. Playlists can mix songs of several servers.
     let (first, second, third) = (songs[0].key.clone(), songs[1].key.clone(), songs[2].key.clone());
     app.set_liked(&first, true).await.unwrap();
     assert_eq!(app.servers().iter().map(|s| s.user.read().unwrap().likes.len()).collect::<Vec<_>>(), [1, 1]);
     app.create_playlist("Mine", &[first.clone(), second.clone(), first.clone()]).await.unwrap();
     assert_eq!(app.playlists()[0].songs.len(), 3);
-    let e = app.create_playlist("Mixed", &[second.clone(), third.clone()]).await.unwrap_err();
-    assert!(e.to_string().contains("No online server has all"));
+    app.create_playlist("Mixed", &[third.clone(), second.clone(), first.clone()]).await.unwrap();
+    let mixed = || app.playlists().into_iter().find(|p| p.name == "Mixed").unwrap();
+    let names = |p: &sonora_core::PlaylistView| p.songs.iter().map(|s| s.key.clone()).collect::<Vec<_>>();
+    assert_eq!(names(&mixed()), [third.clone(), second.clone(), first.clone()]);
+    // Someone who only knows one of the servers sees a part, and does not lose the rest by changing it.
+    let (other, d3) = self::app("other");
+    let home = [&one, &two].into_iter().find(|h| id(h) == mixed().server).unwrap();
+    other.add_server(&home.base, "eren", "correct horse").await.unwrap();
+    until("the part", async || other.playlists().iter().any(|p| p.name == "Mixed" && p.songs.len() == 2)).await;
+    let part = other.playlists().into_iter().find(|p| p.name == "Mixed").unwrap();
+    let turned: Vec<_> = names(&part).into_iter().rev().collect();
+    other.save_playlist(&part.server, &part.id, None, Some(turned.clone()), None).await.unwrap();
+    until("all songs in the new order", async || {
+        app.servers().iter().find(|s| s.config.id == part.server).unwrap().sync_user().await.unwrap();
+        let now = names(&mixed());
+        now.len() == 3 && now.iter().filter(|k| turned.contains(k)).eq(turned.iter())
+    }).await;
+    drop(other);
+    std::fs::remove_dir_all(d3).unwrap();
 
     assert_eq!(app.waveform(&first).await.unwrap().len(), 1000);
 

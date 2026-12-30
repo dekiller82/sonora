@@ -523,7 +523,8 @@ async fn user_data(State(app): S, u: User) -> Res {
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     let mut items = c.prepare(&format!(
-        "SELECT i.track_id FROM playlist_items i JOIN tracks t ON t.id=i.track_id WHERE i.playlist_id=?2 AND {VISIBLE} ORDER BY i.pos"
+        "SELECT i.track_id,i.pos FROM playlist_items i JOIN tracks t ON t.id=i.track_id WHERE i.playlist_id=?2 AND {VISIBLE}
+         UNION ALL SELECT '{ELSEWHERE}'||key,pos FROM playlist_elsewhere WHERE playlist_id=?2 ORDER BY 2"
     ))?;
     let mut playlists = vec![];
     let mut q = c.prepare(
@@ -533,12 +534,16 @@ async fn user_data(State(app): S, u: User) -> Res {
     let mut rows = q.query([u.id])?;
     while let Some(r) = rows.next()? {
         let id: String = r.get(0)?;
-        let tracks = items.query_map(params![u.id, id], |r| r.get(0))?.collect::<rusqlite::Result<Vec<String>>>()?;
+        let items = items.query_map(params![u.id, id], |r| r.get(0))?.collect::<rusqlite::Result<Vec<String>>>()?;
+        let tracks: Vec<_> = items.iter().filter(|i| !i.starts_with(ELSEWHERE)).collect();
         playlists.push(json!({"id": id, "name": r.get::<_, String>(1)?, "sharing": r.get::<_, i64>(2)?, "updated": r.get::<_, i64>(3)?,
-            "mine": r.get::<_, bool>(4)?, "owner": r.get::<_, String>(5)?, "tracks": tracks}));
+            "mine": r.get::<_, bool>(4)?, "owner": r.get::<_, String>(5)?, "tracks": tracks, "items": items}));
     }
-    Ok(Json(json!({"likes": likes, "playlists": playlists, "progress": progress})))
+    Ok(Json(json!({"mixedPlaylists": true, "likes": likes, "playlists": playlists, "progress": progress})))
 }
+
+/// Marks a song that is not on this server, before its key.
+const ELSEWHERE: &str = "key:";
 
 #[derive(Deserialize)]
 struct PlaylistBody {
@@ -546,6 +551,8 @@ struct PlaylistBody {
     /// 0 keeps it private, 1 shows it to everyone on this server, and 2 lets them change it too.
     sharing: Option<u8>,
     tracks: Option<Vec<String>>,
+    /// The same with songs from other servers in between. It is used instead of `tracks`.
+    items: Option<Vec<String>>,
 }
 
 fn write_playlist(app: &App, u: &User, id: &str, b: PlaylistBody) -> Res<()> {
@@ -566,7 +573,19 @@ fn write_playlist(app: &App, u: &User, id: &str, b: PlaylistBody) -> Res<()> {
         "UPDATE playlists SET name=COALESCE(?,name), public=COALESCE(?,public), updated=? WHERE id=?",
         params![b.name.map(|n| n.trim().to_owned()), b.sharing.map(|s| s.min(2)), now_ms(), id],
     )?;
-    if let Some(tracks) = b.tracks {
+    let items = match (b.items, b.tracks) {
+        (Some(i), _) => Some(i),
+        // An older app does not know about songs from elsewhere, so they are kept at the end.
+        (None, Some(mut t)) => {
+            let mut q = tx.prepare("SELECT ?2||key FROM playlist_elsewhere WHERE playlist_id=?1 ORDER BY pos")?;
+            for k in q.query_map(params![id, ELSEWHERE], |r| r.get(0))? {
+                t.push(k?);
+            }
+            Some(t)
+        }
+        _ => None,
+    };
+    if let Some(tracks) = items {
         // Songs that this person cannot see are not in the new list, so they are kept at the end.
         let hidden: Vec<String> = tx
             .prepare(&format!(
@@ -575,10 +594,18 @@ fn write_playlist(app: &App, u: &User, id: &str, b: PlaylistBody) -> Res<()> {
             .query_map(params![u.id, id], |r| r.get(0))?
             .collect::<rusqlite::Result<_>>()?;
         tx.execute("DELETE FROM playlist_items WHERE playlist_id=?", [id])?;
+        tx.execute("DELETE FROM playlist_elsewhere WHERE playlist_id=?", [id])?;
         let mut ins = tx.prepare(&format!(
             "INSERT INTO playlist_items SELECT ?2,?3,t.id FROM tracks t WHERE t.id=?4 AND {VISIBLE}"
         ))?;
         for (i, t) in tracks.iter().enumerate() {
+            if let Some(key) = t.strip_prefix(ELSEWHERE) {
+                if key.len() > 2000 {
+                    return bad("The name of a song is too long.");
+                }
+                tx.execute("INSERT INTO playlist_elsewhere VALUES(?,?,?)", params![id, i as i64, key])?;
+                continue;
+            }
             if ins.execute(params![u.id, id, i as i64, t])? == 0 {
                 return bad("The playlist has a track that is not on this server.");
             }

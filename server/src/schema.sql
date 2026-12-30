@@ -36,6 +36,13 @@ CREATE TABLE IF NOT EXISTS playlists(
 CREATE TABLE IF NOT EXISTS playlist_items(
   playlist_id TEXT NOT NULL REFERENCES playlists(id) ON DELETE CASCADE, pos INTEGER NOT NULL,
   track_id TEXT NOT NULL REFERENCES tracks(id) ON DELETE CASCADE, PRIMARY KEY(playlist_id, pos));
+-- Songs in a playlist that only other servers have. Apps find them by this key.
+CREATE TABLE IF NOT EXISTS playlist_elsewhere(
+  playlist_id TEXT NOT NULL REFERENCES playlists(id) ON DELETE CASCADE,
+  pos INTEGER NOT NULL,
+  key TEXT NOT NULL,
+  PRIMARY KEY(playlist_id,pos)
+) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS plays(
   id TEXT NOT NULL, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   track_id TEXT NOT NULL REFERENCES tracks(id) ON DELETE CASCADE,

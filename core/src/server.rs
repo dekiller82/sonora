@@ -54,6 +54,9 @@ struct Changes {
 pub struct UserData {
     pub likes: Vec<Like>,
     pub playlists: Vec<Playlist>,
+    /// The server can keep songs from other servers in a playlist.
+    #[serde(default, rename = "mixedPlaylists")]
+    pub mixed_playlists: bool,
     pub progress: Vec<Progress>,
 }
 
@@ -74,6 +77,9 @@ pub struct Playlist {
     pub mine: bool,
     pub owner: String,
     pub tracks: Vec<String>,
+    /// The tracks, with songs that only other servers have in between: `key:` and the key of the song.
+    #[serde(default)]
+    pub items: Vec<String>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
