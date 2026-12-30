@@ -219,6 +219,10 @@ fn didl(m: &Media, p: &Published, sonos: bool) -> String {
     add("upnp:album", &m.album);
     add("upnp:albumArtURI", p.cover.as_deref().unwrap_or(""));
     add("upnp:class", "object.item.audioItem.musicTrack");
+    if sonos {
+        // Sonos files each song under a music service. This one stands for none.
+        s.push_str("<desc id=\"cdudn\" nameSpace=\"urn:schemas-rinconnetworks-com:metadata-1-0/\">RINCON_AssociatedZPUDN</desc>");
+    }
     s.push_str(&format!(
         "<res protocolInfo=\"http-get:*:{}:{extra}\" duration=\"{}.000\" sampleFrequency=\"{}\" nrAudioChannels=\"2\">{}</res></item></DIDL-Lite>",
         escape(&content_type(d)), clock(m.audio.duration_ms), d.rate, escape(&p.url)
@@ -422,6 +426,7 @@ impl Driver {
             let queue = format!("x-rincon-queue:{}#0", self.dev.udn);
             self.dev.transport("SetAVTransportURI", &[("CurrentURI", &queue), ("CurrentURIMetaData", "")]).await?;
             self.dev.transport("SetPlayMode", &[("NewPlayMode", "NORMAL")]).await.ok();
+            self.dev.transport("Seek", &[("Unit", "TRACK_NR"), ("Target", &song.number.to_string())]).await.ok();
         } else {
             let state = self.dev.transport("GetTransportInfo", &[]).await?.remove("CurrentTransportState").unwrap_or_default();
             if state != "STOPPED" && state != "NO_MEDIA_PRESENT" {

@@ -167,6 +167,7 @@ async fn control(State(p): State<Arc<Player>>, h: HeaderMap, body: String) -> (S
             i.song = None;
             i.clock.set(Duration::ZERO, false);
         }
+        "Seek" if field(&body, "Unit") == "TRACK_NR" => i.track = field(&body, "Target").parse::<usize>().unwrap() - 1,
         "Seek" => {
             let running = i.clock.running();
             i.clock.set(parse(&field(&body, "Target")), running);

@@ -209,6 +209,10 @@ struct Driver {
     media_session: Option<i64>,
     /// The device's number for each address in its queue.
     items: HashMap<String, i64>,
+    /// Songs that were replaced before the device had told their numbers.
+    unwanted: Vec<String>,
+    /// Asked to add the next song to the queue.
+    adding: Option<u64>,
     /// The last pause, play or seek. Reports from before it was carried out are out of date.
     asked: Option<(u64, Instant)>,
     /// The song ended, and the device may be about to begin the next one.
@@ -235,6 +239,8 @@ pub async fn connect(speaker: Speaker, port: u16, relay: Arc<Relay>, cmds: Cmds,
         paused: false,
         media_session: None,
         items: HashMap::new(),
+        unwanted: vec![],
+        adding: None,
         asked: None,
         ended: None,
         heard: Instant::now(),
@@ -290,14 +296,18 @@ impl Driver {
         if n % 5 == 1 {
             self.link.send("receiver-0", HEARTBEAT, json!({"type": "PING"})).await?;
             if self.began && !self.paused {
-                self.media(json!({"type": "GET_STATUS"})).await?;
+                // Without a media session, so that the answer shows whatever plays now.
+                let (to, get) = (self.app.as_ref().map(|a| a.transport.clone()), json!({"type": "GET_STATUS"}));
+                if let Some(to) = to {
+                    self.link.send(&to, MEDIA, get).await?;
+                }
             }
         }
         if self.launching.is_some_and(|t| t.elapsed() > Duration::from_secs(20)) {
             self.launching = None;
             self.give_up("did not start its player");
         }
-        if self.ended.is_some_and(|t| t.elapsed() > Duration::from_secs(4)) {
+        if self.ended.is_some_and(|t| t.elapsed() > Duration::from_secs(8)) {
             self.finish().await?;
         }
         Ok(())
@@ -330,10 +340,12 @@ impl Driver {
                 if self.next.as_ref().map(|n| n.media.id) == m.as_ref().map(|m| m.id) {
                     return Ok(());
                 }
-                if let Some(old) = self.next.take().filter(|n| n.handed_over)
-                    && let Some(id) = self.items.remove(&old.url) {
-                        self.media(json!({"type": "QUEUE_REMOVE", "itemIds": [id]})).await?;
+                if let Some(old) = self.next.take().filter(|n| n.handed_over) {
+                    match self.items.remove(&old.url) {
+                        Some(id) => drop(self.media(json!({"type": "QUEUE_REMOVE", "itemIds": [id]})).await?),
+                        None => self.unwanted.push(old.url.clone()),
                     }
+                }
                 if let Some(m) = m {
                     // What did not work for this song would not work for the next one either.
                     let form = self.first_form(&m);
@@ -391,6 +403,8 @@ impl Driver {
         self.media_session = None;
         self.ended = None;
         self.items.clear();
+        self.unwanted.clear();
+        self.adding = None;
     }
 
     fn give_up(&mut self, why: &str) {
@@ -456,7 +470,7 @@ impl Driver {
         if let Some(n) = self.next.as_mut().filter(|n| !n.handed_over) {
             n.handed_over = true;
             let insert = json!({"type": "QUEUE_INSERT", "items": [item(n)]});
-            self.media(insert).await?;
+            self.adding = Some(self.media(insert).await?);
         }
         Ok(())
     }
@@ -486,9 +500,17 @@ impl Driver {
                     self.status(s).await?;
                 }
             }
-            (MEDIA, "LOAD_FAILED" | "LOAD_CANCELLED" | "INVALID_REQUEST" | "ERROR") => {
-                let ours = m.body["requestId"].as_u64().is_some_and(|r| Some(r) == self.loading);
-                if ours && kind != "LOAD_CANCELLED" {
+            (MEDIA, "LOAD_FAILED" | "LOAD_CANCELLED" | "INVALID_REQUEST" | "INVALID_PLAYER_STATE" | "ERROR") => {
+                let answers = |r: Option<u64>| r.is_some() && m.body["requestId"].as_u64() == r;
+                let item = m.body["itemId"].as_i64();
+                let current = item.is_some() && self.now.as_ref().is_some_and(|n| self.items.get(&n.url).copied() == item);
+                if answers(self.adding) {
+                    // It is not in the queue, so it starts when the current song has ended.
+                    self.adding = None;
+                    if let Some(n) = &mut self.next {
+                        n.handed_over = false;
+                    }
+                } else if kind != "LOAD_CANCELLED" && (answers(self.loading) || (current && !self.began)) {
                     self.other_form().await?;
                 }
             }
@@ -537,6 +559,12 @@ impl Driver {
                 self.items.insert(u.into(), id);
             }
         }
+        for url in std::mem::take(&mut self.unwanted) {
+            match self.items.remove(&url) {
+                Some(id) if s["currentItemId"].as_i64() != Some(id) => drop(self.media(json!({"type": "QUEUE_REMOVE", "itemIds": [id]})).await?),
+                _ => self.unwanted.push(url),
+            }
+        }
         let Some(now) = &self.now else { return Ok(()) };
         let id = now.media.id;
         let state = s["playerState"].as_str().unwrap_or("");
@@ -544,14 +572,26 @@ impl Driver {
         let item = s["currentItemId"].as_i64();
         let is = |url: &str| content == Some(url) || (content.is_none() && item.is_some() && self.items.get(url).copied() == item);
 
-        if self.media_session.is_none() {
+        let ours = is(&now.url) || self.next.as_ref().is_some_and(|n| n.handed_over && is(&n.url));
+        let active = matches!(state, "PLAYING" | "PAUSED" | "BUFFERING");
+        if self.began && active && !ours && content.is_some() {
+            if content.is_some_and(|c| self.unwanted.iter().any(|u| u == c)) {
+                return self.finish().await; // it went on to a song that was replaced
+            }
+            // Someone else plays something in the same player app.
+            self.clear();
+            self.out.idle();
+            self.out.event(Event::Stopped { media: id });
+            return Ok(());
+        }
+        if session != self.media_session {
             // Reports about whatever played before keep coming until ours is loaded.
-            if !is(&now.url) {
+            // A song in the queue may get a media session of its own.
+            let failed = self.media_session.is_none() && s["idleReason"] == "ERROR";
+            if !ours || (state == "IDLE" && !failed) {
                 return Ok(());
             }
             self.media_session = session;
-        } else if session != self.media_session {
-            return Ok(());
         }
 
         if state != "IDLE" && self.next.as_ref().is_some_and(|n| n.handed_over && is(&n.url)) {
@@ -594,6 +634,10 @@ impl Driver {
                     self.out.position((t * 1000.0) as i64, 0);
                 }
                 self.out.status(Status::Loading);
+            }
+            // Between two songs of the queue.
+            "IDLE" if self.began && s["loadingItemId"].is_i64() => {
+                self.ended.get_or_insert_with(Instant::now);
             }
             "IDLE" => match s["idleReason"].as_str().unwrap_or("") {
                 "FINISHED" if self.began => {
