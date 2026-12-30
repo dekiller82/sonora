@@ -1065,6 +1065,8 @@ async fn download_loop(app: Weak<Sonora>) {
                 a.downloads.write().unwrap().insert((c.server.clone(), c.track.id.clone()));
                 a.wanted.lock().unwrap().retain(|(_, k)| *k != key);
                 failures = 0;
+                // What belongs to the song is kept too, so that nothing is missing without a server.
+                let _ = tokio::join!(a.waveform(&key), a.lyrics(&key), a.artwork(&c.server, &c.track.art, 128), a.artwork(&c.server, &c.track.art, 640), a.artwork(&c.server, &c.track.art, 1200));
             }
             Ok(()) => drop(std::fs::remove_file(a.download_path(&c))),
             Err(e) => {
