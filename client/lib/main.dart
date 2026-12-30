@@ -35,6 +35,7 @@ class SonoraApp extends StatelessWidget {
   Widget build(BuildContext context) => MaterialApp(
     title: 'Sonora',
     debugShowCheckedModeBanner: false,
+    navigatorKey: rootNavigator,
     scaffoldMessengerKey: messenger,
     theme: sonoraTheme(),
     home: problem != null

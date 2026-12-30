@@ -35,6 +35,8 @@ String quality(SongView s) {
 
 bool isPhone(BuildContext context) => MediaQuery.sizeOf(context).width < Sizes.phoneWidth;
 
+/// For dialogs that cover the whole window.
+final rootNavigator = GlobalKey<NavigatorState>();
 final messenger = GlobalKey<ScaffoldMessengerState>();
 void say(String text) => messenger.currentState
   ?..hideCurrentSnackBar()
@@ -329,7 +331,7 @@ void openAlbum(String key) => openPage(CollectionPage.album(key));
 Future<String?> askName(String title, {String value = ''}) {
   final text = TextEditingController(text: value);
   return showDialog<String>(
-    context: messenger.currentContext!,
+    context: rootNavigator.currentContext!,
     builder: (c) => AlertDialog(
       title: Text(title),
       content: TextField(controller: text, autofocus: true, decoration: const InputDecoration(labelText: 'Name'), onSubmitted: (v) => Navigator.pop(c, v)),
@@ -343,7 +345,7 @@ Future<String?> askName(String title, {String value = ''}) {
 
 void playlistPicker(List<String> keys) {
   showDialog<void>(
-    context: messenger.currentContext!,
+    context: rootNavigator.currentContext!,
     builder: (c) => SimpleDialog(
       title: const Text('Add to playlist'),
       children: [
