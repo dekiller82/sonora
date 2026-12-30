@@ -8,6 +8,7 @@ class MainActivity : AudioServiceActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        Speakers.attach(flutterEngine, this)
         updates = Updates(this, flutterEngine.dartExecutor.binaryMessenger)
     }
 
@@ -15,5 +16,15 @@ class MainActivity : AudioServiceActivity() {
         updates?.close()
         updates = null
         super.cleanUpFlutterEngine(flutterEngine)
+    }
+
+    override fun onStart() {
+        super.onStart()
+        Speakers.listen(this, true)
+    }
+
+    override fun onStop() {
+        Speakers.listen(this, false)
+        super.onStop()
     }
 }

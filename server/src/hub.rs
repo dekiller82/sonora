@@ -81,6 +81,13 @@ impl Hub {
         }
     }
 
+    /// Something of one user changed, such as the shows they follow.
+    pub fn user_changed(&self, user: i64) {
+        for c in self.conns.lock().unwrap().values().filter(|c| c.user == user) {
+            let _ = c.tx.try_send(json!({"type": "library"}).to_string());
+        }
+    }
+
     /// Closes the live links of a user whose access changed.
     pub fn drop_user(&self, user: i64) {
         self.conns.lock().unwrap().retain(|_, c| c.user != user);

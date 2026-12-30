@@ -1,7 +1,9 @@
 mod api;
 mod db;
+mod feed;
 mod hub;
 mod lookup;
+mod podcasts;
 mod remote;
 mod scan;
 mod update;
@@ -28,14 +30,17 @@ pub struct App {
     pub remote: remote::Remote,
     pub lookup: lookup::Lookup,
     pub updates: update::Updates,
+    pub podcasts: podcasts::Podcasts,
 }
 
 impl App {
     /// The receiver goes to the scanner.
     pub fn new(dir: PathBuf, port: u16, sites: lookup::Sites) -> Result<(Arc<Self>, Receiver<scan::Msg>)> {
         let (scan_tx, scan_rx) = std::sync::mpsc::channel();
+        let db = db::Db::open(&dir.join("sonora.db"))?;
         let app = Self {
-            db: db::Db::open(&dir.join("sonora.db"))?,
+            podcasts: podcasts::Podcasts::new(&dir, &db)?,
+            db,
             link_key: secret(&dir, "link.key")?,
             lookup: lookup::Lookup::new(sites)?,
             remote: Default::default(),
@@ -118,6 +123,7 @@ async fn serve() -> Result<bool> {
     let scanner = app.clone();
     std::thread::Builder::new().name("scanner".into()).spawn(move || scan::run(scanner, scan_rx))?;
     tokio::spawn(lookup::run(app.clone()));
+    tokio::spawn(podcasts::run(app.clone()));
     if app.db.setting("remote").as_deref() == Some("1") {
         let app = app.clone();
         tokio::spawn(async move { remote::start(app).await });

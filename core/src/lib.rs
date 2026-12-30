@@ -5,8 +5,10 @@ pub mod library;
 pub mod mixes;
 pub mod output;
 pub mod player;
+pub mod podcasts;
 
 pub mod source;
+pub mod speakers;
 pub mod tunnel;
 pub mod update;
 

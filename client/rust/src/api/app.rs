@@ -6,6 +6,7 @@ use flutter_rust_bridge::frb;
 use sonora_core::library::{Filter, Song, album_key, artist_key};
 use sonora_core::dsp::BANDS;
 use sonora_core::player::{Repeat, Sleep, Sound};
+use sonora_core::speakers::{Kind, Need};
 use sonora_core::{Event, Sonora};
 use std::collections::HashMap;
 use std::future::Future;
@@ -16,16 +17,16 @@ use tokio::runtime::Runtime;
 
 static APP: OnceLock<Arc<Sonora>> = OnceLock::new();
 
-fn runtime() -> &'static Runtime {
+pub(crate) fn runtime() -> &'static Runtime {
     static RT: OnceLock<Runtime> = OnceLock::new();
     RT.get_or_init(|| tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().expect("start the runtime"))
 }
 
-fn app() -> &'static Arc<Sonora> {
+pub(crate) fn app() -> &'static Arc<Sonora> {
     APP.get().expect("open_app runs first")
 }
 
-async fn run<T: Send + 'static>(f: impl Future<Output = Result<T>> + Send + 'static) -> Result<T> {
+pub(crate) async fn run<T: Send + 'static>(f: impl Future<Output = Result<T>> + Send + 'static) -> Result<T> {
     runtime().spawn(f).await.map_err(|_| anyhow!("Something went wrong in the app."))?
 }
 
@@ -153,8 +154,10 @@ pub struct ChapterView {
     pub title: String,
 }
 
-fn view(s: &Song) -> SongView {
+pub(crate) fn view(s: &Song) -> SongView {
     let t = s.track();
+    // Pages of episodes are found by the id of their show.
+    let show = app().podcasts.show_of(&s.key);
     // Any copy may have the picture.
     let with_art = s.sources.iter().find(|c| !c.track.art.is_empty()).unwrap_or(&s.sources[0]);
     let mut servers: Vec<String> = vec![with_art.server.clone()];
@@ -164,9 +167,9 @@ fn view(s: &Song) -> SongView {
         title: t.title.clone(),
         artist: t.artist.clone(),
         album: t.album.clone(),
-        album_key: album_key(t),
+        album_key: show.clone().unwrap_or_else(|| album_key(t)),
         album_artist: t.album_artist.clone(),
-        artist_key: artist_key(&t.album_artist),
+        artist_key: show.unwrap_or_else(|| artist_key(&t.album_artist)),
         track_no: t.track_no,
         disc_no: t.disc_no,
         year: t.year,
@@ -356,6 +359,8 @@ pub struct PlayerView {
     pub levelled: bool,
     /// Time until the sleep timer stops the music, or -1 when it waits for the end of the song or chapter.
     pub sleep_ms: Option<i32>,
+    /// A speaker in the home makes the sound, and `volume` is the speaker's.
+    pub remote: bool,
     pub error: Option<String>,
 }
 
@@ -390,6 +395,7 @@ pub fn player_states(sink: StreamSink<PlayerView>) {
                     Sleep::At(t) => t.saturating_duration_since(Instant::now()).as_millis() as i32,
                     _ => -1,
                 }),
+                remote: s.remote,
                 error: s.error,
             };
             if sink.add(v).is_err() || rx.changed().await.is_err() {
@@ -523,6 +529,60 @@ pub struct Progress {
 /// Where each started audiobook file stopped, by song key.
 pub fn progress() -> HashMap<String, Progress> {
     app().progress().into_iter().map(|(k, (ms, at))| (k, Progress { position_ms: ms as i32, at: (at / 1000) as i32 })).collect()
+}
+
+pub struct SpeakerView {
+    pub id: String,
+    pub name: String,
+    pub model: String,
+    /// `cast`, `group`, `sonos`, `dlna` or `airplay`.
+    pub kind: String,
+    pub needs_password: bool,
+    /// The speaker only accepts paired senders until its owner changes that.
+    pub closed: bool,
+    /// The music plays there now.
+    pub active: bool,
+}
+
+/// Speakers in the home that were found so far.
+#[frb(sync)]
+pub fn speakers() -> Vec<SpeakerView> {
+    let kind = |k| match k {
+        Kind::Cast => "cast",
+        Kind::CastGroup => "group",
+        Kind::Sonos => "sonos",
+        Kind::Dlna => "dlna",
+        Kind::AirPlay => "airplay",
+    };
+    app()
+        .speakers()
+        .into_iter()
+        .map(|s| SpeakerView {
+            id: s.id, name: s.name, model: s.model, kind: kind(s.kind).into(), active: s.active,
+            needs_password: s.need == Some(Need::Password), closed: s.need == Some(Need::OpenAccess),
+        })
+        .collect()
+}
+
+/// Looks for speakers. New ones are announced with [`AppEvent::Devices`].
+pub async fn find_speakers() -> Result<()> {
+    run(async move { app().find_speakers().await }).await
+}
+
+/// Adds a speaker that searching cannot find, by its address.
+pub async fn add_speaker(address: String) -> Result<()> {
+    run(async move { app().add_speaker(&address).await }).await
+}
+
+/// Moves the music to a speaker.
+pub async fn use_speaker(id: String, password: Option<String>) -> Result<()> {
+    run(async move { app().use_speaker(&id, password.as_deref()).await }).await
+}
+
+/// Plays on this device again.
+#[frb(sync)]
+pub fn leave_speaker() {
+    app().leave_speaker();
 }
 
 pub fn sound_devices() -> Vec<String> {

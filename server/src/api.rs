@@ -1,4 +1,4 @@
-use crate::{App, db::next_rev, hub::Device, now_ms, random_hex, lookup, remote, scan, update};
+use crate::{App, db::next_rev, hub::Device, lookup, now_ms, podcasts, random_hex, remote, scan, update};
 use argon2::Argon2;
 use argon2::password_hash::{PasswordHasher, PasswordVerifier, phc::PasswordHash};
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
@@ -14,12 +14,14 @@ use sha2::{Digest, Sha256};
 use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
 use std::sync::Arc;
+use tower_http::compression::CompressionLayer;
+use tower_http::compression::predicate::{DefaultPredicate, NotForContentType, Predicate};
 use tower_http::services::ServeFile;
 
-type S = State<Arc<App>>;
-type Res<T = Json<Value>> = Result<T, ApiError>;
+pub type S = State<Arc<App>>;
+pub type Res<T = Json<Value>> = Result<T, ApiError>;
 
-pub struct ApiError(StatusCode, String);
+pub struct ApiError(pub StatusCode, pub String);
 
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
@@ -34,11 +36,11 @@ impl<E: Into<anyhow::Error>> From<E> for ApiError {
     }
 }
 
-fn bad<T>(msg: &str) -> Res<T> {
+pub fn bad<T>(msg: &str) -> Res<T> {
     Err(ApiError(StatusCode::BAD_REQUEST, msg.into()))
 }
 
-fn not_found<T>() -> Res<T> {
+pub fn not_found<T>() -> Res<T> {
     Err(ApiError(StatusCode::NOT_FOUND, "Not found.".into()))
 }
 
@@ -74,7 +76,11 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/admin/users", get(admin_users).post(add_user))
         .route("/admin/users/{id}", put(edit_user).delete(remove_user))
         .merge(update::routes())
-        .layer(tower_http::compression::CompressionLayer::new());
+        .merge(podcasts::routes())
+        .layer(CompressionLayer::new().compress_when(
+            // Sound is compressed already, and apps need to know the size of what they download.
+            DefaultPredicate::new().and(NotForContentType::const_new("audio/")).and(NotForContentType::const_new("video/")),
+        ));
     Router::new()
         .route("/", get(|| async { ([(header::CONTENT_SECURITY_POLICY, "default-src 'self' 'unsafe-inline'; frame-ancestors 'none'")], Html(include_str!("web/index.html"))) }))
         .nest("/api/v1", api)
@@ -84,7 +90,7 @@ pub fn router(app: Arc<App>) -> Router {
 // ---- Accounts ----
 
 pub struct User {
-    id: i64,
+    pub id: i64,
     name: String,
     admin: bool,
     all: bool,
@@ -121,13 +127,20 @@ impl FromRequestParts<Arc<App>> for User {
     }
 }
 
+impl User {
+    pub fn must_be_admin(&self) -> Res<()> {
+        if self.admin { Ok(()) } else { Err(ApiError(StatusCode::FORBIDDEN, "Only an administrator can do this.".into())) }
+    }
+}
+
 pub struct Admin(User);
 
 impl FromRequestParts<Arc<App>> for Admin {
     type Rejection = ApiError;
     async fn from_request_parts(p: &mut Parts, app: &Arc<App>) -> Result<Self, ApiError> {
         let u = User::from_request_parts(p, app).await?;
-        if u.admin { Ok(Admin(u)) } else { Err(ApiError(StatusCode::FORBIDDEN, "Only an administrator can do this.".into())) }
+        u.must_be_admin()?;
+        Ok(Admin(u))
     }
 }
 
@@ -272,6 +285,9 @@ const VISIBLE: &str = "(t.library_id IN (SELECT id FROM libraries WHERE (SELECT 
   OR t.library_id IN (SELECT library_id FROM library_access WHERE user_id=?1))";
 
 fn can_see(app: &App, u: &User, track: &str) -> Res<()> {
+    if podcasts::is_episode(track) {
+        return podcasts::can_see(app, u, track);
+    }
     let ok: bool = app.db.lock().query_row(
         &format!("SELECT EXISTS(SELECT 1 FROM tracks t WHERE t.id=?2 AND {VISIBLE})"),
         params![u.id, track],
@@ -385,14 +401,22 @@ async fn stream(State(app): S, Path(id): Path<String>, Query(q): Query<Signed>, 
             can_see(&app, &u, &id)?;
         }
     }
-    let Some((path, ..)) = scan::track_path(&app, &id)? else { return not_found() };
-    let mut res = ServeFile::new(path).try_call(Request::from_parts(parts, body)).await?.into_response();
+    let req = Request::from_parts(parts, body);
+    let mut res = if podcasts::is_episode(&id) {
+        podcasts::stream(&app, &id, req).await?
+    } else {
+        let Some((path, ..)) = scan::track_path(&app, &id)? else { return not_found() };
+        ServeFile::new(path).try_call(req).await?.into_response()
+    };
     res.headers_mut().insert(header::CACHE_CONTROL, "private, max-age=86400, no-transform".parse()?);
     Ok(res)
 }
 
 async fn waveform(State(app): S, u: User, Path(id): Path<String>) -> Res<Response> {
     can_see(&app, &u, &id)?;
+    if podcasts::is_episode(&id) {
+        return Ok(([(header::CONTENT_TYPE, "application/octet-stream")], podcasts::waveform(&app, &id).await?).into_response());
+    }
     match tokio::task::spawn_blocking(move || scan::waveform(&app, &id)).await? {
         Ok(p) => Ok(([(header::CONTENT_TYPE, "application/octet-stream")], p).into_response()),
         Err(e) => {
@@ -454,12 +478,20 @@ fn shrink(orig: &std::path::Path, small: &std::path::Path, size: u32) -> anyhow:
 // ---- Likes, playlists, history ----
 
 async fn like(State(app): S, u: User, Path(id): Path<String>) -> Res<StatusCode> {
+    if podcasts::is_episode(&id) {
+        podcasts::set_liked(&app, &u, &id, true)?;
+        return Ok(StatusCode::NO_CONTENT);
+    }
     can_see(&app, &u, &id)?;
     app.db.lock().execute("INSERT OR IGNORE INTO likes VALUES(?,?,?)", params![u.id, id, now_ms()])?;
     Ok(StatusCode::NO_CONTENT)
 }
 
 async fn unlike(State(app): S, u: User, Path(id): Path<String>) -> Res<StatusCode> {
+    if podcasts::is_episode(&id) {
+        podcasts::set_liked(&app, &u, &id, false)?;
+        return Ok(StatusCode::NO_CONTENT);
+    }
     app.db.lock().execute("DELETE FROM likes WHERE user_id=? AND track_id=?", params![u.id, id])?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -468,13 +500,13 @@ async fn unlike(State(app): S, u: User, Path(id): Path<String>) -> Res<StatusCod
 async fn user_data(State(app): S, u: User) -> Res {
     let c = app.db.lock();
     let likes = c
-        .prepare("SELECT track_id,at FROM likes WHERE user_id=? ORDER BY at DESC")?
+        .prepare("SELECT track_id,at FROM likes WHERE user_id=?1 UNION ALL SELECT episode_id,at FROM episode_likes WHERE user_id=?1 ORDER BY 2 DESC")?
         .query_map([u.id], |r| Ok(json!({"track": r.get::<_, String>(0)?, "at": r.get::<_, i64>(1)?})))?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     let progress = c
-        .prepare("SELECT track_id,position_ms,at FROM progress WHERE user_id=?")?
+        .prepare("SELECT track_id,position_ms,at,0 FROM progress WHERE user_id=?1 UNION ALL SELECT episode_id,position_ms,at,played FROM episode_progress WHERE user_id=?1")?
         .query_map([u.id], |r| {
-            Ok(json!({"track": r.get::<_, String>(0)?, "positionMs": r.get::<_, i64>(1)?, "at": r.get::<_, i64>(2)?}))
+            Ok(json!({"track": r.get::<_, String>(0)?, "positionMs": r.get::<_, i64>(1)?, "at": r.get::<_, i64>(2)?, "played": r.get::<_, bool>(3)?}))
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     let mut items = c.prepare(&format!(
@@ -587,6 +619,13 @@ async fn add_plays(State(app): S, u: User, Json(plays): Json<Vec<Play>>) -> Res<
     let mut c = app.db.lock();
     let tx = c.transaction()?;
     for p in plays {
+        if podcasts::is_episode(&p.track) {
+            tx.execute(
+                "INSERT OR IGNORE INTO episode_plays SELECT ?2,?1,id,?4,?5,?6 FROM episodes WHERE id=?3",
+                params![u.id, p.id, p.track, p.at.min(now_ms()), p.ms.clamp(0, 86_400_000), p.device],
+            )?;
+            continue;
+        }
         tx.execute(
             &format!("INSERT OR IGNORE INTO plays SELECT ?2,?1,t.id,?4,?5,?6 FROM tracks t WHERE t.id=?3 AND {VISIBLE}"),
             params![u.id, p.id, p.track, p.at.min(now_ms()), p.ms.clamp(0, 86_400_000), p.device],
@@ -602,10 +641,19 @@ struct Progress {
     track: String,
     position_ms: i64,
     at: i64,
+    #[serde(default)]
+    played: bool,
 }
 
 async fn save_progress(State(app): S, u: User, Json(p): Json<Progress>) -> Res<StatusCode> {
     can_see(&app, &u, &p.track)?;
+    if podcasts::is_episode(&p.track) {
+        app.db.lock().execute(
+            "INSERT INTO episode_progress VALUES(?1,?2,?3,?4,?5) ON CONFLICT(user_id,episode_id) DO UPDATE SET position_ms=?3, at=?4, played=?5 WHERE at<?4",
+            params![u.id, p.track, p.position_ms.max(0), p.at.min(now_ms()), p.played],
+        )?;
+        return Ok(StatusCode::NO_CONTENT);
+    }
     // The newest position wins, also when an offline device reports late.
     app.db.lock().execute(
         "INSERT INTO progress VALUES(?1,?2,?3,?4) ON CONFLICT(user_id,track_id) DO UPDATE SET position_ms=?3, at=?4 WHERE at<?4",
@@ -624,6 +672,7 @@ struct StatsQuery {
 }
 
 async fn stats(State(app): S, u: User, Query(q): Query<StatsQuery>) -> Res {
+    let shows = podcasts::stats(&app, u.id, q.from)?;
     let c = app.db.lock();
     let total = c.query_row(
         "SELECT COALESCE(SUM(ms),0), COUNT(CASE WHEN ms>=30000 THEN 1 END), COUNT(DISTINCT track_id) FROM plays WHERE user_id=? AND at>=?",
@@ -660,7 +709,7 @@ async fn stats(State(app): S, u: User, Query(q): Query<StatsQuery>) -> Res {
         .collect::<rusqlite::Result<Vec<_>>>()?;
     Ok(Json(json!({
         "total": total, "topTracks": top("t.id")?, "topArtists": top("t.artist")?, "topAlbums": top("t.album_artist||char(31)||t.album")?,
-        "topGenres": top("t.genre")?, "days": by("(at+?3)/86400000")?, "hours": by("((at+?3)/3600000)%24")?, "history": history,
+        "topGenres": top("t.genre")?, "days": by("(at+?3)/86400000")?, "hours": by("((at+?3)/3600000)%24")?, "history": history, "topShows": shows,
     })))
 }
 

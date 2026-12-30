@@ -2,7 +2,7 @@
 
 use sonora_core::library::{Song, Source, Track};
 use sonora_core::output::{Feed, Output, Shared, ring};
-use sonora_core::player::{Listened, Player, Repeat, Sleep, Sound, State};
+use sonora_core::player::{Item, Listened, Player, Remote, RemoteEvent, RemoteState, RemoteStatus, Repeat, Sleep, Sound, State};
 use sonora_media::Decoder;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering::*};
@@ -287,4 +287,86 @@ fn sleep_timer_stops_and_the_next_song_waits() {
     wait(&r.player, "sleep", |s| s.playing);
     let s = wait(&r.player, "sleep", |s| !s.playing);
     assert!(s.current.is_some() && s.index < 40);
+}
+
+/// A speaker that plays a song in 300 ms and does what it is told.
+struct FakeSpeaker {
+    log: Arc<Mutex<Vec<String>>>,
+    events: std::collections::VecDeque<RemoteEvent>,
+    now: Option<(u64, i64, Instant)>,
+    next: Option<u64>,
+    paused: bool,
+    lose: Arc<AtomicBool>,
+}
+impl FakeSpeaker {
+    fn say(&self, s: impl Into<String>) {
+        self.log.lock().unwrap().push(s.into());
+    }
+}
+impl Remote for FakeSpeaker {
+    fn play(&mut self, item: &Item, at_ms: i64) -> anyhow::Result<()> {
+        self.say(format!("play {} {at_ms}", item.song.key));
+        (self.now, self.next, self.paused) = (Some((item.uid, at_ms, Instant::now())), None, false);
+        self.events.push_back(RemoteEvent::Started(item.uid));
+        Ok(())
+    }
+    fn set_next(&mut self, item: Option<&Item>) {
+        self.next = item.map(|i| i.uid);
+    }
+    fn set_playing(&mut self, on: bool) {
+        self.say(if on { "resume" } else { "pause" });
+        self.paused = !on;
+    }
+    fn seek(&mut self, ms: i64) {
+        self.say(format!("seek {ms}"));
+    }
+    fn set_volume(&mut self, v: f32) {
+        self.say(format!("volume {v}"));
+    }
+    fn state(&mut self) -> RemoteState {
+        let status = if self.now.is_none() { RemoteStatus::Idle } else if self.paused { RemoteStatus::Paused } else { RemoteStatus::Playing };
+        RemoteState { status, position_ms: self.now.map_or(0, |n| n.1 + n.2.elapsed().as_millis() as i64), volume: Some(0.3) }
+    }
+    fn event(&mut self) -> Option<RemoteEvent> {
+        if self.lose.swap(false, SeqCst) {
+            return Some(RemoteEvent::Lost("gone".into()));
+        }
+        if let Some((uid, _, t)) = self.now && !self.paused && t.elapsed() > Duration::from_millis(1300) {
+            self.events.push_back(RemoteEvent::Finished(uid));
+            self.now = self.next.take().map(|n| (n, 0, Instant::now()));
+            self.events.extend(self.now.map(|n| RemoteEvent::Started(n.0)));
+        }
+        self.events.pop_front()
+    }
+}
+
+#[test]
+fn a_speaker_takes_over_and_gives_back() {
+    let r = rig(None);
+    let (log, lose) = (Arc::new(Mutex::new(vec![])), Arc::new(AtomicBool::new(false)));
+    let speaker = || Box::new(FakeSpeaker { log: log.clone(), events: Default::default(), now: None, next: None, paused: false, lose: lose.clone() });
+    r.player.play(vec![song("a.flac"), song("b.flac"), song("a.mp3")], 0, 200);
+    r.player.set_playing(false);
+    wait(&r.player, "pause", |s| !s.playing && !s.loading && s.current.is_some());
+    let before = r.heard.lock().unwrap().len();
+    r.player.set_remote(Some(speaker()));
+    wait(&r.player, "speaker", |s| s.remote && s.volume == 0.3);
+    assert!(log.lock().unwrap().is_empty(), "nothing plays while paused");
+    r.player.set_volume(0.5);
+    r.player.set_playing(true);
+    wait(&r.player, "next song", |s| s.index == 1 && s.playing);
+    r.player.jump(r.player.queue()[2].uid);
+    wait(&r.player, "jump", |s| s.index == 2 && s.position_ms > 100 && !s.loading);
+    assert_eq!(r.heard.lock().unwrap().len(), before, "this device stays silent");
+    // Losing the speaker pauses here, at the same place.
+    lose.store(true, SeqCst);
+    let s = wait(&r.player, "back here", |s| !s.remote && !s.loading && s.current.is_some());
+    assert!(!s.playing && s.index == 2 && s.position_ms > 100 && s.error.as_deref() == Some("gone"), "{s:?}");
+    r.player.set_playing(true);
+    wait(&r.player, "sound", |s| s.playing);
+    wait(&r.player, "end", |s| !s.playing);
+    assert!(r.heard.lock().unwrap().len() > before);
+    let log = log.lock().unwrap().clone();
+    assert!(log[0] == "volume 0.5" && log[1].starts_with("play a.flac") && log[2] == "play a.mp3 0", "{log:?}");
+    assert!(r.listened.lock().unwrap().iter().any(|l| l.0 == "a.flac" && l.1 > 1000));
 }

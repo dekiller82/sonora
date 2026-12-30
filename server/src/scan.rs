@@ -409,7 +409,7 @@ pub fn waveform(app: &App, id: &str) -> Result<Vec<u8>> {
 
 /// Loudest sample in each of 1000 equal slices, scaled so the loudest slice is 255. Also the loudness
 /// in LUFS, unless the file is silent, and the loudest sample.
-fn measure(path: &Path, duration_ms: i64) -> Result<(Vec<u8>, Option<f64>, f64)> {
+pub fn measure(path: &Path, duration_ms: i64) -> Result<(Vec<u8>, Option<f64>, f64)> {
     let ext = path.extension().unwrap_or_default().to_string_lossy();
     let mut dec = sonora_media::Decoder::open(Box::new(std::fs::File::open(path)?), &ext)?;
     let total = (duration_ms.max(1) as f64 / 1000.0 * dec.rate as f64).max(1.0);

@@ -2,8 +2,10 @@ use crate::library::{self, Filter, Song, Source};
 use crate::output::open_device;
 use crate::mixes::{self, Heard, Mix};
 use crate::player::{Listened, Player, Repeat, Sleep, Sound, State};
+use crate::podcasts;
 use crate::server::{self, Config, Play, Server};
 use crate::source::HttpSource;
+use crate::speakers::Home;
 use crate::{now_ms, random_id, write_atomic};
 use anyhow::{Context, Result, anyhow, bail};
 use futures_util::{SinkExt, StreamExt};
@@ -80,10 +82,11 @@ struct Link {
 }
 
 pub struct Sonora {
-    dir: PathBuf,
+    pub podcasts: podcasts::Store,
+    pub(crate) dir: PathBuf,
     device_name: String,
     device_kind: String,
-    http: Client,
+    pub(crate) http: Client,
     settings: Arc<Mutex<Settings>>,
     links: RwLock<Vec<Link>>,
     merged: RwLock<Arc<Merged>>,
@@ -93,7 +96,8 @@ pub struct Sonora {
     download_ready: Notify,
     events: broadcast::Sender<Event>,
     player: std::sync::OnceLock<Player>,
-    rt: tokio::runtime::Handle,
+    pub(crate) home: Home,
+    pub(crate) rt: tokio::runtime::Handle,
 }
 
 /// Uses the certificate roots built into the app, which works the same on every system.
@@ -136,6 +140,7 @@ impl Sonora {
             }
         }
         let app = Arc::new(Self {
+            podcasts: podcasts::Store::open(dir, &configs),
             dir: dir.to_owned(),
             device_name: device_name.into(),
             device_kind: device_kind.into(),
@@ -149,6 +154,7 @@ impl Sonora {
             download_ready: Notify::new(),
             events: broadcast::channel(64).0,
             player: Default::default(),
+            home: Default::default(),
             rt: tokio::runtime::Handle::current(),
         });
         let (opener, listener) = (Arc::downgrade(&app), Arc::downgrade(&app));
@@ -184,7 +190,7 @@ impl Sonora {
         self.events.subscribe()
     }
 
-    fn emit(&self, e: Event) {
+    pub(crate) fn emit(&self, e: Event) {
         let _ = self.events.send(e);
     }
 
@@ -194,7 +200,7 @@ impl Sonora {
         self.links.read().unwrap().iter().map(|l| l.server.clone()).collect()
     }
 
-    fn server(&self, id: &str) -> Result<Arc<Server>> {
+    pub(crate) fn server(&self, id: &str) -> Result<Arc<Server>> {
         self.servers().into_iter().find(|s| s.config.id == id).ok_or_else(|| anyhow!("This server was removed."))
     }
 
@@ -270,11 +276,17 @@ impl Sonora {
     }
 
     pub fn song(&self, key: &str) -> Option<Arc<Song>> {
+        if podcasts::is_episode(key) {
+            return self.podcasts.song(key);
+        }
         let m = self.all();
         m.by_key.get(key).map(|i| Arc::new(m.songs[*i].clone()))
     }
 
     pub fn song_by_id(&self, server: &str, id: &str) -> Option<Arc<Song>> {
+        if podcasts::is_episode(id) {
+            return self.podcasts.song(id);
+        }
         let m = self.all();
         m.by_id.get(&(server.to_owned(), id.to_owned())).map(|i| Arc::new(m.songs[*i].clone()))
     }
@@ -293,6 +305,9 @@ impl Sonora {
         let mut out = HashMap::new();
         for s in self.servers() {
             for l in &s.user.read().unwrap().likes {
+                if podcasts::is_episode(&l.track) {
+                    out.insert(l.track.clone(), l.at);
+                }
                 if let Some(i) = m.by_id.get(&(s.config.id.clone(), l.track.clone())) {
                     let at = out.entry(m.songs[*i].key.clone()).or_insert(l.at);
                     *at = l.at.max(*at);
@@ -463,7 +478,7 @@ impl Sonora {
 
     // ---- Files ----
 
-    async fn cached(&self, name: &str, server: &str, path: &str) -> Result<Vec<u8>> {
+    pub(crate) async fn cached(&self, name: &str, server: &str, path: &str) -> Result<Vec<u8>> {
         let file = self.dir.join("cache").join(name);
         if let Ok(b) = tokio::fs::read(&file).await {
             return Ok(b);
@@ -487,6 +502,9 @@ impl Sonora {
         let song = self.song(key).ok_or_else(|| anyhow!("unknown song"))?;
         let mut last = anyhow!("no server");
         for c in &song.sources {
+            if podcasts::is_episode(key) {
+                return self.episode_waveform(c).await;
+            }
             match self.cached(&format!("{}-{}.wave", c.track.id, c.track.size), &c.server, &format!("/tracks/{}/waveform", c.track.id)).await {
                 Ok(b) => return Ok(b),
                 Err(e) => last = e,
@@ -533,7 +551,7 @@ impl Sonora {
         out
     }
 
-    fn download_path(&self, c: &Source) -> PathBuf {
+    pub(crate) fn download_path(&self, c: &Source) -> PathBuf {
         self.dir.join("downloads").join(&c.server).join(format!("{}.{}", c.track.id, c.track.ext))
     }
 
@@ -551,9 +569,9 @@ impl Sonora {
             if cancel.load(std::sync::atomic::Ordering::Relaxed) > 0 {
                 break;
             }
-            let r = self.rt.block_on(s.base()).map(str::to_owned).and_then(|base| {
+            let r = self.rt.block_on(async { anyhow::Ok((s.base().await?.to_owned(), self.file_size(c).await?)) }).and_then(|(base, size)| {
                 let url = format!("{base}/api/v1/tracks/{}/stream", c.track.id);
-                let src = HttpSource::new(self.http.clone(), self.rt.clone(), url, s.config.token.clone(), c.track.size as u64, cancel.clone());
+                let src = HttpSource::new(self.http.clone(), self.rt.clone(), url, s.config.token.clone(), size as u64, cancel.clone());
                 Decoder::open(Box::new(src), &c.track.ext)
             });
             match r {
@@ -599,6 +617,7 @@ impl Sonora {
     async fn fetch(&self, c: &Source) -> Result<()> {
         let path = self.download_path(c);
         let part = path.with_extension("part");
+        let expected = self.file_size(c).await?;
         tokio::fs::create_dir_all(path.parent().expect("has a parent")).await?;
         let r = self.server(&c.server)?.request(Method::GET, &format!("/tracks/{}/stream", c.track.id), None).await?;
         let mut file = tokio::fs::File::create(&part).await?;
@@ -610,7 +629,7 @@ impl Sonora {
         }
         file.sync_all().await?;
         drop(file);
-        if size != c.track.size {
+        if size != expected {
             bail!("the file changed on the server");
         }
         tokio::fs::rename(&part, &path).await?;
@@ -664,16 +683,20 @@ impl Sonora {
         self.player().set_sleep(Some(next.map_or(Sleep::EndOfTrack, Sleep::Position)));
     }
 
-    async fn save_position(&self, song: &Song, ms: i64) {
+    pub(crate) async fn save_position(&self, song: &Song, ms: i64) {
+        let (ms, played) = podcasts::ended(song, ms);
         for c in song.sources.iter().filter(|c| c.audiobook) {
             let Ok(s) = self.server(&c.server) else { continue };
-            let p = server::Progress { track: c.track.id.clone(), position_ms: ms, at: now_ms() };
+            let p = server::Progress { track: c.track.id.clone(), position_ms: ms, at: now_ms(), played };
             {
                 let mut u = s.user.write().unwrap();
                 u.progress.retain(|x| x.track != p.track);
                 u.progress.push(p.clone());
             }
             let _ = s.request(Method::PUT, "/progress", Some(json!(p))).await;
+        }
+        if podcasts::is_episode(&song.key) {
+            self.podcasts.changed();
         }
     }
 
@@ -788,6 +811,7 @@ async fn sync(app: &Weak<Sonora>, s: &Server) -> Result<()> {
         if changed {
             app.rebuild();
         }
+        app.sync_podcasts(s).await;
         app.emit(Event::UserData);
     }
     Ok(())

@@ -3,6 +3,9 @@
 //! One thread decodes into a ring buffer that the sound callback empties. The next song is opened
 //! early and its samples follow the last sample of the current one, so there is no gap.
 
+mod remote;
+pub use remote::{Remote, RemoteEvent, RemoteState, RemoteStatus};
+
 use crate::dsp::Stretch;
 use crate::library::Song;
 use crate::now_ms;
@@ -88,6 +91,8 @@ pub struct State {
     /// The volume of the current item was changed to match the others.
     pub levelled: bool,
     pub sleep: Option<Sleep>,
+    /// The sound comes from a speaker in the home, and `volume` is the speaker's.
+    pub remote: bool,
     pub error: Option<String>,
 }
 
@@ -154,6 +159,8 @@ enum Cmd {
     /// Applies changed sound settings to what is playing.
     Retune,
     Sleep(Option<Sleep>),
+    Remote(Option<Box<dyn Remote>>),
+    RemoteVolume(f32),
     Wake,
     Quit,
 }
@@ -181,7 +188,7 @@ impl Player {
         let (queue, interrupts) = (Arc::new(Mutex::new(Queue::default())), Arc::new(AtomicUsize::new(0)));
         let sound = Arc::new(Mutex::new(Sound::default()));
         let engine = Engine {
-            sound: sound.clone(), tail: vec![], tail_at: 0, sleep: None,
+            cast: None, sound: sound.clone(), tail: vec![], tail_at: 0, sleep: None,
             rx, open_song, open_output, on_listened, state: state_tx, queue: queue.clone(), shared: shared.clone(),
             interrupts: interrupts.clone(), out: None, rates: HashMap::new(), current: None, next: None, segments: VecDeque::new(),
             pushed: 0, listening: None, error: None, failures: 0, running: false, file_rate: 0,
@@ -302,7 +309,16 @@ impl Player {
         self.interrupt(Cmd::Seek(ms.max(0)));
     }
 
+    /// Moves playback to a speaker, or back to this device.
+    pub fn set_remote(&self, r: Option<Box<dyn Remote>>) {
+        self.interrupt(Cmd::Remote(r));
+    }
+
     pub fn set_volume(&self, v: f32) {
+        if self.state.borrow().remote {
+            let _ = self.tx.send(Cmd::RemoteVolume(v.clamp(0.0, 1.0)));
+            return;
+        }
         self.shared.volume.store(v.clamp(0.0, 1.0).to_bits(), Relaxed);
         let _ = self.tx.send(Cmd::Wake);
     }
@@ -462,6 +478,7 @@ struct Engine {
     tail: Vec<f32>,
     tail_at: usize,
     sleep: Option<Sleep>,
+    cast: Option<remote::Cast>,
 }
 
 fn to_stereo(block: &[f32], channels: usize, out: &mut Vec<f32>) {
@@ -484,6 +501,7 @@ impl Engine {
             let playing = !self.shared.paused.load(Relaxed);
             let busy = self.current.is_some() && playing;
             let wait = match self.sleep {
+                _ if self.cast.is_some() => Duration::from_millis(100),
                 _ if busy => Duration::from_millis(40),
                 Some(Sleep::At(t)) => t.saturating_duration_since(Instant::now()),
                 _ => Duration::from_secs(3600),
@@ -500,6 +518,15 @@ impl Engine {
                     return;
                 }
                 cmd = self.rx.try_recv().ok();
+            }
+            if self.cast.is_some() {
+                changed |= self.cast_step();
+                changed |= self.fall_asleep();
+                if changed || last_publish.elapsed() >= Duration::from_millis(250) {
+                    self.publish(self.cast_loading());
+                    last_publish = Instant::now();
+                }
+                continue;
             }
             if self.shared.failed.swap(false, AcqRel) {
                 self.reopen_output();
@@ -519,7 +546,7 @@ impl Engine {
 
     /// Returns true when the player must stop for good.
     fn handle(&mut self, c: Cmd) -> bool {
-        if !matches!(c, Cmd::Wake | Cmd::Sleep(_)) {
+        if !matches!(c, Cmd::Wake | Cmd::Sleep(_) | Cmd::RemoteVolume(_)) {
             self.interrupts.fetch_sub(1, SeqCst);
         }
         match c {
@@ -529,6 +556,10 @@ impl Engine {
                 self.error = None;
                 self.start(uid, at_ms, true);
             }
+            Cmd::Remote(r) => self.switch(r),
+            Cmd::RemoteVolume(v) => self.cast_set_volume(v),
+            Cmd::Seek(ms) if self.cast.is_some() => self.cast_seek(ms),
+            Cmd::ReopenOutput | Cmd::Retune | Cmd::Wake if self.cast.is_some() => {}
             Cmd::Seek(ms) => {
                 if let Some(uid) = self.segments.front().map(|s| s.item.uid) {
                     self.start(uid, ms, false);
@@ -621,6 +652,9 @@ impl Engine {
             q.index = i;
             q.items[i].clone()
         };
+        if self.cast.is_some() {
+            return self.cast_start(item, at_ms);
+        }
         self.flush();
         self.tail.clear();
         self.segments.clear();
@@ -988,6 +1022,9 @@ impl Engine {
     }
 
     fn position(&self) -> i64 {
+        if let Some(ms) = self.cast_position() {
+            return ms;
+        }
         let Some(s) = self.segments.front() else { return 0 };
         let rate = self.out.as_ref().map_or(1, |o| o.1.rate()) as i64;
         s.offset_ms + (self.shared.played.load(Acquire).saturating_sub(s.start) as i64 as f64 * 1000.0 * s.speed) as i64 / rate
@@ -1008,7 +1045,8 @@ impl Engine {
             current,
             shuffle: q.shuffle,
             repeat: q.repeat,
-            volume: f32::from_bits(self.shared.volume.load(Relaxed)),
+            volume: self.cast_volume().unwrap_or_else(|| f32::from_bits(self.shared.volume.load(Relaxed))),
+            remote: self.cast.is_some(),
             file_rate: self.file_rate,
             output_rate: self.out.as_ref().map_or(0, |o| o.1.rate()),
             speed: self.segments.front().map_or(1.0, |s| s.speed),

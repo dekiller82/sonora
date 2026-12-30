@@ -155,6 +155,7 @@ class _ShellState extends State<Shell> with SingleTickerProviderStateMixin {
             ),
           ),
         ),
+        SpeakerStrip(onTap: () => _togglePanel(SidePanelKind.devices)),
         PlayerBar(panel: width >= Sizes.rightPanelWidth ? _panel : null, onPanel: _togglePanel),
       ],
     );

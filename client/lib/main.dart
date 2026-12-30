@@ -7,6 +7,7 @@ import 'package:material_ui/material_ui.dart';
 import 'media_session.dart';
 import 'pages/servers.dart';
 import 'pages/updates.dart';
+import 'podcast_state.dart';
 import 'shell.dart';
 import 'src/rust/frb_generated.dart';
 import 'state.dart';
@@ -22,6 +23,7 @@ Future<void> main() async {
   try {
     await RustLib.init();
     await store.open();
+    podcasts.open();
     if (Platform.isAndroid) await startMediaSession();
   } catch (e) {
     problem = errorText(e);

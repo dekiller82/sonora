@@ -83,7 +83,7 @@ function signIn(info) {
 async function signOut() { try { await api("POST", "/logout") } catch {} delete localStorage.token; token = null; start(); }
 
 function dashboard() {
-  const title = el("h1"), stats = el("div", {class: "stats"}), scan = el("div"), libs = el("div"), users = el("div"), remote = el("div"), lookup = el("div"), update = el("div");
+  const title = el("h1"), stats = el("div", {class: "stats"}), scan = el("div"), libs = el("div"), users = el("div"), pods = el("div"), remote = el("div"), lookup = el("div"), update = el("div");
   app.replaceChildren(
     el("header", {}, title, el("button", {class: "quiet", onclick: rename}, "Rename"), el("button", {class: "quiet", onclick: signOut}, "Sign out")),
     el("section", {}, stats),
@@ -91,6 +91,7 @@ function dashboard() {
       el("div", {class: "end"}, el("button", {class: "quiet", onclick: () => api("POST", "/admin/scan").then(status)}, "Scan now"), el("button", {onclick: addLibrary}, "Add library"))),
     el("section", {}, el("h2", {}, "Users"), users, el("div", {class: "end"}, el("button", {onclick: () => editUser()}, "Add user"))),
     el("section", {}, el("h2", {}, "Artwork, details and lyrics"), el("p", {}, "Finds missing covers, artist pictures, years, genres and lyrics at MusicBrainz, the Cover Art Archive, Wikimedia and LRCLIB. They receive the names of your albums, artists and songs. Your files are never changed."), lookup),
+    el("section", {}, el("h2", {}, "Podcasts"), el("p", {}, "People follow podcasts in the Sonora app. This server checks the feeds and keeps each episode for a while after it was last played."), pods),
     el("section", {}, el("h2", {}, "Remote access"), el("p", {}, "Listen away from home without port forwarding. The connection is encrypted between your device and this server. When a direct connection is not possible, it goes through a public relay that cannot read it."), remote),
     el("section", {}, el("h2", {}, "Updates"), update));
   let known = [], last = "", lastRemote = "", lastLookup = "";
@@ -151,6 +152,15 @@ function dashboard() {
       u.configured && el("label", {class: "check"}, el("input", {type: "checkbox", checked: u.auto, onchange: e => api("PUT", "/admin/update", {auto: e.target.checked}).catch(x => alertText(x.message))}), "Install updates automatically when nobody is listening"),
       u.configured && el("div", {class: "end"}, act("Check now", "/admin/update/check", true))].filter(Boolean));
   }
+  async function loadPods() {
+    const p = await api("GET", "/admin/podcasts"), check = (name, label) => el("label", {class: "check"}, el("input", {type: "checkbox", name, checked: p[name]}), label);
+    pods.replaceChildren(el("p", {}, `${p.shows.toLocaleString()} followed, ${p.episodes.toLocaleString()} episodes stored (${size(p.bytes)})`), form("Save", [
+      field("Minutes between checks for new episodes", "refreshMinutes", {type: "number", min: 5, max: 10080, value: p.refreshMinutes}),
+      field("Days to keep an episode after it was last played", "keepDays", {type: "number", min: 1, max: 3650, value: p.keepDays}),
+      check("directory", "Allow searching for podcasts (sends the search text to the Apple Podcasts directory)"),
+      check("homeNetwork", "Allow feeds from this computer and the home network")],
+      async v => { await api("PUT", "/admin/podcasts", {refreshMinutes: +v.refreshMinutes, keepDays: +v.keepDays, directory: !!v.directory, homeNetwork: !!v.homeNetwork}); await loadPods(); }));
+  }
   function editUser(u) {
     open(u ? "Edit " + u.name : "Add user", () => {
       const box = (name, label, on, value) => el("label", {class: "check"}, el("input", {type: "checkbox", name, checked: !!on, value: value ?? "on"}), label);
@@ -174,7 +184,7 @@ function dashboard() {
         async v => { await api("POST", "/admin/libraries", v); dlg.close(); status(); loadLibs(); });
     });
   }
-  status(); loadUsers(); updates(); timer = setInterval(() => { if (!document.hidden) { status().catch(() => {}); updates().catch(() => {}); } }, 2000);
+  status(); loadUsers(); loadPods(); updates(); timer = setInterval(() => { if (!document.hidden) { status().catch(() => {}); updates().catch(() => {}); } }, 2000);
 }
 start().catch(e => app.replaceChildren(el("p", {class: "err"}, e.message)));
 </script>
