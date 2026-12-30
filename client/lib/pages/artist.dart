@@ -30,7 +30,7 @@ class _ArtistPageState extends State<ArtistPage> {
       final songs = [for (final x in a?.albums ?? const <Album>[]) ...x.songs];
       final name = a?.name ?? 'Artist';
       final phone = isPhone(context), side = phone ? 16.0 : 24.0;
-      final cover = a?.albums.first.cover;
+      final cover = a?.picture ?? a?.albums.first.cover.picture;
       final play = PlayButton(playing: false, onTap: songs.isEmpty ? null : () => store.playSongs(songs, from: name));
       // Other artists' albums where this artist plays along.
       final also = <Album>[
@@ -39,7 +39,7 @@ class _ArtistPageState extends State<ArtistPage> {
             if (x.first.artistKey != a.key && x.songs.any((s) => s.artist.toLowerCase().contains(a.name.toLowerCase()))) x,
       ];
       return CoverColor(
-        song: cover,
+        picture: cover,
         builder: (context, color, _) => Material(
           color: C.panel,
           child: Stack(

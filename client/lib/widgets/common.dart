@@ -6,7 +6,7 @@ import 'package:material_ui/material_ui.dart';
 import '../pages/collection.dart';
 import '../pages/artist.dart';
 import '../src/rust/api/app.dart' as core;
-import '../src/rust/api/app.dart' show SongView;
+import '../src/rust/api/app.dart' show Picture, SongView;
 import '../state.dart';
 import '../theme.dart';
 import 'artwork.dart';
@@ -300,7 +300,7 @@ void songMenu(BuildContext context, List<SongView> songs, {Offset? at, List<(Ico
           children: [
             if (one != null)
               ListTile(
-                leading: Cover(one, size: 48),
+                leading: Cover(one.picture, size: 48),
                 title: Text(one.title, maxLines: 1, overflow: TextOverflow.ellipsis),
                 subtitle: Text('${one.artist}\n${quality(one)}${store.servers.length > 1 ? ' on ${one.servers.map(store.serverName).join(', ')}' : ''}', style: const TextStyle(color: C.dim)),
                 isThreeLine: true,
@@ -420,7 +420,7 @@ class _SongRowState extends State<SongRow> {
                       : Text('${widget.number}', style: TextStyle(color: current ? C.accent : C.dim, fontSize: 16)),
                 ),
               ),
-            if (widget.showCover) ...[Cover(s, size: phone ? 48 : 40), const SizedBox(width: 12)] else const SizedBox(width: 8),
+            if (widget.showCover) ...[Cover(s.picture, size: phone ? 48 : 40), const SizedBox(width: 12)] else const SizedBox(width: 8),
             Expanded(
               flex: 5,
               child: Column(
@@ -514,7 +514,7 @@ class _SongRowState extends State<SongRow> {
 /// Cover with a title, for shelves and grids.
 class CoverCard extends StatefulWidget {
   const CoverCard({super.key, required this.cover, required this.title, required this.subtitle, required this.onOpen, required this.onPlay, this.round = false});
-  final SongView? cover;
+  final Picture? cover;
   final String title;
   final String subtitle;
   final VoidCallback onOpen;
@@ -584,7 +584,7 @@ class _CoverCardState extends State<CoverCard> {
 }
 
 CoverCard albumCard(Album a) => CoverCard(
-  cover: a.cover,
+  cover: a.cover.picture,
   title: a.title,
   subtitle: a.year > 0 ? '${a.year} • ${a.artist}' : a.artist,
   onOpen: () => openAlbum(a.key),
@@ -592,7 +592,7 @@ CoverCard albumCard(Album a) => CoverCard(
 );
 
 CoverCard artistCard(Artist a) => CoverCard(
-  cover: a.albums.first.cover,
+  cover: a.picture ?? a.albums.first.cover.picture,
   title: a.name,
   subtitle: 'Artist',
   round: true,

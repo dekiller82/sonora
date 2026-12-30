@@ -245,6 +245,21 @@ pub async fn waveform(key: String) -> Result<Vec<u8>> {
     run(async move { app().waveform(&key).await }).await
 }
 
+/// Lyrics as text, empty when there are none. Lines may start with a time, such as `[01:23.45]`.
+pub async fn lyrics(key: String) -> Result<String> {
+    run(async move { app().lyrics(&key).await }).await
+}
+
+pub struct Picture {
+    pub server: String,
+    pub art: String,
+}
+
+/// Pictures of artists by artist key.
+pub fn artist_pictures() -> HashMap<String, Picture> {
+    app().artist_pictures().into_iter().map(|(k, (server, art))| (k, Picture { server, art })).collect()
+}
+
 /// One JSON text per online server.
 pub async fn stats(from: i64, offset_minutes: i64) -> Result<Vec<String>> {
     run(async move { Ok(app().stats(from, offset_minutes).await.into_iter().map(|(_, v)| v.to_string()).collect()) }).await

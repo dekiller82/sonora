@@ -23,6 +23,7 @@ CREATE TABLE IF NOT EXISTS tracks(
   UNIQUE(library_id, relpath));
 CREATE INDEX IF NOT EXISTS tracks_rev ON tracks(rev);
 CREATE INDEX IF NOT EXISTS tracks_moved ON tracks(library_id, size, mtime) WHERE missing=1;
+CREATE INDEX IF NOT EXISTS tracks_artist ON tracks(album_artist);
 CREATE TABLE IF NOT EXISTS waveforms(
   track_id TEXT PRIMARY KEY REFERENCES tracks(id) ON DELETE CASCADE, mtime INTEGER NOT NULL, peaks BLOB NOT NULL);
 CREATE TABLE IF NOT EXISTS likes(
@@ -44,3 +45,10 @@ CREATE TABLE IF NOT EXISTS progress(
   user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   track_id TEXT NOT NULL REFERENCES tracks(id) ON DELETE CASCADE,
   position_ms INTEGER NOT NULL, at INTEGER NOT NULL, PRIMARY KEY(user_id, track_id));
+-- What music databases on the internet know. An empty mbid means nothing was found.
+CREATE TABLE IF NOT EXISTS lookups(
+  kind TEXT NOT NULL, artist TEXT NOT NULL, album TEXT NOT NULL, mbid TEXT NOT NULL, artist_mbid TEXT NOT NULL,
+  art TEXT NOT NULL, year INTEGER NOT NULL, genre TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY(kind, artist, album));
+CREATE TABLE IF NOT EXISTS lyrics(
+  track_id TEXT PRIMARY KEY REFERENCES tracks(id) ON DELETE CASCADE,
+  mtime INTEGER NOT NULL, text TEXT NOT NULL, at INTEGER NOT NULL);

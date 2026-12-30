@@ -1,4 +1,4 @@
-use crate::{App, db::next_rev, hub::Device, now_ms, random_hex, remote, scan};
+use crate::{App, db::next_rev, hub::Device, now_ms, random_hex, lookup, remote, scan};
 use argon2::Argon2;
 use argon2::password_hash::{PasswordHasher, PasswordVerifier, phc::PasswordHash};
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
@@ -54,6 +54,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/tracks/{id}/stream", get(stream))
         .route("/tracks/{id}/link", post(link))
         .route("/tracks/{id}/waveform", get(waveform))
+        .route("/tracks/{id}/lyrics", get(lyrics))
         .route("/tracks/{id}/like", put(like).delete(unlike))
         .route("/art/{id}", get(art))
         .route("/user-data", get(user_data))
@@ -330,7 +331,14 @@ async fn library(State(app): S, u: User, Query(q): Query<Since>) -> Res {
                 .query_map(params![u.id, since], |r| r.get(0))?
                 .collect::<rusqlite::Result<Vec<String>>>()?
         };
-        Ok(json!({"full": full, "rev": rev, "epoch": u.epoch, "libraries": libs, "tracks": tracks, "removed": removed}))
+        let artists = c
+            .prepare(&format!(
+                "SELECT k.artist,k.art FROM lookups k WHERE k.kind='artist' AND k.art<>''
+                 AND EXISTS(SELECT 1 FROM tracks t WHERE t.album_artist=k.artist AND t.missing=0 AND {VISIBLE})"
+            ))?
+            .query_map([u.id], |r| Ok(json!({"name": r.get::<_, String>(0)?, "art": r.get::<_, String>(1)?})))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(json!({"full": full, "rev": rev, "epoch": u.epoch, "libraries": libs, "artists": artists, "tracks": tracks, "removed": removed}))
     })
     .await??;
     Ok(Json(body))
@@ -394,6 +402,12 @@ async fn waveform(State(app): S, u: User, Path(id): Path<String>) -> Res<Respons
 #[derive(Deserialize)]
 struct Size {
     size: Option<u32>,
+}
+
+/// Lyrics as text. Lines may start with a time, such as `[01:23.45]`.
+async fn lyrics(State(app): S, u: User, Path(id): Path<String>) -> Res {
+    can_see(&app, &u, &id)?;
+    Ok(Json(json!({"text": lookup::lyrics(&app, &id).await?})))
 }
 
 async fn art(State(app): S, _u: User, Path(id): Path<String>, Query(q): Query<Size>, headers: HeaderMap) -> Res<Response> {
@@ -687,6 +701,7 @@ async fn admin_status(State(app): S, _a: Admin) -> Res {
     Ok(Json(json!({
         "name": app.db.setting("name").unwrap_or_else(|| "Sonora".into()), "version": env!("CARGO_PKG_VERSION"),
         "tracks": tracks, "durationMs": ms, "bytes": bytes, "devices": app.hub.online(), "scan": scan, "remote": remote::status(&app).await,
+        "lookup": lookup::status(&app),
     })))
 }
 
@@ -694,6 +709,7 @@ async fn admin_status(State(app): S, _a: Admin) -> Res {
 struct Settings {
     name: Option<String>,
     remote: Option<bool>,
+    lookup: Option<bool>,
 }
 
 async fn admin_settings(State(app): S, _a: Admin, Json(b): Json<Settings>) -> Res<StatusCode> {
@@ -702,6 +718,10 @@ async fn admin_settings(State(app): S, _a: Admin, Json(b): Json<Settings>) -> Re
             return bad("Give the server a name.");
         }
         app.db.set_setting("name", n.trim())?;
+    }
+    if let Some(on) = b.lookup {
+        app.db.set_setting("lookup", if on { "1" } else { "0" })?;
+        app.lookup.wake.notify_one();
     }
     if let Some(on) = b.remote {
         app.db.set_setting("remote", if on { "1" } else { "0" })?;

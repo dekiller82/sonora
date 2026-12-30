@@ -22,4 +22,4 @@ jobs:
       - run: cargo test --workspace --exclude sonora_bridge
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - uses: ./.github/actions/flutter
-      - run: cd client && flutter analyze
+      - run: cd client && flutter analyze && flutter test

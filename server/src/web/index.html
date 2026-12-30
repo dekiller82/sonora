@@ -83,15 +83,16 @@ function signIn(info) {
 async function signOut() { try { await api("POST", "/logout") } catch {} delete localStorage.token; token = null; start(); }
 
 function dashboard() {
-  const title = el("h1"), stats = el("div", {class: "stats"}), scan = el("div"), libs = el("div"), users = el("div"), remote = el("div");
+  const title = el("h1"), stats = el("div", {class: "stats"}), scan = el("div"), libs = el("div"), users = el("div"), remote = el("div"), lookup = el("div");
   app.replaceChildren(
     el("header", {}, title, el("button", {class: "quiet", onclick: rename}, "Rename"), el("button", {class: "quiet", onclick: signOut}, "Sign out")),
     el("section", {}, stats),
     el("section", {}, el("h2", {}, "Libraries"), el("p", {}, "New and changed files are picked up on their own."), libs, scan,
       el("div", {class: "end"}, el("button", {class: "quiet", onclick: () => api("POST", "/admin/scan").then(status)}, "Scan now"), el("button", {onclick: addLibrary}, "Add library"))),
     el("section", {}, el("h2", {}, "Users"), users, el("div", {class: "end"}, el("button", {onclick: () => editUser()}, "Add user"))),
+    el("section", {}, el("h2", {}, "Artwork, details and lyrics"), el("p", {}, "Finds missing covers, artist pictures, years, genres and lyrics at MusicBrainz, the Cover Art Archive, Wikimedia and LRCLIB. They receive the names of your albums, artists and songs. Your files are never changed."), lookup),
     el("section", {}, el("h2", {}, "Remote access"), el("p", {}, "Listen away from home without port forwarding. The connection is encrypted between your device and this server. When a direct connection is not possible, it goes through a public relay that cannot read it."), remote));
-  let known = [], last = "", lastRemote = "";
+  let known = [], last = "", lastRemote = "", lastLookup = "";
   async function rename() { open("Rename server", () => form("Save", [field("Server name", "name", {value: title.textContent})], async v => { await api("PUT", "/admin/settings", v); dlg.close(); status(); })); }
   async function status() {
     const s = await api("GET", "/admin/status"); title.textContent = s.name;
@@ -102,6 +103,14 @@ function dashboard() {
       !c.running && c.waveformsLeft > 0 && el("p", {}, `Preparing waveforms, ${c.waveformsLeft.toLocaleString()} left`),
       c.errors.length > 0 && el("details", {}, el("summary", {class: "err"}, `${c.errors.length} problem${c.errors.length > 1 ? "s" : ""}`), c.errors.map(e => el("p", {}, e)))].filter(Boolean));
     if (last !== c.running + "/" + s.tracks) { last = c.running + "/" + s.tracks; loadLibs(); }
+    const k = JSON.stringify(s.lookup);
+    if (k !== lastLookup) {
+      lastLookup = k;
+      lookup.replaceChildren(...[
+        el("label", {class: "check"}, el("input", {type: "checkbox", checked: s.lookup.enabled, onchange: async e => { try { await api("PUT", "/admin/settings", {lookup: e.target.checked}) } catch (x) { alertText(x.message) } lastLookup = ""; status(); }}), "Look up what is missing"),
+        s.lookup.enabled && s.lookup.left > 0 && el("p", {}, `${s.lookup.left.toLocaleString()} albums and artists left`),
+        s.lookup.enabled && s.lookup.error && el("p", {class: "err"}, s.lookup.error)].filter(Boolean));
+    }
     const r = s.remote, now = JSON.stringify(r);
     if (now !== lastRemote) {
       lastRemote = now;

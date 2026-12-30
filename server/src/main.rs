@@ -1,6 +1,7 @@
 mod api;
 mod db;
 mod hub;
+mod lookup;
 mod remote;
 mod scan;
 
@@ -9,7 +10,7 @@ use clap::Parser;
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::path::PathBuf;
-use std::sync::mpsc::Sender;
+use std::sync::mpsc::{Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -24,6 +25,28 @@ pub struct App {
     pub link_key: [u8; 32],
     pub logins: Mutex<HashMap<String, (u32, i64)>>,
     pub remote: remote::Remote,
+    pub lookup: lookup::Lookup,
+}
+
+impl App {
+    /// The receiver goes to the scanner.
+    pub fn new(dir: PathBuf, port: u16, sites: lookup::Sites) -> Result<(Arc<Self>, Receiver<scan::Msg>)> {
+        let (scan_tx, scan_rx) = std::sync::mpsc::channel();
+        let app = Self {
+            db: db::Db::open(&dir.join("sonora.db"))?,
+            link_key: secret(&dir, "link.key")?,
+            lookup: lookup::Lookup::new(sites)?,
+            remote: Default::default(),
+            dir,
+            port,
+            hub: Default::default(),
+            scan_tx,
+            scan_status: Default::default(),
+            wave_lock: Default::default(),
+            logins: Default::default(),
+        };
+        Ok((Arc::new(app), scan_rx))
+    }
 }
 
 /// Self-hosted music server. Everything except these two options is set in the web interface.
@@ -74,24 +97,13 @@ async fn main() -> Result<()> {
     let listener =
         tokio::net::TcpListener::bind(args.listen).await.with_context(|| format!("cannot listen on {}", args.listen))?;
     let port = listener.local_addr()?.port();
-    let (scan_tx, scan_rx) = std::sync::mpsc::channel();
-    let app = Arc::new(App {
-        db: db::Db::open(&args.data.join("sonora.db"))?,
-        link_key: secret(&args.data, "link.key")?,
-        remote: remote::Remote::default(),
-        dir: args.data,
-        port,
-        hub: Default::default(),
-        scan_tx,
-        scan_status: Default::default(),
-        wave_lock: Default::default(),
-        logins: Default::default(),
-    });
+    let (app, scan_rx) = App::new(args.data, port, Default::default())?;
     if app.db.setting("server_id").is_none() {
         app.db.set_setting("server_id", &random_hex(8))?;
     }
     let scanner = app.clone();
     std::thread::Builder::new().name("scanner".into()).spawn(move || scan::run(scanner, scan_rx))?;
+    tokio::spawn(lookup::run(app.clone()));
     if app.db.setting("remote").as_deref() == Some("1") {
         let app = app.clone();
         tokio::spawn(async move { remote::start(app).await });

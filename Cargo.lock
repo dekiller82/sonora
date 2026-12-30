@@ -4067,7 +4067,9 @@ dependencies = [
  "mime_guess",
  "notify",
  "rand 0.10.5",
+ "reqwest",
  "rusqlite",
+ "rustls",
  "serde",
  "serde_json",
  "sha2",
@@ -4079,6 +4081,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "walkdir 3.1.1",
+ "webpki-roots 1.0.12",
 ]
 
 [[package]]

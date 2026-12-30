@@ -87,6 +87,14 @@ Future<Uint8List> artwork({
 Future<Uint8List> waveform({required String key}) =>
     RustLib.instance.api.crateApiAppWaveform(key: key);
 
+/// Lyrics as text, empty when there are none. Lines may start with a time, such as `[01:23.45]`.
+Future<String> lyrics({required String key}) =>
+    RustLib.instance.api.crateApiAppLyrics(key: key);
+
+/// Pictures of artists by artist key.
+Future<Map<String, Picture>> artistPictures() =>
+    RustLib.instance.api.crateApiAppArtistPictures();
+
 /// One JSON text per online server.
 Future<List<String>> stats({
   required PlatformInt64 from,
@@ -250,6 +258,24 @@ class LibraryFilter {
           downloadedOnly == other.downloadedOnly &&
           genre == other.genre &&
           audiobooks == other.audiobooks;
+}
+
+class Picture {
+  final String server;
+  final String art;
+
+  const Picture({required this.server, required this.art});
+
+  @override
+  int get hashCode => server.hashCode ^ art.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is Picture &&
+          runtimeType == other.runtimeType &&
+          server == other.server &&
+          art == other.art;
 }
 
 class PlayerView {

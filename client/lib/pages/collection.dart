@@ -61,7 +61,7 @@ class _CollectionPageState extends State<CollectionPage> {
       kind = 'Playlist';
       by = list?.owner ?? '';
     }
-    final cover = songs.where((s) => s.art.isNotEmpty).firstOrNull;
+    final cover = songs.where((s) => s.art.isNotEmpty).firstOrNull?.picture;
     final phone = isPhone(context);
     final year = songs.fold(0, (m, s) => s.year > m ? s.year : m);
     final facts = [if (widget.album != null && year > 0) '$year', count(songs.length, 'song'), longTime(songs.fold(0, (t, s) => t + s.durationMs))].join(' • ');
@@ -186,7 +186,7 @@ class _CollectionPageState extends State<CollectionPage> {
     );
 
     return CoverColor(
-      song: cover,
+      picture: cover,
       builder: (context, color, _) => Material(
         color: C.panel,
         child: Stack(

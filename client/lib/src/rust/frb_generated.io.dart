@@ -28,6 +28,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   Map<String, PlatformInt64> dco_decode_Map_String_i_64_None(dynamic raw);
 
   @protected
+  Map<String, Picture> dco_decode_Map_String_picture_None(dynamic raw);
+
+  @protected
   RustStreamSink<AppEvent> dco_decode_StreamSink_app_event_Sse(dynamic raw);
 
   @protected
@@ -85,6 +88,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<(String, PlatformInt64)> dco_decode_list_record_string_i_64(dynamic raw);
 
   @protected
+  List<(String, Picture)> dco_decode_list_record_string_picture(dynamic raw);
+
+  @protected
   List<ServerView> dco_decode_list_server_view(dynamic raw);
 
   @protected
@@ -103,6 +109,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<String>? dco_decode_opt_list_String(dynamic raw);
 
   @protected
+  Picture dco_decode_picture(dynamic raw);
+
+  @protected
   PlayerView dco_decode_player_view(dynamic raw);
 
   @protected
@@ -113,6 +122,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   (String, PlatformInt64) dco_decode_record_string_i_64(dynamic raw);
+
+  @protected
+  (String, Picture) dco_decode_record_string_picture(dynamic raw);
 
   @protected
   RepeatMode dco_decode_repeat_mode(dynamic raw);
@@ -140,6 +152,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   Map<String, PlatformInt64> sse_decode_Map_String_i_64_None(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  Map<String, Picture> sse_decode_Map_String_picture_None(
     SseDeserializer deserializer,
   );
 
@@ -211,6 +228,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  List<(String, Picture)> sse_decode_list_record_string_picture(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   List<ServerView> sse_decode_list_server_view(SseDeserializer deserializer);
 
   @protected
@@ -229,6 +251,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<String>? sse_decode_opt_list_String(SseDeserializer deserializer);
 
   @protected
+  Picture sse_decode_picture(SseDeserializer deserializer);
+
+  @protected
   PlayerView sse_decode_player_view(SseDeserializer deserializer);
 
   @protected
@@ -239,6 +264,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   (String, PlatformInt64) sse_decode_record_string_i_64(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  (String, Picture) sse_decode_record_string_picture(
     SseDeserializer deserializer,
   );
 
@@ -272,6 +302,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_Map_String_i_64_None(
     Map<String, PlatformInt64> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_Map_String_picture_None(
+    Map<String, Picture> self,
     SseSerializer serializer,
   );
 
@@ -360,6 +396,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_list_record_string_picture(
+    List<(String, Picture)> self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_list_server_view(
     List<ServerView> self,
     SseSerializer serializer,
@@ -384,6 +426,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_opt_list_String(List<String>? self, SseSerializer serializer);
 
   @protected
+  void sse_encode_picture(Picture self, SseSerializer serializer);
+
+  @protected
   void sse_encode_player_view(PlayerView self, SseSerializer serializer);
 
   @protected
@@ -395,6 +440,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_record_string_i_64(
     (String, PlatformInt64) self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_record_string_picture(
+    (String, Picture) self,
     SseSerializer serializer,
   );
 

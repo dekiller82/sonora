@@ -41,4 +41,6 @@ A new Flutter FFI plugin project.
     'EXCLUDED_ARCHS[sdk=iphonesimulator*]' => 'i386',
     'OTHER_LDFLAGS' => '-force_load ${BUILT_PRODUCTS_DIR}/libsonora_bridge.a',
   }
+  # Rust cannot tell Xcode what a static library needs.
+  s.frameworks = 'AudioToolbox', 'AudioUnit', 'CoreAudio', 'SystemConfiguration', 'Security'
 end

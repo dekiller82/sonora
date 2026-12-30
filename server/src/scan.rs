@@ -119,6 +119,7 @@ fn scan_all(app: &App) {
     drop(s);
     if changed {
         app.hub.library_changed();
+        app.lookup.wake.notify_one();
     }
 }
 
@@ -333,7 +334,7 @@ fn folder_cover(app: &App, dir: &Path) -> String {
     best.and_then(|(_, p)| std::fs::read(p).ok()).map(|b| save_art(app, &b)).unwrap_or_default()
 }
 
-fn save_art(app: &App, bytes: &[u8]) -> String {
+pub fn save_art(app: &App, bytes: &[u8]) -> String {
     if image::guess_format(bytes).is_err() {
         return String::new();
     }
@@ -345,6 +346,12 @@ fn save_art(app: &App, bytes: &[u8]) -> String {
             return String::new();
         }
     id
+}
+
+pub fn embedded_lyrics(path: &Path) -> Option<String> {
+    let file = Probe::open(path).ok()?.options(ParseOptions::new()).guess_file_type().ok()?.read().ok()?;
+    let text = |k| file.tags().iter().find_map(|t| t.get_string(k)).map(str::trim).filter(|t| !t.is_empty());
+    text(ItemKey::Lyrics).or(text(ItemKey::UnsyncLyrics)).map(str::to_owned)
 }
 
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {

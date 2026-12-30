@@ -413,6 +413,44 @@ impl Sonora {
         Err(last)
     }
 
+    /// Lyrics as text, empty when there are none. Lines may start with a time, such as `[01:23.45]`.
+    pub async fn lyrics(&self, key: &str) -> Result<String> {
+        #[derive(serde::Deserialize)]
+        struct Lyrics {
+            text: String,
+        }
+        let song = self.song(key).ok_or_else(|| anyhow!("unknown song"))?;
+        let mut last = None;
+        for c in &song.sources {
+            let file = self.dir.join("cache").join(format!("{}-{}.lyrics", c.track.id, c.track.size));
+            if let Ok(t) = std::fs::read_to_string(&file) {
+                return Ok(t);
+            }
+            let r = async { Ok::<Lyrics, anyhow::Error>(self.server(&c.server)?.request(Method::GET, &format!("/tracks/{}/lyrics", c.track.id), None).await?.json().await?) };
+            match r.await {
+                // Empty answers are not kept, because lyrics may be added later.
+                Ok(l) if !l.text.is_empty() => {
+                    let _ = write_atomic(&file, l.text.as_bytes());
+                    return Ok(l.text);
+                }
+                Ok(_) => {}
+                Err(e) => last = Some(e),
+            }
+        }
+        last.map_or(Ok(String::new()), Err)
+    }
+
+    /// Artist key, server and picture.
+    pub fn artist_pictures(&self) -> HashMap<String, (String, String)> {
+        let mut out = HashMap::new();
+        for s in self.servers() {
+            for a in &s.library.read().unwrap().artists {
+                out.entry(library::artist_key(&a.name)).or_insert_with(|| (s.config.id.clone(), a.art.clone()));
+            }
+        }
+        out
+    }
+
     fn download_path(&self, c: &Source) -> PathBuf {
         self.dir.join("downloads").join(&c.server).join(format!("{}.{}", c.track.id, c.track.ext))
     }

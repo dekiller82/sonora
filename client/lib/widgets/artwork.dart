@@ -4,7 +4,7 @@ import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../src/rust/api/app.dart' as core;
-import '../src/rust/api/app.dart' show SongView;
+import '../src/rust/api/app.dart' show Picture;
 import '../theme.dart';
 
 /// Loads a cover through the core, which keeps it on disk.
@@ -37,8 +37,8 @@ class CoverImage extends ImageProvider<CoverImage> {
 
 /// A cover, or a plain tile with an icon when there is none.
 class Cover extends StatelessWidget {
-  const Cover(this.song, {super.key, this.size, this.radius = 4, this.icon = Icons.music_note_rounded, this.round = false});
-  final SongView? song;
+  const Cover(this.picture, {super.key, this.size, this.radius = 4, this.icon = Icons.music_note_rounded, this.round = false});
+  final Picture? picture;
   final double? size;
   final double radius;
   final IconData icon;
@@ -53,14 +53,14 @@ class Cover extends StatelessWidget {
       ),
     );
     Widget child = empty;
-    final s = song;
-    if (s != null && s.art.isNotEmpty) {
+    final p = picture;
+    if (p != null) {
       child = LayoutBuilder(
         builder: (context, box) {
           final px = box.biggest.longestSide * MediaQuery.devicePixelRatioOf(context);
           final want = [128, 320, 640, 1200].firstWhere((x) => x >= px, orElse: () => 1200);
           return Image(
-            image: CoverImage(s.servers.first, s.art, want),
+            image: CoverImage(p.server, p.art, want),
             fit: BoxFit.cover,
             gaplessPlayback: true,
             width: double.infinity,
@@ -81,12 +81,12 @@ class Cover extends StatelessWidget {
 final _colors = <String, Color>{};
 
 /// The most colourful tone of a cover, dark enough for white text on top.
-Future<Color> coverColor(SongView? s) async {
-  if (s == null || s.art.isEmpty) return C.artwork;
+Future<Color> coverColor(Picture? s) async {
+  if (s == null) return C.artwork;
   final known = _colors[s.art];
   if (known != null) return known;
   try {
-    final bytes = await core.artwork(server: s.servers.first, art: s.art, size: 128);
+    final bytes = await core.artwork(server: s.server, art: s.art, size: 128);
     final codec = await ui.instantiateImageCodec(bytes, targetWidth: 24, targetHeight: 24);
     final image = (await codec.getNextFrame()).image;
     final data = (await image.toByteData())!;
@@ -111,8 +111,8 @@ Future<Color> coverColor(SongView? s) async {
 
 /// Rebuilds with the colour of a cover, fading from the last one.
 class CoverColor extends StatefulWidget {
-  const CoverColor({super.key, required this.song, required this.builder, this.child});
-  final SongView? song;
+  const CoverColor({super.key, required this.picture, required this.builder, this.child});
+  final Picture? picture;
   final Widget Function(BuildContext, Color, Widget?) builder;
   final Widget? child;
   @override
@@ -125,20 +125,20 @@ class _CoverColorState extends State<CoverColor> {
   @override
   void initState() {
     super.initState();
-    _color = _colors[widget.song?.art] ?? C.artwork;
+    _color = _colors[widget.picture?.art] ?? C.artwork;
     _load();
   }
 
   @override
   void didUpdateWidget(CoverColor old) {
     super.didUpdateWidget(old);
-    if (old.song?.art != widget.song?.art) _load();
+    if (old.picture?.art != widget.picture?.art) _load();
   }
 
   Future<void> _load() async {
-    final art = widget.song?.art;
-    final c = await coverColor(widget.song);
-    if (mounted && widget.song?.art == art) setState(() => _color = c);
+    final art = widget.picture?.art;
+    final c = await coverColor(widget.picture);
+    if (mounted && widget.picture?.art == art) setState(() => _color = c);
   }
 
   @override

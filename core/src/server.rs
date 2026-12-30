@@ -21,11 +21,20 @@ pub struct Config {
     pub token: String,
 }
 
+/// An artist with a picture.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Artist {
+    pub name: String,
+    pub art: String,
+}
+
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub struct Library {
     pub rev: i64,
     pub epoch: i64,
     pub libraries: Vec<LibraryInfo>,
+    #[serde(default)]
+    pub artists: Vec<Artist>,
     pub tracks: HashMap<String, Track>,
 }
 
@@ -35,6 +44,8 @@ struct Changes {
     rev: i64,
     epoch: i64,
     libraries: Vec<LibraryInfo>,
+    #[serde(default)]
+    artists: Vec<Artist>,
     tracks: Vec<Track>,
     removed: Vec<String>,
 }
@@ -194,7 +205,7 @@ impl Server {
             let mut tracks = if c.full { HashMap::new() } else { old.tracks.clone() };
             c.removed.iter().for_each(|id| drop(tracks.remove(id)));
             tracks.extend(c.tracks.into_iter().map(|t| (t.id.clone(), t)));
-            let lib = Arc::new(Library { rev: c.rev, epoch: c.epoch, libraries: c.libraries, tracks });
+            let lib = Arc::new(Library { rev: c.rev, epoch: c.epoch, libraries: c.libraries, artists: c.artists, tracks });
             self.save("library.json", &*lib);
             *self.library.write().unwrap() = lib;
         }

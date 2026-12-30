@@ -3,7 +3,7 @@ import 'dart:async';
 import 'package:material_ui/material_ui.dart';
 
 import '../src/rust/api/app.dart' as core;
-import '../src/rust/api/app.dart' show SongView;
+import '../src/rust/api/app.dart' show Picture, SongView;
 import '../state.dart';
 import '../theme.dart';
 import '../widgets/artwork.dart';
@@ -225,7 +225,7 @@ class _TileState extends State<_Tile> {
       onHover: (v) => setState(() => _over = v),
       child: Row(
         children: [
-          Cover(widget.cover, size: 56, radius: 0, icon: widget.icon),
+          Cover(widget.cover?.picture, size: 56, radius: 0, icon: widget.icon),
           const SizedBox(width: 10),
           Expanded(child: Text(widget.title, maxLines: 2, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w700))),
           if (!isPhone(context)) AnimatedOpacity(opacity: _over ? 1 : 0, duration: Motion.hover, child: PlayButton(size: 36, playing: false, onTap: widget.play)),
@@ -355,7 +355,7 @@ class _GenreCard extends StatelessWidget {
   final List<SongView> songs;
   @override
   Widget build(BuildContext context) => CoverColor(
-    song: songs.where((s) => s.art.isNotEmpty).firstOrNull,
+    picture: songs.where((s) => s.art.isNotEmpty).firstOrNull?.picture,
     builder: (_, color, _) => Pressable(
       hoverScale: 1.02,
       onTap: () => openPage(_GenrePage(name)),
@@ -365,7 +365,7 @@ class _GenreCard extends StatelessWidget {
           color: color,
           child: Stack(
             children: [
-              Positioned(right: -14, bottom: -8, child: Transform.rotate(angle: .43, child: Cover(songs.where((s) => s.art.isNotEmpty).firstOrNull, size: 72))),
+              Positioned(right: -14, bottom: -8, child: Transform.rotate(angle: .43, child: Cover(songs.where((s) => s.art.isNotEmpty).firstOrNull?.picture, size: 72))),
               Padding(padding: const EdgeInsets.all(12), child: Text(name, style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700))),
             ],
           ),
@@ -445,11 +445,11 @@ class _LibraryViewState extends State<LibraryView> {
             if (k == null || k == LibraryKind.playlists) ...[
               () => _row(null, 'Liked Songs', 'Playlist • ${count(store.likedSongs.length, 'song')}', () => openPage(const CollectionPage.liked()), Icons.favorite_rounded),
               for (final p in store.playlists)
-                () => _row(p.songs.map((k) => store.byKey[k]).nonNulls.where((s) => s.art.isNotEmpty).firstOrNull, p.name, 'Playlist • ${p.owner}', () => openPage(CollectionPage.playlist(p.id)), Icons.queue_music_rounded),
+                () => _row(p.songs.map((k) => store.byKey[k]).nonNulls.where((s) => s.art.isNotEmpty).firstOrNull?.picture, p.name, 'Playlist • ${p.owner}', () => openPage(CollectionPage.playlist(p.id)), Icons.queue_music_rounded),
             ],
-            if (k == null || k == LibraryKind.albums) for (final a in albums) () => _row(a.cover, a.title, '${store.audiobooks ? 'Audiobook' : 'Album'} • ${a.artist}', () => openAlbum(a.key), Icons.album_rounded),
-            if (k == LibraryKind.artists) for (final a in store.artists) () => _row(a.albums.first.cover, a.name, 'Artist', () => openPage(ArtistPage(a.key)), Icons.person_rounded, round: true),
-            if (k == LibraryKind.songs) for (final (i, s) in songs.indexed) () => widget.compact ? _row(s, s.title, s.artist, () => store.playSongs(songs, index: i, from: 'Library'), Icons.music_note_rounded) : SongRow(song: s, onPlay: () => store.playSongs(songs, index: i, from: 'Library')),
+            if (k == null || k == LibraryKind.albums) for (final a in albums) () => _row(a.cover.picture, a.title, '${store.audiobooks ? 'Audiobook' : 'Album'} • ${a.artist}', () => openAlbum(a.key), Icons.album_rounded),
+            if (k == LibraryKind.artists) for (final a in store.artists) () => _row(a.picture ?? a.albums.first.cover.picture, a.name, 'Artist', () => openPage(ArtistPage(a.key)), Icons.person_rounded, round: true),
+            if (k == LibraryKind.songs) for (final (i, s) in songs.indexed) () => widget.compact ? _row(s.picture, s.title, s.artist, () => store.playSongs(songs, index: i, from: 'Library'), Icons.music_note_rounded) : SongRow(song: s, onPlay: () => store.playSongs(songs, index: i, from: 'Library')),
           ];
           return Column(
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -491,7 +491,7 @@ class _LibraryViewState extends State<LibraryView> {
     ),
   );
 
-  Widget _row(SongView? cover, String title, String subtitle, VoidCallback open, IconData icon, {bool round = false}) => InkWell(
+  Widget _row(Picture? cover, String title, String subtitle, VoidCallback open, IconData icon, {bool round = false}) => InkWell(
     borderRadius: BorderRadius.circular(6),
     onTap: open,
     child: Padding(

@@ -8,6 +8,7 @@ import '../state.dart';
 import '../theme.dart';
 import 'artwork.dart';
 import 'common.dart';
+import 'lyrics.dart';
 import 'waveform.dart';
 
 void togglePlay() => core.setPlaying(on_: !(store.player.value?.playing ?? false));
@@ -71,7 +72,7 @@ class PlayerBar extends StatelessWidget {
                   : Row(
                       children: [
                         const SizedBox(width: 8),
-                        GestureDetector(onTap: () => onPanel(SidePanelKind.playing), child: Cover(s, size: 56)),
+                        GestureDetector(onTap: () => onPanel(SidePanelKind.playing), child: Cover(s.picture, size: 56)),
                         const SizedBox(width: 12),
                         Flexible(child: _TitleArtist(s)),
                         LikeButton(s, size: 18),
@@ -94,6 +95,10 @@ class PlayerBar extends StatelessWidget {
                 mainAxisAlignment: MainAxisAlignment.end,
                 children: [
                   if (s != null && MediaQuery.sizeOf(context).width > 1360) Flexible(child: Text(signalPath(p), maxLines: 2, textAlign: TextAlign.right, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 10, color: s.lossless ? C.accent : C.dim))),
+                  ValueListenableBuilder(
+                    valueListenable: lyricsOpen,
+                    builder: (_, on, _) => IconButton(iconSize: 20, tooltip: 'Lyrics', onPressed: toggleLyrics, icon: Icon(Icons.mic_external_on_rounded, color: on ? C.accent : C.dim)),
+                  ),
                   for (final (kind, icon, name) in [if (MediaQuery.sizeOf(context).width >= Sizes.rightPanelWidth) (SidePanelKind.playing, Icons.slideshow_rounded, 'Now playing'), (SidePanelKind.queue, Icons.queue_music_rounded, 'Queue'), (SidePanelKind.devices, Icons.speaker_group_outlined, 'Devices')])
                     IconButton(iconSize: 20, tooltip: name, onPressed: () => onPanel(kind), icon: Icon(icon, color: panel == kind ? C.accent : C.dim)),
                   VolumeControl(p),
@@ -216,7 +221,7 @@ class SidePanel extends StatelessWidget {
             children: [
               Text(store.playingFrom.isEmpty ? s.album : store.playingFrom, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontWeight: FontWeight.w700)),
               const SizedBox(height: 16),
-              Cover(s, radius: 8),
+              Cover(s.picture, radius: 8),
               const SizedBox(height: 16),
               Row(children: [Expanded(child: _TitleArtist(s, titleSize: 24, artistSize: 16)), LikeButton(s)]),
               const SizedBox(height: 16),
@@ -310,7 +315,7 @@ class _QueueRow extends StatelessWidget {
     child: Row(
       children: [
         const SizedBox(width: 16),
-        Cover(s, size: 48),
+        Cover(s.picture, size: 48),
         const SizedBox(width: 12),
         Expanded(
           child: Column(
@@ -384,7 +389,7 @@ class MiniPlayer extends StatelessWidget {
   Widget build(BuildContext context) {
     final s = p.song!;
     return CoverColor(
-      song: s,
+      picture: s.picture,
       builder: (context, color, child) => GestureDetector(
         onTap: onOpen,
         onVerticalDragUpdate: onDrag,
@@ -406,7 +411,7 @@ class MiniPlayer extends StatelessWidget {
           Row(
             children: [
               const SizedBox(width: 8),
-              Cover(s, size: 40),
+              Cover(s.picture, size: 40),
               const SizedBox(width: 10),
               Expanded(
                 child: Column(
@@ -484,7 +489,7 @@ class _FullPlayerState extends State<FullPlayer> {
       final queue = store.queue.value;
       _covers ??= PageController(initialPage: _index < 0 ? 0 : _index);
       return CoverColor(
-        song: s,
+        picture: s.picture,
         builder: (context, color, child) => DecoratedBox(
           decoration: BoxDecoration(gradient: LinearGradient(begin: Alignment.topCenter, end: Alignment.bottomCenter, colors: [color, Color.lerp(color, C.panel, .85)!])),
           child: child,
@@ -515,7 +520,7 @@ class _FullPlayerState extends State<FullPlayer> {
                         child: PageView.builder(
                           controller: _covers,
                           itemCount: queue.length,
-                          itemBuilder: (_, i) => Padding(padding: const EdgeInsets.symmetric(horizontal: 24), child: Center(child: Cover(queue[i].song, radius: 8))),
+                          itemBuilder: (_, i) => Padding(padding: const EdgeInsets.symmetric(horizontal: 24), child: Center(child: Cover(queue[i].song.picture, radius: 8))),
                         ),
                       ),
                     ),
@@ -533,6 +538,7 @@ class _FullPlayerState extends State<FullPlayer> {
                             children: [
                               IconButton(tooltip: 'Devices', onPressed: () => phoneSheet(context, const DeviceList()), icon: const Icon(Icons.speaker_group_outlined)),
                               Expanded(child: Text(signalPath(p), textAlign: TextAlign.center, style: TextStyle(fontSize: 12, color: s.lossless ? C.text : C.dim))),
+                              IconButton(tooltip: 'Lyrics', onPressed: () => phoneSheet(context, const LyricsView(), tall: true), icon: const Icon(Icons.mic_external_on_rounded)),
                               IconButton(tooltip: 'Queue', onPressed: () => phoneSheet(context, const QueueView(), tall: true), icon: const Icon(Icons.queue_music_rounded)),
                             ],
                           ),

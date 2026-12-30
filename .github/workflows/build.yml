@@ -1,13 +1,12 @@
 name: Build
-# Uses many minutes, so it runs only when asked and for version tags.
+# Uses many minutes, so it runs only when asked and as part of a release.
 on:
   workflow_dispatch:
     inputs:
       only:
         description: Build one platform (linux, windows, macos or android), or all
         default: all
-  push:
-    tags: ["v*"]
+  workflow_call:
 permissions:
   contents: read
 jobs:

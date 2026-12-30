@@ -20,10 +20,15 @@ class Album {
 }
 
 class Artist {
-  Artist(this.key, this.name, this.albums);
+  Artist(this.key, this.name, this.albums, this.picture);
   final String key;
   final String name;
   final List<Album> albums;
+  final Picture? picture;
+}
+
+extension SongPicture on SongView {
+  Picture? get picture => art.isEmpty ? null : Picture(server: this.servers.first, art: art);
 }
 
 /// What the interface shows. The core owns the data, and this class mirrors it.
@@ -110,6 +115,7 @@ class Store extends ChangeNotifier {
     // Rows from a playlist or the queue may be hidden by the filter, so keep every song by key.
     final all = !filtered && !audiobooks ? list : await core.songs(filter: _everything(false));
     final books = await core.songs(filter: _everything(true));
+    final pictures = await core.artistPictures();
     if (load != _load) return; // a newer reload is running
     songs = list;
     byKey = {for (final s in all.followedBy(books)) s.key: s};
@@ -130,7 +136,7 @@ class Store extends ChangeNotifier {
     for (final a in albums) {
       (byArtist[a.first.artistKey] ??= []).add(a);
     }
-    artists = [for (final g in byArtist.entries) Artist(g.key, g.value.first.artist, g.value..sort((a, b) => b.year.compareTo(a.year)))];
+    artists = [for (final g in byArtist.entries) Artist(g.key, g.value.first.artist, g.value..sort((a, b) => b.year.compareTo(a.year)), pictures[g.key])];
     artists.sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
     await _reloadUserData();
   }
