@@ -1,0 +1,54 @@
+name: Windows update check
+# Temporary: proves that the Windows server and app can replace themselves. Removed before merging.
+on:
+  push:
+    branches: [claude/project-thread-sne991]
+    paths: [.github/workflows/windows-update-check.yml]
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-2022
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test -p sonora-update && cargo build -p sonora-server && mkdir -p t/bin t/feed t/pack && cp target/debug/sonora-server.exe t/bin/
+      - run: |
+          sed -i '0,/^version = "0.1.0"/s//version = "0.2.0"/' Cargo.toml
+          cargo build -p sonora-server && cp target/debug/sonora-server.exe t/pack/
+          (cd t/pack && 7z a -bso0 ../feed/sonora-server-windows-x64.zip sonora-server.exe)
+      - name: Server replaces itself
+        run: |
+          cd t && openssl genpkey -algorithm ed25519 -out k.pem
+          ../tools/make-feed.sh 0.2.0 feed http://127.0.0.1:8099 "$PWD/k.pem" Test
+          python -m http.server 8099 -d feed > /dev/null 2>&1 &
+          export SONORA_UPDATE_FEED=http://127.0.0.1:8099/latest
+          export SONORA_UPDATE_KEY=$(openssl pkey -in k.pem -pubout -outform DER | tail -c 32 | od -An -vtx1 | tr -d ' \n')
+          sleep 2; bin/sonora-server.exe --data d --listen 127.0.0.1:4799 &
+          sleep 4; B=http://127.0.0.1:4799/api/v1
+          T=$(curl -s $B/setup -H 'content-type: application/json' -d '{"username":"e","password":"correct horse"}' | jq -r .token | tr -d '\r')
+          curl -s -X POST $B/admin/update/check -H "authorization: Bearer $T"
+          curl -s -X POST $B/admin/update -H "authorization: Bearer $T"
+          for i in $(seq 40); do sleep 1; v=$(curl -s $B/server | jq -r .version | tr -d '\r'); [ "$v" = 0.2.0 ] && break; done
+          curl -s $B/admin/update -H "authorization: Bearer $T"; ls -A bin
+          taskkill //F //IM sonora-server.exe
+          [ "$v" = 0.2.0 ]
+      - uses: ./.github/actions/flutter
+      - run: cd client && flutter build windows --debug
+      - name: App finishes its update
+        run: |
+          B=client/build/windows/x64/runner/Debug; mkdir -p a/app/.sonora-update/new
+          cp -r $B/. a/app/; cp -r $B a/app/.sonora-update/new/sonora
+          echo old > a/app/data/marker; echo new > a/app/.sonora-update/new/sonora/data/marker
+          export SONORA_DATA="$(cygpath -w "$PWD/a/d")"
+          a/app/sonora.exe & sleep 8; tasklist | grep -i sonora
+          a/app/.sonora-update/new/sonora/sonora.exe --finish-update "$(cygpath -w "$PWD/a/app/sonora.exe")" &
+          sleep 3; echo "while running: $(cat a/app/data/marker)"
+          taskkill //F //FI "WINDOWTITLE eq Sonora"; sleep 12
+          echo "after closing: $(cat a/app/data/marker)"; tasklist | grep -i sonora; ls -A a/app
+          [ "$(cat a/app/data/marker)" = new ]
