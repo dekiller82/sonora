@@ -14,9 +14,9 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 use tokio::io::AsyncWriteExt;
 
-/// Where the feed of the newest release is. Empty until releases have a home.
-const FEED: &str = "";
-/// Public half of the key that signs releases, in hex. release.yml checks that the two halves match.
+/// Where the feed of the newest release is.
+const FEED: &str = "https://github.com/dekiller82/sonora/releases/latest/download/latest";
+/// Public half of the key that signs releases, in hex. Empty until the key exists. release.yml checks that the two halves match.
 const KEY: &str = "";
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

@@ -20,7 +20,7 @@ jobs:
       - id: version
         env:
           UPDATE_KEY: ${{ secrets.UPDATE_KEY }}
-          GH_TOKEN: ${{ secrets.RELEASES_TOKEN || github.token }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           version=$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\(.*\)"/\1/p' Cargo.toml)
           want=$(sed -n 's/^const KEY: &str = "\(.*\)";/\1/p' update/src/lib.rs)
@@ -60,8 +60,7 @@ jobs:
       - name: Publish
         env:
           UPDATE_KEY: ${{ secrets.UPDATE_KEY }}
-          # Only needed when releases go to another repository than this one.
-          GH_TOKEN: ${{ secrets.RELEASES_TOKEN || github.token }}
+          GH_TOKEN: ${{ github.token }}
           HOME_REPO: ${{ needs.check.outputs.home }}
           NOTES: ${{ inputs.notes }}
         run: |

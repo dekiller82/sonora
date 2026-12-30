@@ -65,7 +65,7 @@ async fn server_replaces_itself() {
         }
     };
     wait("the server", &|_| true, "").await;
-    let r = http.post(format!("{base}/setup")).json(&json!({"username": "eren", "password": "correct horse"})).send().await.unwrap();
+    let r = http.post(format!("{base}/setup")).json(&json!({"username": "listener", "password": "correct horse"})).send().await.unwrap();
     let token = r.json::<Value>().await.unwrap()["token"].as_str().unwrap().to_owned();
     let post = async |path: &str| assert!(http.post(format!("{base}{path}")).bearer_auth(&token).send().await.unwrap().status().is_success());
 
