@@ -667,8 +667,8 @@ impl Engine {
             self.next = None; // the queue changed
         }
         let left = t.item.song.track().duration_ms - t.decoded_ms;
-        if self.next.is_none() && (now || left < 20_000) {
-            if let Some(item) = want {
+        if self.next.is_none() && (now || left < 20_000)
+            && let Some(item) = want {
                 match self.open(item.clone(), None, 0) {
                     Ok(t) => self.next = Some(t),
                     Err(_) if self.interrupted() => {}
@@ -676,7 +676,6 @@ impl Engine {
                     Err(_) => self.next = Some(Track { item, dec: None, conv: None, pending: vec![], at: 0, ended: false, decoded_ms: 0 }),
                 }
             }
-        }
     }
 
     /// Continues with the next song. Returns false when there is nothing to push right now.
@@ -768,12 +767,11 @@ impl Engine {
 
     fn set_running(&mut self) {
         let want = !self.shared.paused.load(Relaxed) && self.current.is_some();
-        if let Some((_, out)) = &self.out {
-            if want != self.running {
+        if let Some((_, out)) = &self.out
+            && want != self.running {
                 out.set_running(want);
                 self.running = want;
             }
-        }
     }
 
     fn position(&self) -> i64 {

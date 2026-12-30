@@ -13,7 +13,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, TryRecvError};
-use std::time::{Duration, UNIX_EPOCH};
+use std::time::{Instant, Duration, UNIX_EPOCH};
 
 pub enum Msg {
     Scan,
@@ -60,21 +60,19 @@ pub fn run(app: Arc<App>, rx: Receiver<Msg>) {
             watched = roots;
         }
         if !fill_waveforms(&app, &rx) {
-            loop {
-                match rx.recv_timeout(Duration::from_secs(6 * 3600)) {
-                    Ok(Msg::Changed) => settle(&rx),
-                    Ok(Msg::Scan) | Err(RecvTimeoutError::Timeout) => {}
-                    Err(RecvTimeoutError::Disconnected) => return,
-                }
-                break;
+            match rx.recv_timeout(Duration::from_secs(6 * 3600)) {
+                Ok(Msg::Changed) => settle(&rx),
+                Ok(Msg::Scan) | Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => return,
             }
         }
     }
 }
 
-/// Waits until files stop changing, so half-copied albums are not indexed.
+/// Waits until files stop changing, so half-copied albums are not indexed, but at most a minute.
 fn settle(rx: &Receiver<Msg>) {
-    while matches!(rx.recv_timeout(Duration::from_secs(5)), Ok(Msg::Changed)) {}
+    let start = Instant::now();
+    while start.elapsed().as_secs() < 60 && matches!(rx.recv_timeout(Duration::from_secs(5)), Ok(Msg::Changed)) {}
 }
 
 fn watch(app: &Arc<App>, roots: &[PathBuf]) -> Option<notify::RecommendedWatcher> {
@@ -327,11 +325,10 @@ fn folder_cover(app: &App, dir: &Path) -> String {
         if !["jpg", "jpeg", "png", "webp"].contains(&lower(p.extension()).as_str()) {
             continue;
         }
-        if let Some(rank) = ["cover", "folder", "front", "album"].iter().position(|n| *n == lower(p.file_stem())) {
-            if best.as_ref().is_none_or(|b| rank < b.0) {
+        if let Some(rank) = ["cover", "folder", "front", "album"].iter().position(|n| *n == lower(p.file_stem()))
+            && best.as_ref().is_none_or(|b| rank < b.0) {
                 best = Some((rank, p));
             }
-        }
     }
     best.and_then(|(_, p)| std::fs::read(p).ok()).map(|b| save_art(app, &b)).unwrap_or_default()
 }
@@ -342,12 +339,11 @@ fn save_art(app: &App, bytes: &[u8]) -> String {
     }
     let id = hex::encode(&Sha256::digest(bytes)[..12]);
     let path = app.dir.join("art").join(&id);
-    if !path.exists() {
-        if let Err(e) = write_atomic(&path, bytes) {
+    if !path.exists()
+        && let Err(e) = write_atomic(&path, bytes) {
             tracing::warn!("cannot save artwork: {e}");
             return String::new();
         }
-    }
     id
 }
 

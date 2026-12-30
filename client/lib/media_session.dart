@@ -15,6 +15,7 @@ Future<void> startMediaSession() async {
     config: const AudioServiceConfig(
       androidNotificationChannelId: 'app.sonora.playback',
       androidNotificationChannelName: 'Playback',
+      androidNotificationIcon: 'mipmap/ic_launcher_foreground',
       androidNotificationOngoing: true,
       androidStopForegroundOnPause: true,
     ),

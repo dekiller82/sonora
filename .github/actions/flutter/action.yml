@@ -1,0 +1,15 @@
+name: Flutter
+description: Installs the Flutter version this project uses
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: |
+        git clone --quiet --depth 1 --branch 3.50.4 https://github.com/flutter/flutter.git "$RUNNER_TEMP/flutter"
+        if [ "$RUNNER_OS" = Windows ]; then
+          cygpath -w "$RUNNER_TEMP/flutter/bin" >> "$GITHUB_PATH"
+        else
+          echo "$RUNNER_TEMP/flutter/bin" >> "$GITHUB_PATH"
+        fi
+    - shell: bash
+      run: flutter --version && cd client && flutter pub get

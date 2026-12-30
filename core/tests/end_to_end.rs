@@ -110,7 +110,7 @@ async fn two_servers_become_one_library() {
     assert_eq!(app.waveform(&first).await.unwrap().len(), 1000);
 
     // Downloads are complete copies, and stay usable when the server is gone.
-    app.download(&[second.clone()]);
+    app.download(std::slice::from_ref(&second));
     until("the download", async || app.downloading().is_empty()).await;
     let c = &songs[1].sources[0];
     let copy = std::fs::read(dir.join("downloads").join(&c.server).join(format!("{}.flac", c.track.id))).unwrap();

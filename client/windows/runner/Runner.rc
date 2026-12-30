@@ -89,13 +89,13 @@ BEGIN
     BEGIN
         BLOCK "040904e4"
         BEGIN
-            VALUE "CompanyName", "app.sonora" "\0"
-            VALUE "FileDescription", "sonora" "\0"
+            VALUE "CompanyName", "Sonora" "\0"
+            VALUE "FileDescription", "Sonora" "\0"
             VALUE "FileVersion", VERSION_AS_STRING "\0"
             VALUE "InternalName", "sonora" "\0"
-            VALUE "LegalCopyright", "Copyright (C) 2026 app.sonora. All rights reserved." "\0"
+            VALUE "LegalCopyright", "Copyright (C) 2026 Sonora" "\0"
             VALUE "OriginalFilename", "sonora.exe" "\0"
-            VALUE "ProductName", "sonora" "\0"
+            VALUE "ProductName", "Sonora" "\0"
             VALUE "ProductVersion", VERSION_AS_STRING "\0"
         END
     END

@@ -117,11 +117,10 @@ impl Sonora {
         for s in std::fs::read_dir(dir.join("downloads"))?.flatten() {
             for f in std::fs::read_dir(s.path()).into_iter().flatten().flatten() {
                 let p = f.path();
-                if p.extension().is_some_and(|e| e != "part") {
-                    if let Some(id) = p.file_stem() {
+                if p.extension().is_some_and(|e| e != "part")
+                    && let Some(id) = p.file_stem() {
                         downloads.insert((s.file_name().to_string_lossy().into(), id.to_string_lossy().into()));
                     }
-                }
             }
         }
         let app = Arc::new(Self {
@@ -372,11 +371,10 @@ impl Sonora {
     pub async fn stats(&self, from: i64, offset_minutes: i64) -> Vec<(String, Value)> {
         let mut out = vec![];
         for s in self.servers() {
-            if let Ok(r) = s.request(Method::GET, &format!("/stats?from={from}&offset={offset_minutes}"), None).await {
-                if let Ok(v) = r.json().await {
+            if let Ok(r) = s.request(Method::GET, &format!("/stats?from={from}&offset={offset_minutes}"), None).await
+                && let Ok(v) = r.json().await {
                     out.push((s.config.id.clone(), v));
                 }
-            }
         }
         out
     }
@@ -729,12 +727,11 @@ async fn report_state(app: Weak<Sonora>) {
                 let _ = l.outgoing.try_send(msg.clone());
             }
         }
-        if let Some(i) = s.current.filter(|i| i.song.sources[0].audiobook) {
-            if !s.loading && (now - saved_at > 15_000 || (changed && !s.playing)) {
+        if let Some(i) = s.current.filter(|i| i.song.sources[0].audiobook)
+            && !s.loading && (now - saved_at > 15_000 || (changed && !s.playing)) {
                 saved_at = now;
                 app.save_position(&i.song, s.position_ms).await;
             }
-        }
     }
 }
 

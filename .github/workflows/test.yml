@@ -1,0 +1,25 @@
+name: Test
+on:
+  push:
+    branches: [main]
+    paths-ignore: ["**.md", docs/**]
+  pull_request:
+concurrency:
+  group: test-${{ github.ref }}
+  cancel-in-progress: true
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update -q && sudo apt-get install -yq libasound2-dev
+      - run: rustup toolchain install stable --profile minimal --component clippy && rustup default stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build -p sonora-server # the end-to-end tests start it
+      - run: cargo test --workspace --exclude sonora_bridge
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+      - uses: ./.github/actions/flutter
+      - run: cd client && flutter analyze

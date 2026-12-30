@@ -84,6 +84,7 @@ impl Decoder {
     }
 
     /// Next block of interleaved samples, or `None` at the end.
+    #[allow(clippy::should_implement_trait)] // lends its buffer, which an iterator cannot
     pub fn next(&mut self) -> Result<Option<&[f32]>> {
         loop {
             let packet = match self.format.next_packet() {
