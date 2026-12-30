@@ -4,7 +4,28 @@ A music server you run yourself, with one app for Windows, Linux, macOS and Andr
 Your original files play losslessly and without gaps, with a waveform seek bar. The app
 signs in to several servers and shows them as one library.
 
-## Run the server
+## Install
+
+Take the files from the [latest release](https://github.com/dekiller82/sonora/releases/latest).
+
+**Server on Windows**
+
+1. Unpack `sonora-server-windows-x64.zip` into a folder of its own, such as `C:\Sonora`, and start `sonora-server.exe`.
+   The program is not registered with Microsoft, so Windows may warn: choose **More info**, **Run anyway**.
+2. When the firewall asks, allow **private networks**. Phones cannot reach the server otherwise.
+3. The setup page opens in your browser. Make the administrator account and add your music folder.
+4. The server runs as long as its window is open. To start it with Windows, press Win+R, type `shell:startup`
+   and put a shortcut to `sonora-server.exe` in that folder.
+
+**App on Android**
+
+1. Open `sonora-android-arm64-v8a.apk` on the phone. Phones from before about 2017 need the `armeabi-v7a` one.
+   Android asks once whether your browser may install apps.
+2. Type the address that the server's page shows, such as `192.168.1.10`, and sign in.
+
+**App on Windows**: unpack `sonora-windows-x64.zip` and start `sonora.exe`.
+
+## Build and run the server
 
 ```sh
 cargo run --release -p sonora-server
@@ -19,7 +40,7 @@ Podcasts need no folder. People find and follow them in the app, and the server 
 Away from home, turn on **Remote access** on the same page and type the server code into the
 app. It needs no port forwarding. With Tailscale, use the Tailscale address on that page.
 
-## Run the app
+## Build and run the app
 
 Needs Rust, Flutter 3.50.4 and, on Linux, `libgtk-3-dev libasound2-dev clang cmake ninja-build`.
 
@@ -62,4 +83,5 @@ cd client && flutter analyze
 `cargo run -p sonora-core --example clock` shows whether the sound device keeps time.
 
 The **Build** workflow makes the apps and servers for every system. Start it from the Actions
-tab, for one platform or all, or push a tag that starts with `v`.
+tab, for one platform or all. **Try** then runs
+the result on Windows and in an Android emulator, and prints pictures in its log.

@@ -370,3 +370,20 @@ fn a_speaker_takes_over_and_gives_back() {
     assert!(log[0] == "volume 0.5" && log[1].starts_with("play a.flac") && log[2] == "play a.mp3 0", "{log:?}");
     assert!(r.listened.lock().unwrap().iter().any(|l| l.0 == "a.flac" && l.1 > 1000));
 }
+
+#[test]
+fn an_earlier_queue_comes_back_silently() {
+    let r = rig(None);
+    let songs = vec![(song("b.flac"), 1), (song("a.flac"), 0), (song("a.mp3"), 2)];
+    r.player.restore(songs, 1, 400, true, Repeat::Off);
+    let s = wait(&r.player, "the song", |s| s.current.is_some());
+    assert!(!s.playing && s.index == 1 && s.position_ms == 400 && s.shuffle && s.queue_len == 3, "{s:?}");
+    std::thread::sleep(Duration::from_millis(100));
+    assert!(r.opened.lock().unwrap().is_empty() && r.heard.lock().unwrap().is_empty());
+    r.player.set_shuffle(false);
+    assert_eq!(r.player.queue().iter().map(|i| i.song.key.clone()).collect::<Vec<_>>(), ["a.flac", "b.flac", "a.mp3"]);
+    r.player.set_playing(true);
+    let s = wait(&r.player, "playing", |s| s.playing && !s.loading);
+    assert!(s.position_ms >= 400 && s.current.unwrap().song.key == "a.flac");
+    wait(&r.player, "next song", |s| s.index == 1);
+}

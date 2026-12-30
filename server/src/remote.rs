@@ -5,7 +5,7 @@ use crate::{App, api, secret};
 use iroh::endpoint::{Connection, presets};
 use iroh::protocol::{AcceptError, ProtocolHandler, Router};
 use iroh::{Endpoint, SecretKey};
-use std::net::IpAddr;
+use std::net::{IpAddr, Ipv4Addr};
 use std::sync::Arc;
 use tokio::sync::Mutex;
 
@@ -81,16 +81,25 @@ pub async fn status(app: &App) -> serde_json::Value {
         "reachable": relay,
         "code": ep.map(|e| format!("sonora:{}", e.id())),
         "error": *app.remote.error.lock().unwrap(),
+        "home": home_ip().map(|ip| if app.port == 4747 { ip.to_string() } else { format!("{ip}:{}", app.port) }),
         "tailscale": tailscale_ip().map(|ip| format!("http://{ip}:{}", app.port)),
     })
 }
 
-/// Finds this computer's Tailscale address. Asking the system for a route sends no traffic.
-fn tailscale_ip() -> Option<IpAddr> {
+/// This computer's own address on the way to another one. Asking the system for a route sends no traffic.
+fn own_ip(to: &str) -> Option<Ipv4Addr> {
     let s = std::net::UdpSocket::bind("0.0.0.0:0").ok()?;
-    s.connect("100.100.100.100:53").ok()?;
+    s.connect((to, 53)).ok()?;
     match s.local_addr().ok()?.ip() {
-        IpAddr::V4(ip) if ip.octets()[0] == 100 && ip.octets()[1] & 0xc0 == 64 => Some(IpAddr::V4(ip)),
+        IpAddr::V4(ip) => Some(ip),
         _ => None,
     }
+}
+
+fn home_ip() -> Option<Ipv4Addr> {
+    own_ip("192.0.2.1").filter(|ip| ip.is_private())
+}
+
+fn tailscale_ip() -> Option<Ipv4Addr> {
+    own_ip("100.100.100.100").filter(|ip| ip.octets()[0] == 100 && ip.octets()[1] & 0xc0 == 64)
 }

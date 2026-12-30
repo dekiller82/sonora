@@ -67,6 +67,18 @@ impl Default for Settings {
     }
 }
 
+/// What was playing, so that the app opens where it was closed.
+#[derive(Serialize, Deserialize)]
+struct SavedQueue {
+    /// Each song's key, and its place before shuffling.
+    songs: Vec<(String, u64)>,
+    index: usize,
+    position_ms: i64,
+    shuffle: bool,
+    repeat: Repeat,
+    volume: f32,
+}
+
 #[derive(Default)]
 struct Merged {
     songs: Vec<Song>,
@@ -177,9 +189,37 @@ impl Sonora {
             app.connect(Arc::new(Server::new(c, app.http.clone(), &app.dir, None)));
         }
         app.rebuild();
+        app.restore_queue();
         tokio::spawn(download_loop(Arc::downgrade(&app)));
         tokio::spawn(report_state(Arc::downgrade(&app)));
         Ok(app)
+    }
+
+    fn restore_queue(&self) {
+        let Some(s) = std::fs::read(self.dir.join("queue.json")).ok().and_then(|b| serde_json::from_slice::<SavedQueue>(&b).ok()) else { return };
+        self.player().set_volume(s.volume);
+        let songs: Vec<_> = s.songs.iter().enumerate().filter_map(|(i, (key, place))| Some((i, self.song(key)?, *place))).collect();
+        // Without the song that played, the rest means little.
+        if let Some(index) = songs.iter().position(|x| x.0 == s.index) {
+            self.player().restore(songs.into_iter().map(|x| (x.1, x.2)).collect(), index, s.position_ms, s.shuffle, s.repeat);
+        }
+    }
+
+    fn save_queue(&self, s: &State) {
+        let songs = self.player().queue();
+        let mut uids: Vec<_> = songs.iter().map(|i| i.uid).collect();
+        uids.sort_unstable();
+        let saved = SavedQueue {
+            songs: songs.iter().map(|i| (i.song.key.clone(), uids.partition_point(|u| *u < i.uid) as u64)).collect(),
+            index: s.index,
+            position_ms: s.position_ms,
+            shuffle: s.shuffle,
+            repeat: s.repeat,
+            volume: self.player().own_volume(),
+        };
+        if let Err(e) = serde_json::to_vec(&saved).map_err(anyhow::Error::from).and_then(|b| Ok(write_atomic(&self.dir.join("queue.json"), &b)?)) {
+            tracing::warn!("cannot save the queue: {e:#}");
+        }
     }
 
     pub fn player(&self) -> &Player {
@@ -888,10 +928,16 @@ fn state_json(app: &Sonora) -> Value {
 async fn report_state(app: Weak<Sonora>) {
     let Some(mut rx) = app.upgrade().map(|a| a.player().state()) else { return };
     let (mut last, mut expected, mut saved_at) = (None, 0i64, 0i64);
+    let (mut kept, mut kept_at) = (None, 0i64);
     while rx.changed().await.is_ok() {
         let s = rx.borrow_and_update().clone();
         let Some(app) = app.upgrade() else { return };
         app.extend_queue(&s);
+        let queue = (s.playing, s.queue_rev, s.index, s.shuffle, s.repeat);
+        if s.current.is_some() && !s.loading && (kept != Some(queue) || (s.playing && now_ms() - kept_at > 5_000)) {
+            (kept, kept_at) = (Some(queue), now_ms());
+            app.save_queue(&s);
+        }
         let what = (s.playing, s.current.as_ref().map(|i| i.uid), s.volume.to_bits());
         let now = now_ms();
         // While a song simply plays on, other devices can work out the position themselves.

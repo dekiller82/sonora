@@ -25,7 +25,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 use tokio::sync::watch;
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Repeat {
     #[default]
     Off,
@@ -154,6 +154,7 @@ impl Queue {
 
 enum Cmd {
     Load { uid: u64, at_ms: i64 },
+    Restore { uid: u64, at_ms: i64 },
     Seek(i64),
     ReopenOutput,
     /// Applies changed sound settings to what is playing.
@@ -188,7 +189,7 @@ impl Player {
         let (queue, interrupts) = (Arc::new(Mutex::new(Queue::default())), Arc::new(AtomicUsize::new(0)));
         let sound = Arc::new(Mutex::new(Sound::default()));
         let engine = Engine {
-            cast: None, sound: sound.clone(), tail: vec![], tail_at: 0, sleep: None,
+            cast: None, sound: sound.clone(), tail: vec![], tail_at: 0, resume: None, sleep: None,
             rx, open_song, open_output, on_listened, state: state_tx, queue: queue.clone(), shared: shared.clone(),
             interrupts: interrupts.clone(), out: None, rates: HashMap::new(), current: None, next: None, segments: VecDeque::new(),
             pushed: 0, listening: None, error: None, failures: 0, running: false, file_rate: 0,
@@ -232,6 +233,21 @@ impl Player {
         };
         self.shared.paused.store(false, Relaxed);
         self.load(uid, at_ms);
+    }
+
+    /// Puts back an earlier queue without playing it. Each song comes with its place before shuffling.
+    pub fn restore(&self, songs: Vec<(Arc<Song>, u64)>, index: usize, at_ms: i64, shuffle: bool, repeat: Repeat) {
+        let uid = {
+            let mut q = lock(&self.queue);
+            let Some(uid) = songs.get(index).map(|s| q.next_uid + 1 + s.1) else { return };
+            let first = q.next_uid + 1;
+            q.next_uid = first + songs.iter().map(|s| s.1).max().unwrap_or(0);
+            q.items = songs.into_iter().map(|(song, place)| Item { uid: first + place, song }).collect();
+            (q.index, q.shuffle, q.repeat) = (index, shuffle, repeat);
+            q.rev += 1;
+            uid
+        };
+        self.interrupt(Cmd::Restore { uid, at_ms });
     }
 
     pub fn enqueue(&self, songs: Vec<Arc<Song>>, next: bool) {
@@ -312,6 +328,11 @@ impl Player {
     /// Moves playback to a speaker, or back to this device.
     pub fn set_remote(&self, r: Option<Box<dyn Remote>>) {
         self.interrupt(Cmd::Remote(r));
+    }
+
+    /// The volume of this device, also while a speaker plays.
+    pub fn own_volume(&self) -> f32 {
+        f32::from_bits(self.shared.volume.load(Relaxed))
     }
 
     pub fn set_volume(&self, v: f32) {
@@ -478,6 +499,8 @@ struct Engine {
     tail: Vec<f32>,
     tail_at: usize,
     sleep: Option<Sleep>,
+    /// Where a restored song goes on once it is played.
+    resume: Option<(u64, i64)>,
     cast: Option<remote::Cast>,
 }
 
@@ -556,6 +579,15 @@ impl Engine {
                 self.error = None;
                 self.start(uid, at_ms, true);
             }
+            Cmd::Restore { uid, at_ms } => {
+                // Nothing is opened yet, because the server may be away and nobody asked for music.
+                let item = { let q = lock(&self.queue); q.find(uid).map(|i| q.items[i].clone()) };
+                if let (Some(item), true) = (item, self.segments.is_empty()) {
+                    let (speed, levelled) = (self.speed_of(&item), self.gain_of(&item) != 1.0);
+                    self.segments.push_back(Segment { item, start: self.pushed, offset_ms: at_ms, speed, levelled, fresh: true });
+                    self.resume = Some((uid, at_ms));
+                }
+            }
             Cmd::Remote(r) => self.switch(r),
             Cmd::RemoteVolume(v) => self.cast_set_volume(v),
             Cmd::Seek(ms) if self.cast.is_some() => self.cast_seek(ms),
@@ -579,7 +611,8 @@ impl Engine {
                 if self.current.is_none() && !self.shared.paused.load(Relaxed) {
                     let uid = { let q = lock(&self.queue); q.items.get(q.index).map(|i| i.uid) };
                     if let Some(uid) = uid {
-                        self.start(uid, 0, true);
+                        let at_ms = self.resume.filter(|r| r.0 == uid).map_or(0, |r| r.1);
+                        self.start(uid, at_ms, true);
                     }
                 }
             }
@@ -643,6 +676,7 @@ impl Engine {
     /// Plays the entry `uid` from `at_ms`, dropping whatever was buffered.
     fn start(&mut self, uid: u64, at_ms: i64, fresh: bool) {
         self.count_listening();
+        self.resume = None;
         if fresh {
             self.finish_listening();
         }

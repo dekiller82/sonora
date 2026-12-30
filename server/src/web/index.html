@@ -83,10 +83,10 @@ function signIn(info) {
 async function signOut() { try { await api("POST", "/logout") } catch {} delete localStorage.token; token = null; start(); }
 
 function dashboard() {
-  const title = el("h1"), stats = el("div", {class: "stats"}), scan = el("div"), libs = el("div"), users = el("div"), pods = el("div"), remote = el("div"), lookup = el("div"), update = el("div");
+  const title = el("h1"), stats = el("div", {class: "stats"}), apps = el("div", {style: "margin-top: 16px"}), scan = el("div"), libs = el("div"), users = el("div"), pods = el("div"), remote = el("div"), lookup = el("div"), update = el("div");
   app.replaceChildren(
     el("header", {}, title, el("button", {class: "quiet", onclick: rename}, "Rename"), el("button", {class: "quiet", onclick: signOut}, "Sign out")),
-    el("section", {}, stats),
+    el("section", {}, stats, apps),
     el("section", {}, el("h2", {}, "Libraries"), el("p", {}, "New and changed files are picked up on their own."), libs, scan,
       el("div", {class: "end"}, el("button", {class: "quiet", onclick: () => api("POST", "/admin/scan").then(status)}, "Scan now"), el("button", {onclick: addLibrary}, "Add library"))),
     el("section", {}, el("h2", {}, "Users"), users, el("div", {class: "end"}, el("button", {onclick: () => editUser()}, "Add user"))),
@@ -113,6 +113,7 @@ function dashboard() {
         s.lookup.enabled && s.lookup.left > 0 && el("p", {}, `${s.lookup.left.toLocaleString()} albums and artists left`),
         s.lookup.enabled && s.lookup.error && el("p", {class: "err"}, s.lookup.error)].filter(Boolean));
     }
+    if (s.remote.home) apps.replaceChildren(el("p", {}, "On your home network, sign in to the Sonora app with this address:"), el("code", {}, s.remote.home));
     const r = s.remote, now = JSON.stringify(r);
     if (now !== lastRemote) {
       lastRemote = now;

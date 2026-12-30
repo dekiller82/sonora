@@ -101,9 +101,9 @@ else:
     press("Play")
     look("playing", 6)
     print(state())
-    press("Söng 1", last=True)
+    x, y = (int(v) for v in size.split("x"))
+    tap(x // 3, y * 873 // 1000)  # screen readers get no answer while things move
     look("player", 3)
-    print([n for n, _ in nodes()])
     adb("shell", "input", "keyevent", "3")
     time.sleep(5)
     print("in the background", state())
@@ -123,3 +123,6 @@ else:
     adb("shell", "am", "force-stop", "app.sonora.sonora")
     adb("shell", "am", "start", "-W", "-n", "app.sonora.sonora/.MainActivity")
     look("restarted-offline", 10)
+    adb("shell", "input", "keyevent", "126")
+    time.sleep(3)
+    print("goes on after a restart", state())

@@ -34,6 +34,7 @@ for name, kind in (("Music", "music"), ("Books", "audiobook")):
     ask("POST", "/admin/libraries", {"name": name, "path": os.path.join(folder, name), "kind": kind})
 until("all files found", lambda: ask("GET", "/admin/status")["tracks"] == 4)
 tracks = ask("GET", "/library")["tracks"]
+print("address for apps:", ask("GET", "/admin/status")["remote"]["home"])
 print(len(tracks), "tracks:", sorted(t["title"] for t in tracks))
 for t in tracks:
     if t["title"].startswith("Söng"):
