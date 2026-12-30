@@ -69,9 +69,43 @@ class LyricsView extends StatelessWidget {
   );
 }
 
-class _Lyrics extends StatefulWidget {
-  const _Lyrics(this.song, {super.key});
+/// The lyrics in the phone's player. It is not there for songs without lyrics.
+class LyricsCard extends StatelessWidget {
+  const LyricsCard(this.song, {super.key, required this.onTap});
   final SongView song;
+  final VoidCallback onTap;
+  @override
+  Widget build(BuildContext context) => _Lyrics(
+    song,
+    card: (lines) => Padding(
+      padding: const EdgeInsets.only(bottom: 16),
+      child: CoverColor(
+        picture: song.picture,
+        builder: (_, color, child) => Material(color: Color.lerp(color, Colors.white, .12), borderRadius: BorderRadius.circular(12), clipBehavior: Clip.antiAlias, child: child),
+        child: InkWell(
+          onTap: onTap,
+          child: SizedBox(
+            height: 335,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Padding(padding: EdgeInsets.fromLTRB(16, 12, 16, 4), child: Row(children: [Expanded(child: Text('Lyrics', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700))), Icon(Icons.open_in_full_rounded, size: 18)])),
+                Expanded(child: IgnorePointer(child: lines)),
+              ],
+            ),
+          ),
+        ),
+      ),
+    ),
+  );
+}
+
+class _Lyrics extends StatefulWidget {
+  const _Lyrics(this.song, {super.key, this.card});
+  final SongView song;
+
+  /// Frame for the small version.
+  final Widget Function(Widget lines)? card;
   @override
   State<_Lyrics> createState() => _LyricsState();
 }
@@ -123,15 +157,17 @@ class _LyricsState extends State<_Lyrics> {
     // Leave the page where it is while someone reads ahead.
     if (i < 0 || DateTime.now().difference(_touched).inSeconds < 4) return;
     final c = _keys[i].currentContext;
-    if (c != null) Scrollable.ensureVisible(c, alignment: .35, duration: Motion.playerOpen, curve: Motion.standard);
+    // Only the lyrics move, not the page that they are on.
+    if (c != null) Scrollable.of(c).position.ensureVisible(c.findRenderObject()!, alignment: widget.card == null ? .35 : .2, duration: Motion.playerOpen, curve: Motion.standard);
   }
 
   @override
   Widget build(BuildContext context) {
-    final phone = isPhone(context), side = phone ? 24.0 : 48.0;
+    final phone = isPhone(context), side = widget.card != null ? 16.0 : (phone ? 24.0 : 48.0);
     return FutureBuilder(
       future: _text,
       builder: (context, r) {
+        if (widget.card != null && _lines.isEmpty) return const SizedBox.shrink();
         if (r.connectionState != ConnectionState.done) return const Center(child: CircularProgressIndicator(color: C.text));
         if (r.hasError) {
           return Center(
@@ -152,7 +188,7 @@ class _LyricsState extends State<_Lyrics> {
           );
         }
         if (_lines.isEmpty) return const Center(child: Text('No lyrics found for this song', style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700)));
-        return NotificationListener<UserScrollNotification>(
+        final lines = NotificationListener<UserScrollNotification>(
           onNotification: (n) {
             if (n.direction != ScrollDirection.idle) _touched = DateTime.now();
             return false;
@@ -168,6 +204,7 @@ class _LyricsState extends State<_Lyrics> {
             ),
           ),
         );
+        return widget.card?.call(lines) ?? lines;
       },
     );
   }

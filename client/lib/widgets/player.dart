@@ -1,3 +1,5 @@
+import 'dart:ui' show PointerDeviceKind;
+
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart' hide RepeatMode;
 
@@ -472,11 +474,11 @@ void phoneSheet(BuildContext context, Widget child, {bool tall = false}) => show
 
 /// Small player above the tabs on phones. Swipe sideways to skip, and up to open.
 class MiniPlayer extends StatelessWidget {
-  const MiniPlayer({super.key, required this.p, required this.onOpen, required this.onDrag, required this.onDragEnd});
+  const MiniPlayer({super.key, required this.p, required this.onOpen, this.onDrag, this.onDragEnd});
   final PlayerView p;
   final VoidCallback onOpen;
-  final GestureDragUpdateCallback onDrag;
-  final GestureDragEndCallback onDragEnd;
+  final GestureDragUpdateCallback? onDrag;
+  final GestureDragEndCallback? onDragEnd;
   @override
   Widget build(BuildContext context) {
     final s = p.song!;
@@ -540,6 +542,25 @@ class FullPlayer extends StatefulWidget {
 class _FullPlayerState extends State<FullPlayer> {
   PageController? _covers;
   bool _moving = false; // true while the code, not a finger, turns the page
+  final _scroll = ScrollController();
+  final _past = ValueNotifier(false); // the controls are scrolled away
+  bool _pulled = false;
+
+  /// Pulling down at the top closes the player.
+  bool _scrolled(ScrollNotification n) {
+    if (n.metrics.axis != Axis.vertical || n.depth != 0) return false;
+    _past.value = n.metrics.pixels > n.metrics.viewportDimension - 110;
+    if (n is OverscrollNotification && n.dragDetails != null && n.overscroll < 0) {
+      _pulled = true;
+      widget.onDrag(n.dragDetails!);
+    } else if (_pulled && n is ScrollUpdateNotification && n.dragDetails != null) {
+      widget.onDrag(n.dragDetails!);
+    } else if (_pulled && n is ScrollEndNotification) {
+      _pulled = false;
+      widget.onDragEnd(n.dragDetails ?? DragEndDetails());
+    }
+    return false;
+  }
 
   @override
   void initState() {
@@ -553,6 +574,8 @@ class _FullPlayerState extends State<FullPlayer> {
     store.player.removeListener(_follow);
     store.queue.removeListener(_follow);
     _covers?.dispose();
+    _scroll.dispose();
+    _past.dispose();
     super.dispose();
   }
 
@@ -590,11 +613,17 @@ class _FullPlayerState extends State<FullPlayer> {
           color: Colors.transparent,
           child: SafeArea(
             child: LayoutBuilder(
-              builder: (context, box) => GestureDetector(
-                onVerticalDragUpdate: widget.onDrag,
-                onVerticalDragEnd: widget.onDragEnd,
-                child: Column(
+              builder: (context, box) => Stack(children: [ScrollConfiguration(
+                behavior: ScrollConfiguration.of(context).copyWith(overscroll: false, scrollbars: false, dragDevices: PointerDeviceKind.values.toSet()),
+                child: NotificationListener<ScrollNotification>(
+                onNotification: _scrolled,
+                child: ListView(
+                  controller: _scroll,
+                  physics: const AlwaysScrollableScrollPhysics(parent: ClampingScrollPhysics()),
+                  padding: const EdgeInsets.only(bottom: 24),
                   children: [
+                    // The first card peeks in below, so people know that there is more.
+                    SizedBox(height: box.maxHeight - 28, child: Column(children: [
                     Row(
                       children: [
                         IconButton(tooltip: 'Close player', color: C.text, iconSize: 32, onPressed: widget.onClose, icon: const Icon(Icons.keyboard_arrow_down_rounded)),
@@ -637,19 +666,71 @@ class _FullPlayerState extends State<FullPlayer> {
                               IconButton(tooltip: 'Queue', onPressed: () => phoneSheet(context, const QueueView(), tall: true), icon: const Icon(Icons.queue_music_rounded)),
                             ],
                           ),
-                          SizedBox(height: box.maxHeight > 700 ? 16 : 4),
+                          const SizedBox(height: 4),
                         ],
                       ),
                     ),
+                    ])),
+                    Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 16),
+                      child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+                        if (!s.spoken) LyricsCard(s, key: ValueKey(s.key), onTap: () => phoneSheet(context, const LyricsView(), tall: true)),
+                        if (!isEpisode(s) && !s.spoken) ...[_ArtistCard(s, onOpen: () { widget.onClose(); openPage(ArtistPage(s.artistKey)); }), const SizedBox(height: 16)],
+                        SongFacts(s, p, color: const Color(0x40000000)),
+                      ]),
+                    ),
                   ],
                 ),
+              )),
+              ValueListenableBuilder(
+                valueListenable: _past,
+                builder: (_, past, child) => IgnorePointer(ignoring: !past, child: AnimatedOpacity(opacity: past ? 1 : 0, duration: Motion.hover, child: child)),
+                child: MiniPlayer(p: p, onOpen: () => _scroll.animateTo(0, duration: Motion.playerOpen, curve: Motion.standard)),
               ),
+              ]),
             ),
           ),
         ),
       );
     },
   );
+}
+
+class _ArtistCard extends StatelessWidget {
+  const _ArtistCard(this.song, {required this.onOpen});
+  final SongView song;
+  final VoidCallback onOpen;
+  @override
+  Widget build(BuildContext context) {
+    final a = store.artists.where((a) => a.key == song.artistKey).firstOrNull;
+    return Material(
+      color: const Color(0x40000000),
+      borderRadius: BorderRadius.circular(12),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: onOpen,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            if (a?.picture != null) SizedBox(height: 220, width: double.infinity, child: FittedBox(fit: BoxFit.cover, clipBehavior: Clip.hardEdge, child: Cover(a!.picture, size: 320))),
+            Padding(
+              padding: const EdgeInsets.all(16),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                spacing: 4,
+                children: [
+                  const Text('About the artist', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700)),
+                  const SizedBox(height: 4),
+                  Text(a?.name ?? song.artist, style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w700)),
+                  if (a != null) Text('${count(a.albums.length, 'album')} in your library', style: const TextStyle(color: Color(0xccffffff))),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
 }
 
 /// Keys that work anywhere except in a text field.
