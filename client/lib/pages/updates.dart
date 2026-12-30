@@ -30,7 +30,7 @@ Future<void> watchForUpdates() async {
     } catch (_) {} // offline is normal here, and the page shows problems when a person asks
     final v = appUpdate.value?.version;
     if (v != null && v != before) {
-      messenger.currentState?.showSnackBar(SnackBar(content: Text('Sonora $v is available'), action: SnackBarAction(label: 'See update', onPressed: () => openPage(const UpdatesPage()))));
+      messenger.currentState?.showSnackBar(SnackBar(content: Text('Sonora $v is available'), persist: false, duration: const Duration(seconds: 8), action: SnackBarAction(label: 'See update', onPressed: () => openPage(const UpdatesPage()))));
     }
     await Future<void>.delayed(const Duration(days: 1));
   }
