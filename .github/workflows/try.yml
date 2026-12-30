@@ -1,0 +1,88 @@
+name: Try
+# Runs finished builds: the Windows server and app on Windows, the Android app in an emulator. The pictures are in the results.
+on:
+  workflow_dispatch:
+    inputs:
+      windows:
+        description: Number of the Build run with the Windows files (empty skips Windows)
+      android:
+        description: Number of the Build run with the Android and Linux files (empty skips Android)
+      server:
+        description: Number of the Build run with the Linux server (default is the Android one)
+permissions:
+  contents: read
+  actions: read
+jobs:
+  music:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: command -v ffmpeg || (sudo apt-get update -q && sudo apt-get install -yq ffmpeg)
+      - run: sh tools/try/music.sh music && tar -czf music.tgz music
+      - uses: actions/upload-artifact@v4
+        with: { name: music, path: music.tgz, retention-days: 3 }
+  windows:
+    needs: music
+    if: inputs.windows != ''
+    runs-on: windows-2022
+    timeout-minutes: 20
+    env:
+      PYTHONUTF8: 1
+    defaults:
+      run: { shell: bash }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: music }
+      - uses: actions/download-artifact@v4
+        with: { name: windows-x64, run-id: "${{ inputs.windows }}", github-token: "${{ github.token }}" }
+      - run: tar -xzf music.tgz; 7z x -bso0 sonora-server-windows-x64.zip -oserver; 7z x -bso0 sonora-windows-x64.zip; pip install -q pyautogui pillow; mkdir shots
+      - name: Server
+        run: |
+          (cd server && ./sonora-server.exe > ../shots/server.log 2>&1 &)
+          python tools/try/server.py music
+          powershell -c "Get-Process sonora-server | Format-List WorkingSet64,CPU"
+          dumpbin="$(find "/c/Program Files/Microsoft Visual Studio" -name dumpbin.exe -path '*x64/x64*' | head -1)"
+          "$dumpbin" -nologo -dependents server/sonora-server.exe | grep -i '\.dll'
+          "$dumpbin" -nologo -dependents sonora/sonora.exe | grep -i '\.dll'; ls sonora
+      - name: App
+        run: |
+          sonora/sonora.exe > shots/app.log 2>&1 &
+          python tools/try/app.py windows shots
+          powershell -c "Get-Process sonora | Format-List WorkingSet64,CPU"
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with: { name: windows-shots, path: shots, retention-days: 3 }
+  android:
+    needs: music
+    if: inputs.android != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: music }
+      - uses: actions/download-artifact@v4
+        with: { name: android, run-id: "${{ inputs.android }}", github-token: "${{ github.token }}" }
+      - uses: actions/download-artifact@v4
+        with: { name: linux-x64, run-id: "${{ inputs.server || inputs.android }}", github-token: "${{ github.token }}" }
+      - run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+          tar -xzf music.tgz; tar -xzf sonora-server-linux-x64.tar.gz; mkdir shots
+          ./sonora-server > shots/server.log 2>&1 &
+          python3 tools/try/server.py music
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          target: google_apis
+          arch: x86_64
+          profile: pixel_7
+          disable-animations: false
+          script: |
+            adb install sonora-android-x86_64.apk
+            adb shell am start -W -n app.sonora.sonora/.MainActivity
+            python3 tools/try/app.py android shots; adb logcat -d > shots/logcat.txt; adb shell dumpsys meminfo app.sonora.sonora | head -40; adb shell dumpsys media_session | grep -A12 -i sonora
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with: { name: android-shots, path: shots, retention-days: 3 }
