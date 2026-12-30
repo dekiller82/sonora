@@ -70,6 +70,7 @@ class _ServersPageState extends State<ServersPage> {
                 attempt(() => core.setAutoplay(on_: v));
               },
             ),
+            const QualitySettings(),
             const SoundSettings(),
             const _Heading('You'),
             ListTile(leading: const Icon(Icons.insights_rounded), title: const Text('Listening stats'), onTap: () => openPage(const StatsPage())),

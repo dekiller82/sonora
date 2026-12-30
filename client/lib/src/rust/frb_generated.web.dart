@@ -70,6 +70,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   SoundView dco_decode_box_autoadd_sound_view(dynamic raw);
 
   @protected
+  StreamQuality dco_decode_box_autoadd_stream_quality(dynamic raw);
+
+  @protected
   int dco_decode_box_autoadd_u_32(dynamic raw);
 
   @protected
@@ -232,6 +235,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   SpeakerView dco_decode_speaker_view(dynamic raw);
 
   @protected
+  StreamQuality dco_decode_stream_quality(dynamic raw);
+
+  @protected
   int dco_decode_u_32(dynamic raw);
 
   @protected
@@ -301,6 +307,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   SoundView sse_decode_box_autoadd_sound_view(SseDeserializer deserializer);
+
+  @protected
+  StreamQuality sse_decode_box_autoadd_stream_quality(
+    SseDeserializer deserializer,
+  );
 
   @protected
   int sse_decode_box_autoadd_u_32(SseDeserializer deserializer);
@@ -481,6 +492,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   SpeakerView sse_decode_speaker_view(SseDeserializer deserializer);
 
   @protected
+  StreamQuality sse_decode_stream_quality(SseDeserializer deserializer);
+
+  @protected
   int sse_decode_u_32(SseDeserializer deserializer);
 
   @protected
@@ -564,6 +578,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_box_autoadd_sound_view(
     SoundView self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_stream_quality(
+    StreamQuality self,
     SseSerializer serializer,
   );
 
@@ -788,6 +808,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_speaker_view(SpeakerView self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_stream_quality(StreamQuality self, SseSerializer serializer);
 
   @protected
   void sse_encode_u_32(int self, SseSerializer serializer);

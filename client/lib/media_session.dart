@@ -14,6 +14,9 @@ import 'state.dart';
 
 /// Lock screen, notification, headset buttons and Android Auto.
 Future<void> startMediaSession() async {
+  if (Platform.isAndroid) {
+    const MethodChannel('sonora/network').setMethodCallHandler((c) async => core.setMetered(on_: c.arguments == true));
+  }
   final handler = await AudioService.init(
     builder: SonoraHandler.new,
     config: const AudioServiceConfig(

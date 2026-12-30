@@ -1,4 +1,4 @@
-use crate::{App, db::next_rev, hub::Device, lookup, now_ms, podcasts, random_hex, remote, scan, update};
+use crate::{App, db::next_rev, hub::Device, lookup, now_ms, podcasts, random_hex, remote, scan, small, update};
 use argon2::Argon2;
 use argon2::password_hash::{PasswordHasher, PasswordVerifier, phc::PasswordHash};
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
@@ -54,6 +54,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/me/password", put(change_password))
         .route("/library", get(library))
         .route("/tracks/{id}/stream", get(stream))
+        .route("/tracks/{id}/small", get(small_size))
         .route("/tracks/{id}/link", post(link))
         .route("/tracks/{id}/waveform", get(waveform))
         .route("/tracks/{id}/lyrics", get(lyrics))
@@ -367,6 +368,8 @@ async fn library(State(app): S, u: User, Query(q): Query<Since>) -> Res {
 struct Signed {
     exp: Option<i64>,
     sig: Option<String>,
+    /// Asks for a small copy with this many kilobits per second.
+    kbps: Option<u32>,
 }
 
 fn sign(app: &App, id: &str, exp: i64) -> String {
@@ -404,12 +407,22 @@ async fn stream(State(app): S, Path(id): Path<String>, Query(q): Query<Signed>, 
     let req = Request::from_parts(parts, body);
     let mut res = if podcasts::is_episode(&id) {
         podcasts::stream(&app, &id, req).await?
+    } else if let Some(kbps) = q.kbps {
+        let Some(path) = small::copy(&app, &id, kbps).await? else { return not_found() };
+        ServeFile::new(path).try_call(req).await?.into_response()
     } else {
         let Some((path, ..)) = scan::track_path(&app, &id)? else { return not_found() };
         ServeFile::new(path).try_call(req).await?.into_response()
     };
     res.headers_mut().insert(header::CACHE_CONTROL, "private, max-age=86400, no-transform".parse()?);
     Ok(res)
+}
+
+/// Makes the small copy of a song and tells its size.
+async fn small_size(State(app): S, u: User, Path(id): Path<String>, Query(q): Query<Signed>) -> Res {
+    can_see(&app, &u, &id)?;
+    let Some(path) = small::copy(&app, &id, q.kbps.unwrap_or(160)).await? else { return not_found() };
+    Ok(Json(json!({"size": tokio::fs::metadata(path).await?.len()})))
 }
 
 async fn waveform(State(app): S, u: User, Path(id): Path<String>) -> Res<Response> {

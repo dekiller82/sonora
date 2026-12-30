@@ -192,6 +192,32 @@ async fn tunnel_carries_http() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn small_copies_save_mobile_data() {
+    let h = host("small", &[("a.flac", "A/B/01 One.flac")]).await;
+    let (app, _dir) = app("phone");
+    app.add_server(&h.base, "eren", "correct horse").await.unwrap();
+    add_library(&app, &h).await;
+    until("the song", async || !app.songs(&Filter::default()).is_empty()).await;
+    let song = app.songs(&Filter::default())[0].clone();
+    let get = async |path: &str| app.servers()[0].request("GET".parse().unwrap(), &format!("/tracks/{}/{path}", song.track().id), None).await;
+    let size = get("small?kbps=96").await.unwrap().json::<serde_json::Value>().await.unwrap()["size"].as_u64().unwrap();
+    let small = get("stream?kbps=96").await.unwrap().bytes().await.unwrap();
+    assert!(small.starts_with(b"OggS") && small.len() as u64 == size && size * 2 < song.track().size as u64, "{size} of {}", song.track().size);
+    assert!(get("small?kbps=97").await.is_err());
+
+    // Only a connection that counts data gets the small copy.
+    app.set_quality(sonora_core::Quality { home: 0, mobile: 96 }).unwrap();
+    let playing = async |want: u32| {
+        app.play(std::slice::from_ref(&song.key), 0, None);
+        until("the right copy", async || app.plays_small(&song.key) == want).await;
+    };
+    app.set_metered(true);
+    playing(96).await;
+    app.set_metered(false);
+    playing(0).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn shared_playlists_open_only_as_far_as_the_owner_says() {
     let h = host("share", &[("a.flac", "Band/Album/01 First.flac"), ("b.flac", "Band/Album/02 Second.flac")]).await;
     let ((owner, d1), (friend, d2)) = (app("owner"), app("friend"));

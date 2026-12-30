@@ -1,5 +1,7 @@
 //! Audio decoding shared by the server (waveforms) and the clients (playback).
 
+pub mod convert;
+pub mod small;
 mod chapters;
 pub use chapters::{Chapter, chapters};
 

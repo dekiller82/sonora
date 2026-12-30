@@ -295,6 +295,29 @@ pub fn similar(keys: Vec<String>, count: u32) -> Vec<String> {
 }
 
 #[frb(sync)]
+pub fn quality() -> StreamQuality {
+    let q = app().quality();
+    StreamQuality { home: q.home as i32, mobile: q.mobile as i32 }
+}
+
+#[frb(sync)]
+pub fn set_quality(q: StreamQuality) -> Result<()> {
+    app().set_quality(sonora_core::Quality { home: q.home.max(0) as u32, mobile: q.mobile.max(0) as u32 })
+}
+
+/// Tells whether the connection counts data.
+#[frb(sync)]
+pub fn set_metered(on: bool) {
+    app().set_metered(on);
+}
+
+/// Kilobits per second, or 0 for the original files.
+pub struct StreamQuality {
+    pub home: i32,
+    pub mobile: i32,
+}
+
+#[frb(sync)]
 pub fn autoplay() -> bool {
     app().autoplay()
 }
@@ -361,6 +384,8 @@ pub struct PlayerView {
     pub sleep_ms: Option<i32>,
     /// A speaker in the home makes the sound, and `volume` is the speaker's.
     pub remote: bool,
+    /// Kilobits per second of a small copy, or 0 when the original file plays.
+    pub small: i32,
     pub error: Option<String>,
 }
 
@@ -396,6 +421,7 @@ pub fn player_states(sink: StreamSink<PlayerView>) {
                     _ => -1,
                 }),
                 remote: s.remote,
+                small: s.current.as_ref().map_or(0, |i| app().plays_small(&i.song.key) as i32),
                 error: s.error,
             };
             if sink.add(v).is_err() || rx.changed().await.is_err() {

@@ -106,6 +106,15 @@ Future<List<String>> similar({
   required int count,
 }) => RustLib.instance.api.crateApiAppSimilar(keys: keys, count: count);
 
+StreamQuality quality() => RustLib.instance.api.crateApiAppQuality();
+
+void setQuality({required StreamQuality q}) =>
+    RustLib.instance.api.crateApiAppSetQuality(q: q);
+
+/// Tells whether the connection counts data.
+void setMetered({required bool on_}) =>
+    RustLib.instance.api.crateApiAppSetMetered(on_: on_);
+
 bool autoplay() => RustLib.instance.api.crateApiAppAutoplay();
 
 /// Keeps playing similar songs after the queue ends.
@@ -430,6 +439,9 @@ class PlayerView {
 
   /// A speaker in the home makes the sound, and `volume` is the speaker's.
   final bool remote;
+
+  /// Kilobits per second of a small copy, or 0 when the original file plays.
+  final int small;
   final String? error;
 
   const PlayerView({
@@ -451,6 +463,7 @@ class PlayerView {
     required this.levelled,
     this.sleepMs,
     required this.remote,
+    required this.small,
     this.error,
   });
 
@@ -474,6 +487,7 @@ class PlayerView {
       levelled.hashCode ^
       sleepMs.hashCode ^
       remote.hashCode ^
+      small.hashCode ^
       error.hashCode;
 
   @override
@@ -499,6 +513,7 @@ class PlayerView {
           levelled == other.levelled &&
           sleepMs == other.sleepMs &&
           remote == other.remote &&
+          small == other.small &&
           error == other.error;
 }
 
@@ -842,6 +857,25 @@ class SpeakerView {
           needsPassword == other.needsPassword &&
           closed == other.closed &&
           active == other.active;
+}
+
+/// Kilobits per second, or 0 for the original files.
+class StreamQuality {
+  final int home;
+  final int mobile;
+
+  const StreamQuality({required this.home, required this.mobile});
+
+  @override
+  int get hashCode => home.hashCode ^ mobile.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is StreamQuality &&
+          runtimeType == other.runtimeType &&
+          home == other.home &&
+          mobile == other.mobile;
 }
 
 class UpdateView {

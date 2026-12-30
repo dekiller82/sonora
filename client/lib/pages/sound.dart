@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'dart:typed_data';
 
 import 'package:material_ui/material_ui.dart';
@@ -116,4 +118,41 @@ class _SoundSettingsState extends State<SoundSettings> {
   }
 
   static String _name(int hz) => hz < 1000 ? '$hz Hz' : '${(hz / 1000).toStringAsFixed(hz % 1000 == 0 ? 0 : 1)} kHz';
+}
+
+/// Chooses between the original files and small copies that the server makes.
+class QualitySettings extends StatefulWidget {
+  const QualitySettings({super.key});
+  @override
+  State<QualitySettings> createState() => _QualitySettingsState();
+}
+
+class _QualitySettingsState extends State<QualitySettings> {
+  static const _choices = [(0, 'Original'), (256, 'High'), (160, 'Normal'), (96, 'Low')];
+  core.StreamQuality _q = core.quality();
+
+  void _set({int? home, int? mobile}) {
+    setState(() => _q = core.StreamQuality(home: home ?? _q.home, mobile: mobile ?? _q.mobile));
+    attempt(() async => core.setQuality(q: _q));
+  }
+
+  Widget _row(IconData icon, String title, int now, void Function(int) set) => ListTile(
+    leading: Icon(icon),
+    title: Text(title),
+    subtitle: Text(now == 0 ? 'The original files, lossless when they are' : 'Smaller copies in Opus, $now kbps, about ${(now * 0.0075).toStringAsFixed(1)} MB a minute', style: const TextStyle(color: C.dim)),
+    trailing: DropdownButton<int>(
+      value: now,
+      underline: const SizedBox.shrink(),
+      items: [for (final (v, name) in _choices) DropdownMenuItem(value: v, child: Text(name))],
+      onChanged: (v) => set(v!),
+    ),
+  );
+
+  @override
+  Widget build(BuildContext context) => Column(
+    children: [
+      _row(Icons.high_quality_outlined, Platform.isAndroid ? 'Quality on Wi-Fi' : 'Streaming quality', _q.home, (v) => _set(home: v)),
+      if (Platform.isAndroid) _row(Icons.signal_cellular_alt_rounded, 'Quality on mobile data', _q.mobile, (v) => _set(mobile: v)),
+    ],
+  );
 }

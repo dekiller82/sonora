@@ -59,11 +59,21 @@ struct Settings {
     output: Option<String>,
     sound: Sound,
     autoplay: bool,
+    #[serde(flatten)]
+    quality: Quality,
+}
+
+/// Kilobits per second to stream with, or 0 for the original files.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Quality {
+    pub home: u32,
+    pub mobile: u32,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { device_id: String::new(), output: None, sound: Sound::default(), autoplay: true }
+        Self { device_id: String::new(), output: None, sound: Sound::default(), autoplay: true, quality: Quality::default() }
     }
 }
 
@@ -110,6 +120,9 @@ pub struct Sonora {
     player: std::sync::OnceLock<Player>,
     pub(crate) home: Home,
     pub(crate) rt: tokio::runtime::Handle,
+    metered: std::sync::atomic::AtomicBool,
+    /// Songs that were opened as a small copy.
+    small: Mutex<HashMap<String, u32>>,
 }
 
 /// Uses the certificate roots built into the app, which works the same on every system.
@@ -167,6 +180,8 @@ impl Sonora {
             events: broadcast::channel(64).0,
             player: Default::default(),
             home: Default::default(),
+            metered: Default::default(),
+            small: Default::default(),
             rt: tokio::runtime::Handle::current(),
         });
         let (opener, listener) = (Arc::downgrade(&app), Arc::downgrade(&app));
@@ -484,6 +499,27 @@ impl Sonora {
     }
 
     /// Keeps playing similar songs after the queue ends.
+    pub fn quality(&self) -> Quality {
+        self.settings.lock().unwrap().quality
+    }
+
+    /// Counts from the next song that is opened.
+    pub fn set_quality(&self, q: Quality) -> Result<()> {
+        let mut s = self.settings.lock().unwrap();
+        s.quality = q;
+        Ok(write_atomic(&self.dir.join("settings.json"), &serde_json::to_vec(&*s)?)?)
+    }
+
+    /// Tells whether the connection counts data, as mobile networks do.
+    pub fn set_metered(&self, on: bool) {
+        self.metered.store(on, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Kilobits per second of the copy that plays, or 0 for the original file.
+    pub fn plays_small(&self, key: &str) -> u32 {
+        self.small.lock().unwrap().get(key).copied().unwrap_or(0)
+    }
+
     pub fn set_autoplay(&self, on: bool) -> Result<()> {
         let mut s = self.settings.lock().unwrap();
         s.autoplay = on;
@@ -598,6 +634,7 @@ impl Sonora {
     fn open_song(&self, song: &Song, cancel: Arc<std::sync::atomic::AtomicUsize>) -> Result<Decoder> {
         for c in &song.sources {
             if let Ok(f) = std::fs::File::open(self.download_path(c)) {
+                self.small.lock().unwrap().remove(&song.key);
                 return Decoder::open(Box::new(f), &c.track.ext);
             }
         }
@@ -605,10 +642,20 @@ impl Sonora {
         let mut copies: Vec<_> = song.sources.iter().filter_map(|c| Some((c, self.server(&c.server).ok()?))).collect();
         copies.sort_by_key(|(_, s)| !s.problem.read().unwrap().is_empty());
         let mut last = anyhow!("This song is not on any of your servers.");
+        let q = self.quality();
+        let kbps = if self.metered.load(std::sync::atomic::Ordering::Relaxed) { q.mobile } else { q.home };
         for (c, s) in copies {
             if cancel.load(std::sync::atomic::Ordering::Relaxed) > 0 {
                 break;
             }
+            // An older server cannot make small copies, and then the original plays.
+            if kbps > 0 && !podcasts::is_episode(&c.track.id) && c.track.size * 8 > c.track.duration_ms * kbps as i64 * 5 / 4
+                && let Ok(d) = self.open_small(c, &s, kbps, cancel.clone())
+            {
+                self.small.lock().unwrap().insert(song.key.clone(), kbps);
+                return Ok(d);
+            }
+            self.small.lock().unwrap().remove(&song.key);
             let r = self.rt.block_on(async { anyhow::Ok((s.base().await?.to_owned(), self.file_size(c).await?)) }).and_then(|(base, size)| {
                 let url = format!("{base}/api/v1/tracks/{}/stream", c.track.id);
                 let src = HttpSource::new(self.http.clone(), self.rt.clone(), url, s.config.token.clone(), size as u64, cancel.clone());
@@ -620,6 +667,16 @@ impl Sonora {
             }
         }
         Err(last)
+    }
+
+    fn open_small(&self, c: &Source, s: &Server, kbps: u32, cancel: Arc<std::sync::atomic::AtomicUsize>) -> Result<Decoder> {
+        let (base, v): (String, Value) = self.rt.block_on(async {
+            let made = s.request(Method::GET, &format!("/tracks/{}/small?kbps={kbps}", c.track.id), None).await?;
+            anyhow::Ok((s.base().await?.to_owned(), made.json().await?))
+        })?;
+        let size = v["size"].as_u64().ok_or_else(|| anyhow!("no size"))?;
+        let url = format!("{base}/api/v1/tracks/{}/stream?kbps={kbps}", c.track.id);
+        Decoder::open(Box::new(HttpSource::new(self.http.clone(), self.rt.clone(), url, s.config.token.clone(), size, cancel)), "opus")
     }
 
     pub fn is_downloaded(&self, song: &Song) -> bool {

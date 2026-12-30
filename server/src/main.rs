@@ -6,6 +6,7 @@ mod lookup;
 mod podcasts;
 mod remote;
 mod scan;
+mod small;
 mod update;
 
 use anyhow::{Context, Result};
@@ -25,6 +26,7 @@ pub struct App {
     pub scan_tx: Sender<scan::Msg>,
     pub scan_status: Mutex<scan::Status>,
     pub wave_lock: Mutex<()>,
+    pub small_turn: tokio::sync::Mutex<()>,
     pub link_key: [u8; 32],
     pub logins: Mutex<HashMap<String, (u32, i64)>>,
     pub remote: remote::Remote,
@@ -50,6 +52,7 @@ impl App {
             scan_tx,
             scan_status: Default::default(),
             wave_lock: Default::default(),
+            small_turn: Default::default(),
             logins: Default::default(),
             updates: Default::default(),
         };

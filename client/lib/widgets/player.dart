@@ -51,7 +51,7 @@ String signalPath(PlayerView p) {
   final s = p.song;
   if (s == null) return '';
   if (p.remote) return quality(s);
-  final q = quality(s) + (p.levelled ? ', volume levelled' : '');
+  final q = (p.small > 0 ? 'Opus ${p.small} kbps' : quality(s)) + (p.levelled ? ', volume levelled' : '');
   return p.outputRate > 0 && p.fileRate > 0 && p.outputRate != p.fileRate ? '$q, converted to ${(p.outputRate / 1000).toStringAsFixed(1)} kHz' : q;
 }
 
