@@ -139,7 +139,7 @@ class _QualitySettingsState extends State<QualitySettings> {
   Widget _row(IconData icon, String title, int now, void Function(int) set) => ListTile(
     leading: Icon(icon),
     title: Text(title),
-    subtitle: Text(now == 0 ? 'The original files, lossless when they are' : 'Smaller copies in Opus, $now kbps, about ${(now * 0.0075).toStringAsFixed(1)} MB a minute', style: const TextStyle(color: C.dim)),
+    subtitle: Text(now == 0 ? 'The original files, with nothing taken away' : 'Smaller copies in Opus, $now kbps, about ${(now * 0.0075).toStringAsFixed(1)} MB a minute', style: const TextStyle(color: C.dim)),
     trailing: DropdownButton<int>(
       value: now,
       underline: const SizedBox.shrink(),
