@@ -1,0 +1,459 @@
+//! What the Flutter interface can ask of the core.
+
+use crate::frb_generated::StreamSink;
+use anyhow::{Result, anyhow};
+use flutter_rust_bridge::frb;
+use sonora_core::library::{Filter, Song, album_key, artist_key};
+use sonora_core::player::Repeat;
+use sonora_core::{Event, Sonora};
+use std::collections::HashMap;
+use std::future::Future;
+use std::path::Path;
+use std::sync::{Arc, OnceLock};
+use tokio::runtime::Runtime;
+
+static APP: OnceLock<Arc<Sonora>> = OnceLock::new();
+
+fn runtime() -> &'static Runtime {
+    static RT: OnceLock<Runtime> = OnceLock::new();
+    RT.get_or_init(|| tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().expect("start the runtime"))
+}
+
+fn app() -> &'static Arc<Sonora> {
+    APP.get().expect("open_app runs first")
+}
+
+async fn run<T: Send + 'static>(f: impl Future<Output = Result<T>> + Send + 'static) -> Result<T> {
+    runtime().spawn(f).await.map_err(|_| anyhow!("Something went wrong in the app."))?
+}
+
+#[frb(init)]
+pub fn init_app() {
+    flutter_rust_bridge::setup_default_user_utils();
+}
+
+/// Opens the app's data. Later calls do nothing, for example after a hot restart.
+pub fn open_app(dir: String, device_name: String, device_kind: String) -> Result<()> {
+    if APP.get().is_none() {
+        let _guard = runtime().enter();
+        let _ = APP.set(Sonora::open(Path::new(&dir), &device_name, &device_kind)?);
+    }
+    Ok(())
+}
+
+pub enum AppEvent {
+    Library,
+    Servers,
+    UserData,
+    Downloads,
+    Devices,
+}
+
+pub fn events(sink: StreamSink<AppEvent>) {
+    let mut rx = app().events();
+    runtime().spawn(async move {
+        loop {
+            let e = match rx.recv().await {
+                Ok(Event::Library) => AppEvent::Library,
+                Ok(Event::Servers) => AppEvent::Servers,
+                Ok(Event::UserData) => AppEvent::UserData,
+                Ok(Event::Downloads) => AppEvent::Downloads,
+                Ok(Event::Devices) => AppEvent::Devices,
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => AppEvent::Library,
+                Err(_) => return,
+            };
+            if sink.add(e).is_err() {
+                return;
+            }
+        }
+    });
+}
+
+// ---- Servers ----
+
+pub struct ServerView {
+    pub id: String,
+    pub name: String,
+    pub address: String,
+    pub username: String,
+    /// Empty when online.
+    pub problem: String,
+    pub tracks: u32,
+}
+
+#[frb(sync)]
+pub fn servers() -> Vec<ServerView> {
+    app()
+        .servers()
+        .iter()
+        .map(|s| ServerView {
+            id: s.config.id.clone(),
+            name: s.config.name.clone(),
+            address: s.config.address.clone(),
+            username: s.config.username.clone(),
+            problem: s.problem.read().unwrap().clone(),
+            tracks: s.library.read().unwrap().tracks.len() as u32,
+        })
+        .collect()
+}
+
+pub struct ServerInfo {
+    pub name: String,
+    pub setup_required: bool,
+}
+
+pub async fn server_info(address: String) -> Result<ServerInfo> {
+    let i = run(async move { app().server_info(&address).await }).await?;
+    Ok(ServerInfo { name: i.name, setup_required: i.setup_required })
+}
+
+pub async fn add_server(address: String, username: String, password: String) -> Result<()> {
+    run(async move { app().add_server(&address, &username, &password).await }).await
+}
+
+pub async fn remove_server(id: String) -> Result<()> {
+    run(async move { app().remove_server(&id).await }).await
+}
+
+// ---- Library ----
+
+pub struct SongView {
+    pub key: String,
+    pub title: String,
+    pub artist: String,
+    pub album: String,
+    pub album_key: String,
+    pub album_artist: String,
+    pub artist_key: String,
+    pub track_no: i32,
+    pub disc_no: i32,
+    pub year: i32,
+    pub genre: String,
+    pub duration_ms: i32,
+    pub codec: String,
+    pub sample_rate: i32,
+    pub bit_depth: i32,
+    pub bitrate: i32,
+    pub lossless: bool,
+    pub art: String,
+    /// Servers that have this song, best quality first. The first one also has the artwork.
+    pub servers: Vec<String>,
+    /// Seconds since 1970.
+    pub added: i32,
+    pub downloaded: bool,
+}
+
+fn view(s: &Song) -> SongView {
+    let t = s.track();
+    // Any copy may have the picture.
+    let with_art = s.sources.iter().find(|c| !c.track.art.is_empty()).unwrap_or(&s.sources[0]);
+    let mut servers: Vec<String> = vec![with_art.server.clone()];
+    servers.extend(s.sources.iter().map(|c| c.server.clone()).filter(|c| *c != with_art.server));
+    SongView {
+        key: s.key.clone(),
+        title: t.title.clone(),
+        artist: t.artist.clone(),
+        album: t.album.clone(),
+        album_key: album_key(t),
+        album_artist: t.album_artist.clone(),
+        artist_key: artist_key(&t.album_artist),
+        track_no: t.track_no,
+        disc_no: t.disc_no,
+        year: t.year,
+        genre: t.genre.clone(),
+        duration_ms: t.duration_ms as i32,
+        codec: t.codec.clone(),
+        sample_rate: t.sample_rate,
+        bit_depth: t.bit_depth,
+        bitrate: t.bitrate,
+        lossless: t.lossless,
+        art: with_art.track.art.clone(),
+        servers,
+        added: (t.added / 1000) as i32,
+        downloaded: app().is_downloaded(s),
+    }
+}
+
+pub struct LibraryFilter {
+    pub text: String,
+    pub servers: Vec<String>,
+    pub lossless_only: bool,
+    pub downloaded_only: bool,
+    pub genre: Option<String>,
+    pub audiobooks: bool,
+}
+
+pub fn songs(filter: LibraryFilter) -> Vec<SongView> {
+    let f = Filter {
+        text: filter.text,
+        servers: filter.servers,
+        lossless_only: filter.lossless_only,
+        downloaded_only: filter.downloaded_only,
+        liked_only: false,
+        genre: filter.genre,
+        audiobooks: filter.audiobooks,
+    };
+    app().songs(&f).iter().map(view).collect()
+}
+
+/// Liked songs and when each was liked, in milliseconds since 1970.
+pub fn liked() -> HashMap<String, i64> {
+    app().liked_at()
+}
+
+pub async fn set_liked(key: String, on: bool) -> Result<()> {
+    run(async move { app().set_liked(&key, on).await }).await
+}
+
+pub struct PlaylistInfo {
+    pub id: String,
+    pub server: String,
+    pub name: String,
+    pub owner: String,
+    pub mine: bool,
+    pub songs: Vec<String>,
+}
+
+pub fn playlists() -> Vec<PlaylistInfo> {
+    app()
+        .playlists()
+        .into_iter()
+        .map(|p| PlaylistInfo {
+            id: p.id, server: p.server, name: p.name, owner: p.owner, mine: p.mine,
+            songs: p.songs.iter().map(|s| s.key.clone()).collect(),
+        })
+        .collect()
+}
+
+pub async fn create_playlist(name: String, keys: Vec<String>) -> Result<()> {
+    run(async move { app().create_playlist(&name, &keys).await }).await
+}
+
+pub async fn save_playlist(server: String, id: String, name: Option<String>, keys: Option<Vec<String>>) -> Result<()> {
+    run(async move { app().save_playlist(&server, &id, name, keys).await }).await
+}
+
+pub async fn delete_playlist(server: String, id: String) -> Result<()> {
+    run(async move { app().delete_playlist(&server, &id).await }).await
+}
+
+pub async fn artwork(server: String, art: String, size: u32) -> Result<Vec<u8>> {
+    run(async move { app().artwork(&server, &art, size).await }).await
+}
+
+pub async fn waveform(key: String) -> Result<Vec<u8>> {
+    run(async move { app().waveform(&key).await }).await
+}
+
+/// One JSON text per online server.
+pub async fn stats(from: i64, offset_minutes: i64) -> Result<Vec<String>> {
+    run(async move { Ok(app().stats(from, offset_minutes).await.into_iter().map(|(_, v)| v.to_string()).collect()) }).await
+}
+
+/// Finds the song keys behind a server's track ids, for the statistics.
+#[frb(sync)]
+pub fn song_key(track_id: String) -> Option<String> {
+    app().servers().iter().find_map(|s| app().song_by_id(&s.config.id, &track_id)).map(|s| s.key.clone())
+}
+
+// ---- Downloads ----
+
+pub fn download(keys: Vec<String>) {
+    app().download(&keys);
+}
+
+pub fn remove_downloads(keys: Vec<String>) {
+    app().remove_downloads(&keys);
+}
+
+#[frb(sync)]
+pub fn downloading() -> Vec<String> {
+    app().downloading()
+}
+
+// ---- Player ----
+
+#[derive(Clone, Copy)]
+pub enum RepeatMode {
+    Off,
+    All,
+    One,
+}
+
+pub struct PlayerView {
+    pub playing: bool,
+    pub loading: bool,
+    pub song: Option<SongView>,
+    pub uid: i64,
+    pub index: i32,
+    pub queue_len: i32,
+    pub queue_rev: i64,
+    pub position_ms: i32,
+    pub duration_ms: i32,
+    pub shuffle: bool,
+    pub repeat: RepeatMode,
+    pub volume: f64,
+    pub file_rate: i32,
+    pub output_rate: i32,
+    pub error: Option<String>,
+}
+
+/// Sends the player state after each change, and four times a second while playing.
+pub fn player_states(sink: StreamSink<PlayerView>) {
+    let mut rx = app().player().state();
+    runtime().spawn(async move {
+        loop {
+            let s = rx.borrow_and_update().clone();
+            let v = PlayerView {
+                playing: s.playing,
+                loading: s.loading,
+                uid: s.current.as_ref().map_or(-1, |i| i.uid as i64),
+                song: s.current.as_ref().map(|i| view(&i.song)),
+                index: s.index as i32,
+                queue_len: s.queue_len as i32,
+                queue_rev: s.queue_rev as i64,
+                position_ms: s.position_ms as i32,
+                duration_ms: s.duration_ms as i32,
+                shuffle: s.shuffle,
+                repeat: match s.repeat {
+                    Repeat::Off => RepeatMode::Off,
+                    Repeat::All => RepeatMode::All,
+                    Repeat::One => RepeatMode::One,
+                },
+                volume: s.volume as f64,
+                file_rate: s.file_rate as i32,
+                output_rate: s.output_rate as i32,
+                error: s.error,
+            };
+            if sink.add(v).is_err() || rx.changed().await.is_err() {
+                return;
+            }
+        }
+    });
+}
+
+pub struct QueueItem {
+    pub uid: i64,
+    pub song: SongView,
+}
+
+pub fn queue() -> Vec<QueueItem> {
+    app().player().queue().iter().map(|i| QueueItem { uid: i.uid as i64, song: view(&i.song) }).collect()
+}
+
+/// Audiobooks continue where they stopped when `at_ms` is not given.
+#[frb(sync)]
+pub fn play(keys: Vec<String>, index: u32, at_ms: Option<i32>) {
+    app().play(&keys, index as usize, at_ms.map(i64::from));
+}
+
+#[frb(sync)]
+pub fn enqueue(keys: Vec<String>, next: bool) {
+    app().player().enqueue(keys.iter().filter_map(|k| app().song(k)).collect(), next);
+}
+
+#[frb(sync)]
+pub fn queue_remove(uid: i64) {
+    app().player().remove(uid as u64);
+}
+
+#[frb(sync)]
+pub fn queue_move(uid: i64, to: u32) {
+    app().player().move_to(uid as u64, to as usize);
+}
+
+#[frb(sync)]
+pub fn queue_jump(uid: i64) {
+    app().player().jump(uid as u64);
+}
+
+#[frb(sync)]
+pub fn set_playing(on: bool) {
+    app().player().set_playing(on);
+}
+
+#[frb(sync)]
+pub fn next_song() {
+    app().player().next();
+}
+
+#[frb(sync)]
+pub fn previous_song() {
+    app().player().previous();
+}
+
+#[frb(sync)]
+pub fn seek(ms: i32) {
+    app().player().seek(ms as i64);
+}
+
+#[frb(sync)]
+pub fn set_volume(volume: f64) {
+    app().player().set_volume(volume as f32);
+}
+
+#[frb(sync)]
+pub fn set_shuffle(on: bool) {
+    app().player().set_shuffle(on);
+}
+
+#[frb(sync)]
+pub fn set_repeat(mode: RepeatMode) {
+    app().player().set_repeat(match mode {
+        RepeatMode::Off => Repeat::Off,
+        RepeatMode::All => Repeat::All,
+        RepeatMode::One => Repeat::One,
+    });
+}
+
+pub fn sound_devices() -> Vec<String> {
+    sonora_core::output::devices()
+}
+
+#[frb(sync)]
+pub fn sound_device() -> Option<String> {
+    app().output_name()
+}
+
+pub fn set_sound_device(name: Option<String>) -> Result<()> {
+    app().set_output(name)
+}
+
+// ---- Other devices ----
+
+pub struct DeviceView {
+    pub id: String,
+    pub name: String,
+    pub kind: String,
+    pub this_device: bool,
+    pub playing: bool,
+    pub title: String,
+    pub artist: String,
+}
+
+#[frb(sync)]
+pub fn devices() -> Vec<DeviceView> {
+    let text = |v: &serde_json::Value| v.as_str().unwrap_or_default().to_owned();
+    app()
+        .devices()
+        .into_iter()
+        .map(|d| DeviceView {
+            playing: d.state["playing"].as_bool().unwrap_or(false),
+            title: text(&d.state["title"]),
+            artist: text(&d.state["artist"]),
+            id: d.id,
+            name: d.name,
+            kind: d.kind,
+            this_device: d.this,
+        })
+        .collect()
+}
+
+pub fn transfer(device: String) -> Result<()> {
+    app().transfer(&device)
+}
+
+/// `action` is pause, resume, next or previous.
+pub fn control_device(device: String, action: String) -> Result<()> {
+    app().send_command(&device, serde_json::json!({ "action": action }))
+}

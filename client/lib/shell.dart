@@ -1,0 +1,230 @@
+import 'package:flutter/services.dart';
+import 'package:material_ui/material_ui.dart';
+
+import 'pages/browse.dart';
+import 'pages/servers.dart';
+import 'pages/stats.dart';
+import 'state.dart';
+import 'theme.dart';
+import 'widgets/common.dart';
+import 'widgets/player.dart';
+
+/// The frame around every page: panels on wide windows, tabs on phones.
+class Shell extends StatefulWidget {
+  const Shell({super.key});
+  @override
+  State<Shell> createState() => _ShellState();
+}
+
+class _ShellState extends State<Shell> with SingleTickerProviderStateMixin {
+  late final _open = AnimationController(vsync: this, duration: Motion.playerOpen, reverseDuration: Motion.playerClose);
+  int _tab = 0;
+  SidePanelKind? _panel = SidePanelKind.playing;
+  String? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    closePlayer = _close;
+    HardwareKeyboard.instance.addHandler(_key);
+    store.player.addListener(_showError);
+  }
+
+  @override
+  void dispose() {
+    closePlayer = null;
+    HardwareKeyboard.instance.removeHandler(_key);
+    store.player.removeListener(_showError);
+    _open.dispose();
+    super.dispose();
+  }
+
+  bool _key(KeyEvent e) => handleKey(e, onSearch: () {
+    _search();
+    searchFocus.requestFocus();
+  });
+
+  void _showError() {
+    final e = store.player.value?.error;
+    if (e != null && e != _error) say(e);
+    _error = e;
+  }
+
+  void _close() => _open.animateBack(0, duration: Motion.playerClose, curve: Motion.standard);
+  void _expand() => _open.animateTo(1, duration: Motion.playerOpen, curve: Motion.standard);
+
+  void _drag(DragUpdateDetails d) => _open.value -= d.primaryDelta! / MediaQuery.sizeOf(context).height;
+  void _dragEnd(DragEndDetails d, {required bool wasOpen}) {
+    final v = d.primaryVelocity ?? 0;
+    final open = v.abs() > 700 ? v < 0 : (wasOpen ? _open.value > .75 : _open.value > .25);
+    open ? _expand() : _close();
+  }
+
+  void _go(int tab) {
+    pages.currentState?.popUntil((r) => r.isFirst);
+    setState(() => _tab = tab);
+  }
+
+  void _search() {
+    if (_tab == 1 && !(pages.currentState?.canPop() ?? false)) return;
+    _go(1);
+    // The new page takes the focus when it appears, so take it back.
+    WidgetsBinding.instance.addPostFrameCallback((_) => searchFocus.requestFocus());
+  }
+
+  void _togglePanel(SidePanelKind k) {
+    if (MediaQuery.sizeOf(context).width < Sizes.rightPanelWidth) {
+      showDialog<void>(context: context, builder: (_) => Dialog(alignment: Alignment.bottomRight, insetPadding: const EdgeInsets.fromLTRB(16, 16, 8, Sizes.playerBar + 8), clipBehavior: Clip.antiAlias, child: SizedBox(width: 340, height: 520, child: SidePanel(k))));
+    } else {
+      setState(() => _panel = _panel == k ? null : k);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final phone = isPhone(context);
+    final roots = phone ? const [HomePage(), SearchPage(), LibraryView()] : const [HomePage(), SearchPage(), HomePage()];
+    final nav = Navigator(
+      key: pages,
+      onGenerateRoute: (_) => PageRouteBuilder(pageBuilder: (_, _, _) => const SizedBox.shrink()),
+      pages: [
+        MaterialPage(
+          key: const ValueKey('root'),
+          child: AnimatedSwitcher(duration: Motion.hover, child: KeyedSubtree(key: ValueKey('$_tab $phone'), child: roots[_tab])),
+        ),
+      ],
+      onDidRemovePage: (_) {},
+    );
+    return PopScope(
+      canPop: false,
+      onPopInvokedWithResult: (done, _) {
+        if (done) return;
+        if (_open.value > 0) {
+          _close();
+        } else if (pages.currentState?.canPop() ?? false) {
+          pages.currentState!.pop();
+        } else if (_tab != 0) {
+          _go(0);
+        } else {
+          SystemNavigator.pop();
+        }
+      },
+      child: Scaffold(body: phone ? _phone(nav) : _desktop(nav)),
+    );
+  }
+
+  Widget _desktop(Widget nav) {
+    final width = MediaQuery.sizeOf(context).width;
+    Widget panel(Widget child) => ClipRRect(borderRadius: BorderRadius.circular(8), child: child);
+    return Column(
+      children: [
+        SizedBox(
+          height: Sizes.topBar,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16),
+            child: Row(
+              children: [
+                const Icon(Icons.graphic_eq_rounded, color: C.accent, size: 28),
+                const SizedBox(width: 8),
+                const Text('Sonora', style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800)),
+                const Spacer(),
+                Pressable(
+                  label: 'Home',
+                  onTap: () => _go(0),
+                  child: Container(width: 48, height: 48, decoration: const BoxDecoration(color: C.raised, shape: BoxShape.circle), child: Icon(_tab == 0 ? Icons.home_rounded : Icons.home_outlined, color: C.text)),
+                ),
+                const SizedBox(width: 8),
+                ConstrainedBox(constraints: BoxConstraints(maxWidth: (width * .4).clamp(200, 474)), child: SearchField(onFocus: _search)),
+                const Spacer(),
+                IconButton(tooltip: 'Listening stats', onPressed: () => openPage(const StatsPage()), icon: const Icon(Icons.insights_rounded)),
+                IconButton(tooltip: 'Servers and settings', onPressed: () => openPage(const ServersPage()), icon: const Icon(Icons.settings_outlined)),
+              ],
+            ),
+          ),
+        ),
+        Expanded(
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: Sizes.gap),
+            child: Row(
+              spacing: Sizes.gap,
+              children: [
+                if (width >= 900) SizedBox(width: Sizes.sidePanel, child: panel(const LibraryView(compact: true))),
+                Expanded(child: panel(nav)),
+                if (_panel != null && width >= Sizes.rightPanelWidth) SizedBox(width: Sizes.sidePanel, child: panel(SidePanel(_panel!))),
+              ],
+            ),
+          ),
+        ),
+        PlayerBar(panel: width >= Sizes.rightPanelWidth ? _panel : null, onPanel: _togglePanel),
+      ],
+    );
+  }
+
+  Widget _phone(Widget nav) => ValueListenableBuilder(
+    valueListenable: store.player,
+    builder: (context, p, nav) {
+      final has = p?.song != null;
+      final bottom = MediaQuery.paddingOf(context).bottom;
+      return Stack(
+        fit: StackFit.expand,
+        children: [
+          Positioned.fill(bottom: Sizes.phoneBar + bottom + (has ? Sizes.miniPlayer : 0), child: MediaQuery.removePadding(context: context, removeBottom: true, child: nav!)),
+          Positioned(
+            left: 0,
+            right: 0,
+            bottom: 0,
+            child: ColoredBox(
+              color: C.panel,
+              child: Column(
+                children: [
+                  if (has)
+                    FadeTransition(
+                      opacity: ReverseAnimation(CurvedAnimation(parent: _open, curve: const Interval(0, .3))),
+                      child: MiniPlayer(p: p!, onOpen: _expand, onDrag: _drag, onDragEnd: (d) => _dragEnd(d, wasOpen: false)),
+                    ),
+                  SizedBox(
+                    height: Sizes.phoneBar + bottom,
+                    child: Padding(
+                      padding: EdgeInsets.only(bottom: bottom),
+                      child: Row(
+                        children: [
+                          for (final (i, icon, active, name) in const [(0, Icons.home_outlined, Icons.home_rounded, 'Home'), (1, Icons.search_rounded, Icons.saved_search_rounded, 'Search'), (2, Icons.library_music_outlined, Icons.library_music_rounded, 'Your Library')])
+                            Expanded(
+                              child: Semantics(
+                                selected: _tab == i,
+                                button: true,
+                                child: InkResponse(
+                                  onTap: () => _go(i),
+                                  child: Column(
+                                    mainAxisAlignment: MainAxisAlignment.center,
+                                    children: [
+                                      Icon(_tab == i ? active : icon, color: _tab == i ? C.text : C.dim),
+                                      const SizedBox(height: 4),
+                                      Text(name, style: TextStyle(fontSize: 11, color: _tab == i ? C.text : C.dim)),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                            ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          if (has)
+            AnimatedBuilder(
+              animation: _open,
+              builder: (context, child) => _open.value == 0
+                  ? const SizedBox.shrink()
+                  : Positioned.fill(child: FractionalTranslation(translation: Offset(0, 1 - _open.value), child: child)),
+              child: FullPlayer(onClose: _close, onDrag: _drag, onDragEnd: (d) => _dragEnd(d, wasOpen: true)),
+            ),
+        ],
+      );
+    },
+    child: nav,
+  );
+}

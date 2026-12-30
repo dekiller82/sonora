@@ -1,0 +1,315 @@
+import 'package:material_ui/material_ui.dart';
+
+import '../src/rust/api/app.dart' as core;
+import '../src/rust/api/app.dart' show SongView, PlaylistInfo;
+import '../state.dart';
+import '../theme.dart';
+import '../widgets/artwork.dart';
+import '../widgets/common.dart';
+import 'artist.dart';
+
+/// Page of an album, a playlist or the liked songs.
+class CollectionPage extends StatefulWidget {
+  const CollectionPage.album(String this.album, {super.key}) : playlist = null, liked = false;
+  const CollectionPage.playlist(String this.playlist, {super.key}) : album = null, liked = false;
+  const CollectionPage.liked({super.key}) : album = null, playlist = null, liked = true;
+  final String? album;
+  final String? playlist;
+  final bool liked;
+  @override
+  State<CollectionPage> createState() => _CollectionPageState();
+}
+
+class _CollectionPageState extends State<CollectionPage> {
+  final _scroll = ScrollController();
+  final _stuck = ValueNotifier(false);
+
+  @override
+  void initState() {
+    super.initState();
+    _scroll.addListener(() => _stuck.value = _scroll.offset > (isPhone(context) ? 250 : 190));
+  }
+
+  @override
+  void dispose() {
+    _scroll.dispose();
+    _stuck.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(listenable: store, builder: (context, _) => _page(context));
+
+  Widget _page(BuildContext context) {
+    final PlaylistInfo? list = store.playlists.where((p) => p.id == widget.playlist).firstOrNull;
+    final List<SongView> songs;
+    final String title, kind;
+    String by = '';
+    if (widget.album != null) {
+      // Falls back to every copy when the album is hidden by a filter.
+      songs = store.albumByKey[widget.album]?.songs ?? [for (final s in store.byKey.values) if (s.albumKey == widget.album) s];
+      title = songs.firstOrNull?.album ?? 'Album';
+      kind = 'Album';
+      by = songs.firstOrNull?.albumArtist ?? '';
+    } else if (widget.liked) {
+      songs = store.likedSongs;
+      title = 'Liked Songs';
+      kind = 'Playlist';
+    } else {
+      songs = [for (final k in list?.songs ?? const <String>[]) ?store.byKey[k]];
+      title = list?.name ?? 'Playlist';
+      kind = 'Playlist';
+      by = list?.owner ?? '';
+    }
+    final cover = songs.where((s) => s.art.isNotEmpty).firstOrNull;
+    final phone = isPhone(context);
+    final year = songs.fold(0, (m, s) => s.year > m ? s.year : m);
+    final facts = [if (widget.album != null && year > 0) '$year', count(songs.length, 'song'), longTime(songs.fold(0, (t, s) => t + s.durationMs))].join(' • ');
+    final icon = widget.liked ? Icons.favorite_rounded : (widget.album != null ? Icons.album_rounded : Icons.queue_music_rounded);
+    final discs = {for (final s in songs) s.discNo < 1 ? 1 : s.discNo}.length;
+
+    final art = DecoratedBox(
+      decoration: const BoxDecoration(boxShadow: [BoxShadow(color: Color(0x80000000), offset: Offset(0, 4), blurRadius: 60)]),
+      child: Cover(cover, size: phone ? 220 : 188, icon: icon),
+    );
+    final artistLink = by.isEmpty
+        ? const SizedBox.shrink()
+        : InkWell(
+            onTap: widget.album == null ? null : () => openPage(ArtistPage(songs.first.artistKey)),
+            child: Text(by, style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 14)),
+          );
+    final header = phone
+        ? Padding(
+            padding: const EdgeInsets.fromLTRB(16, 56, 16, 0),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Center(
+                  child: ListenableBuilder(
+                    listenable: _scroll,
+                    builder: (_, child) {
+                      final t = (_scroll.hasClients ? _scroll.offset / 220 : 0.0).clamp(0.0, 1.0);
+                      return Opacity(opacity: 1 - t * .9, child: Transform.scale(scale: 1 - t * .35, alignment: Alignment.bottomCenter, child: child));
+                    },
+                    child: art,
+                  ),
+                ),
+                const SizedBox(height: 20),
+                Text(title, style: const TextStyle(fontSize: 24, fontWeight: FontWeight.w700)),
+                const SizedBox(height: 6),
+                artistLink,
+                const SizedBox(height: 4),
+                Text('$kind • $facts', style: const TextStyle(color: C.dim, fontSize: 13)),
+              ],
+            ),
+          )
+        : Padding(
+            padding: const EdgeInsets.fromLTRB(24, 64, 24, 24),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.end,
+              children: [
+                art,
+                const SizedBox(width: 24),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(kind, style: const TextStyle(fontSize: 14)),
+                      SizedBox(
+                        height: 92,
+                        child: FittedBox(
+                          fit: BoxFit.scaleDown,
+                          alignment: Alignment.centerLeft,
+                          child: Text(title, style: const TextStyle(fontSize: 72, fontWeight: FontWeight.w800, letterSpacing: -2)),
+                        ),
+                      ),
+                      const SizedBox(height: 4),
+                      Row(children: [artistLink, if (by.isNotEmpty) const Text(' • '), Flexible(child: Text(facts, overflow: TextOverflow.ellipsis, style: const TextStyle(color: C.dim, fontSize: 14)))]),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          );
+
+    final playButton = ValueListenableBuilder(
+      valueListenable: store.player,
+      builder: (_, p, _) {
+        final here = p?.song != null && store.playingFrom == title && songs.any((s) => s.key == p!.song!.key);
+        return PlayButton(
+          playing: here && p!.playing,
+          onTap: songs.isEmpty ? null : () => here ? core.setPlaying(on_: !p!.playing) : store.playSongs(songs, from: title),
+        );
+      },
+    );
+    final all = [for (final s in songs) s.key];
+    final downloaded = songs.isNotEmpty && songs.every((s) => s.downloaded);
+    final busy = songs.any((s) => store.downloading.contains(s.key));
+    final shuffle = IconButton(iconSize: 28, tooltip: 'Shuffle play', onPressed: songs.isEmpty ? null : () => store.playSongs(songs, shuffle: true, from: title), icon: const Icon(Icons.shuffle_rounded));
+    final actions = Padding(
+      padding: EdgeInsets.symmetric(horizontal: phone ? 8 : 24, vertical: phone ? 8 : 20),
+      child: Row(
+        children: [
+          if (!phone) ...[playButton, const SizedBox(width: 16), shuffle],
+          IconButton(
+            iconSize: 28,
+            tooltip: downloaded ? 'Remove download' : (busy ? 'Stop downloading' : 'Download'),
+            onPressed: songs.isEmpty ? null : () => downloaded || busy ? core.removeDownloads(keys: all) : core.download(keys: all),
+            icon: busy
+                ? const SizedBox.square(dimension: 24, child: CircularProgressIndicator(strokeWidth: 2))
+                : Icon(downloaded ? Icons.arrow_circle_down_rounded : Icons.arrow_circle_down_outlined, color: downloaded ? C.accent : C.dim),
+          ),
+          Builder(
+            builder: (c) => IconButton(
+              iconSize: 28,
+              tooltip: 'More options',
+              onPressed: () => songMenu(
+                c,
+                songs,
+                extra: [
+                  if (list != null && list.mine) ...[
+                    (Icons.edit_outlined, 'Rename playlist', () async {
+                      final n = await askName('Rename playlist', value: list.name);
+                      if (n != null) await attempt(() => core.savePlaylist(server: list.server, id: list.id, name: n));
+                    }),
+                    (Icons.delete_forever_outlined, 'Delete playlist', () => _delete(list)),
+                  ],
+                ],
+              ),
+              icon: const Icon(Icons.more_horiz_rounded),
+            ),
+          ),
+          const Spacer(),
+          if (phone) ...[shuffle, const SizedBox(width: 8), playButton, const SizedBox(width: 8)],
+        ],
+      ),
+    );
+
+    return CoverColor(
+      song: cover,
+      builder: (context, color, _) => Material(
+        color: C.panel,
+        child: Stack(
+          children: [
+            CustomScrollView(
+              controller: _scroll,
+              slivers: [
+                SliverToBoxAdapter(
+                  child: DecoratedBox(
+                    decoration: BoxDecoration(gradient: LinearGradient(begin: Alignment.topCenter, end: Alignment.bottomCenter, colors: [color, C.panel])),
+                    child: SafeArea(bottom: false, child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [header, actions])),
+                  ),
+                ),
+                if (songs.isEmpty)
+                  SliverToBoxAdapter(
+                    child: Padding(
+                      padding: const EdgeInsets.all(32),
+                      child: Text(widget.liked ? 'Songs you like will appear here.' : 'There are no songs here yet.', textAlign: TextAlign.center, style: const TextStyle(color: C.dim)),
+                    ),
+                  ),
+                SliverPadding(
+                  padding: EdgeInsets.fromLTRB(phone ? 0 : 24, 0, phone ? 0 : 24, 32),
+                  sliver: SliverList.builder(
+                    itemCount: songs.length,
+                    itemBuilder: (context, i) {
+                      final s = songs[i];
+                      final row = SongRow(
+                        key: ValueKey('${s.key} $i'),
+                        song: s,
+                        number: phone && widget.album == null ? null : (widget.album != null && s.trackNo > 0 ? s.trackNo : i + 1),
+                        showCover: widget.album == null,
+                        showAlbum: widget.album == null,
+                        onPlay: () => store.playSongs(songs, index: i, from: title),
+                        menu: [
+                          if (list != null && list.mine)
+                            (Icons.remove_circle_outline, 'Remove from this playlist', () {
+                              // By place, because a playlist can hold the same song twice.
+                              final keys = all.toList()..removeAt(i);
+                              attempt(() => core.savePlaylist(server: list.server, id: list.id, keys: keys));
+                            }),
+                        ],
+                      );
+                      final disc = s.discNo < 1 ? 1 : s.discNo;
+                      if (widget.album == null || discs < 2 || (i > 0 && (songs[i - 1].discNo < 1 ? 1 : songs[i - 1].discNo) == disc)) return row;
+                      return Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [Padding(padding: const EdgeInsets.fromLTRB(16, 16, 16, 8), child: Text('Disc $disc', style: const TextStyle(color: C.dim, fontWeight: FontWeight.w700))), row],
+                      );
+                    },
+                  ),
+                ),
+              ],
+            ),
+            TopBar(color: color, stuck: _stuck, title: title, action: phone ? null : playButton),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Future<void> _delete(PlaylistInfo p) async {
+    final yes = await showDialog<bool>(
+      context: context,
+      useRootNavigator: true,
+      builder: (c) => AlertDialog(
+        title: Text('Delete ${p.name}?'),
+        content: const Text('The songs stay in your library.'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('Cancel')),
+          FilledButton(onPressed: () => Navigator.pop(c, true), child: const Text('Delete')),
+        ],
+      ),
+    );
+    if (yes != true) return;
+    if (await attempt(() => core.deletePlaylist(server: p.server, id: p.id), done: 'Playlist deleted')) pages.currentState?.maybePop();
+  }
+}
+
+/// Back button, and the title once the big one has scrolled away.
+class TopBar extends StatelessWidget {
+  const TopBar({super.key, required this.color, required this.stuck, required this.title, this.action});
+  final Color color;
+  final ValueNotifier<bool> stuck;
+  final String title;
+  final Widget? action;
+  @override
+  Widget build(BuildContext context) => ValueListenableBuilder(
+    valueListenable: stuck,
+    builder: (context, on, _) => AnimatedContainer(
+      duration: Motion.headerTitle,
+      curve: Curves.easeOut,
+      color: on ? Color.lerp(color, Colors.black, .25) : color.withValues(alpha: 0),
+      child: SafeArea(
+        bottom: false,
+        child: SizedBox(
+          height: isPhone(context) ? 48 : 64,
+          child: Row(
+            children: [
+              const SizedBox(width: 4),
+              IconButton(tooltip: 'Back', color: C.text, onPressed: () => Navigator.maybePop(context), icon: const Icon(Icons.arrow_back_rounded)),
+              Expanded(
+                child: IgnorePointer(
+                  ignoring: !on,
+                  child: ExcludeSemantics(
+                    excluding: !on,
+                    child: AnimatedOpacity(
+                      opacity: on ? 1 : 0,
+                      duration: Motion.headerTitle,
+                      child: Row(
+                        children: [
+                          if (action != null) Padding(padding: const EdgeInsets.symmetric(horizontal: 8), child: SizedBox.square(dimension: 48, child: FittedBox(child: action))),
+                          Expanded(child: Text(title, maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: isPhone(context) ? 16 : 24, fontWeight: FontWeight.w700))),
+                          const SizedBox(width: 16),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    ),
+  );
+}

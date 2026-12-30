@@ -114,7 +114,12 @@ pub fn open_device(name: Option<&str>, rate: u32, shared: Arc<Shared>) -> Result
             (r, best(r).unwrap_or(d.sample_format()))
         }
     };
-    let config = StreamConfig { channels: CHANNELS as u16, sample_rate: rate, buffer_size: cpal::BufferSize::Default };
+    // The default on Linux is a few milliseconds, which drops sound on PulseAudio and busy computers.
+    let buffer_size = match configs.iter().find(|c| c.sample_format() == format).map(|c| c.buffer_size()) {
+        Some(cpal::SupportedBufferSize::Range { min, max }) if cfg!(target_os = "linux") && *min < *max => cpal::BufferSize::Fixed((rate / 20).clamp(*min, *max / 2)),
+        _ => cpal::BufferSize::Default,
+    };
+    let config = StreamConfig { channels: CHANNELS as u16, sample_rate: rate, buffer_size };
     let (prod, feed) = ring(rate, shared.clone());
     let stream = match format {
         SampleFormat::F32 => {

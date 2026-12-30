@@ -412,7 +412,7 @@ impl Engine {
         loop {
             let playing = !self.shared.paused.load(Relaxed);
             let busy = self.current.is_some() && playing;
-            let wait = if busy { Duration::from_millis(15) } else { Duration::from_secs(3600) };
+            let wait = if busy { Duration::from_millis(40) } else { Duration::from_secs(3600) };
             let mut cmd = match self.rx.recv_timeout(wait) {
                 Ok(c) => Some(c),
                 Err(RecvTimeoutError::Timeout) => None,

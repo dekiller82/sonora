@@ -1,0 +1,137 @@
+import 'dart:io';
+
+import 'package:audio_service/audio_service.dart';
+import 'package:audio_session/audio_session.dart' as focus;
+import 'package:path_provider/path_provider.dart';
+
+import 'src/rust/api/app.dart' as core;
+import 'src/rust/api/app.dart' show PlayerView, SongView;
+import 'state.dart';
+
+/// Lock screen, notification, headset buttons and Android Auto.
+Future<void> startMediaSession() async {
+  final handler = await AudioService.init(
+    builder: SonoraHandler.new,
+    config: const AudioServiceConfig(
+      androidNotificationChannelId: 'app.sonora.playback',
+      androidNotificationChannelName: 'Playback',
+      androidNotificationOngoing: true,
+      androidStopForegroundOnPause: true,
+    ),
+  );
+  await handler.start();
+}
+
+class SonoraHandler extends BaseAudioHandler with SeekHandler {
+  late final focus.AudioSession _session;
+  String _dir = '';
+  bool _playing = false;
+  bool _resume = false;
+
+  Future<void> start() async {
+    _dir = '${(await getApplicationSupportDirectory()).path}/sonora/cache';
+    _session = await focus.AudioSession.instance;
+    await _session.configure(const focus.AudioSessionConfiguration.music());
+    _session.becomingNoisyEventStream.listen((_) => pause());
+    _session.interruptionEventStream.listen((e) {
+      if (e.type == focus.AudioInterruptionType.duck) return; // Android lowers the volume itself
+      if (e.begin) {
+        _resume = _playing;
+        core.setPlaying(on_: false);
+      } else if (_resume) {
+        core.setPlaying(on_: true);
+      }
+    });
+    store.player.addListener(_changed);
+    store.addListener(() => _roots.forEach(_refresh));
+  }
+
+  static const _roots = [AudioService.browsableRootId, 'playlists', 'albums', 'downloads'];
+  void _refresh(String id) => subscribeToChildren(id);
+
+  void _changed() {
+    final PlayerView? p = store.player.value;
+    if (p == null) return;
+    if (p.playing && !_playing) _session.setActive(true);
+    _playing = p.playing;
+    final s = p.song;
+    if (s != null && mediaItem.value?.id != s.key) mediaItem.add(_item(s));
+    playbackState.add(
+      PlaybackState(
+        controls: [MediaControl.skipToPrevious, p.playing ? MediaControl.pause : MediaControl.play, MediaControl.skipToNext],
+        systemActions: const {MediaAction.seek},
+        androidCompactActionIndices: const [0, 1, 2],
+        processingState: s == null ? AudioProcessingState.idle : (p.loading ? AudioProcessingState.loading : AudioProcessingState.ready),
+        playing: p.playing,
+        updatePosition: Duration(milliseconds: p.positionMs),
+      ),
+    );
+  }
+
+  MediaItem _item(SongView s, {String? parent}) {
+    final art = File('$_dir/${s.art}-640');
+    return MediaItem(
+      id: parent == null ? s.key : '$parent\n${s.key}',
+      title: s.title,
+      artist: s.artist,
+      album: s.album,
+      duration: Duration(milliseconds: s.durationMs),
+      artUri: s.art.isNotEmpty && art.existsSync() ? art.uri : null,
+    );
+  }
+
+  static MediaItem _folder(String id, String title, [String? subtitle]) => MediaItem(id: id, title: title, displaySubtitle: subtitle, playable: false);
+
+  List<SongView> _songsOf(String id) {
+    if (id == 'liked') return store.likedSongs;
+    if (id == 'downloads') return [for (final s in store.byKey.values) if (s.downloaded) s];
+    if (id.startsWith('playlist:')) {
+      final p = store.playlists.where((p) => p.id == id.substring(9)).firstOrNull;
+      return [for (final k in p?.songs ?? const <String>[]) ?store.byKey[k]];
+    }
+    if (id.startsWith('album:')) return store.albumByKey[id.substring(6)]?.songs ?? [];
+    return [];
+  }
+
+  /// The folders that Android Auto shows.
+  @override
+  Future<List<MediaItem>> getChildren(String parentMediaId, [Map<String, dynamic>? options]) async => switch (parentMediaId) {
+    AudioService.browsableRootId => [_folder('liked', 'Liked Songs'), _folder('playlists', 'Playlists'), _folder('albums', 'Albums'), _folder('downloads', 'Downloaded')],
+    AudioService.recentRootId => [if (store.player.value?.song != null) _item(store.player.value!.song!)],
+    'playlists' => [for (final p in store.playlists) _folder('playlist:${p.id}', p.name)],
+    'albums' => [for (final a in store.albums) _folder('album:${a.key}', a.title, a.artist)],
+    _ => [for (final s in _songsOf(parentMediaId)) _item(s, parent: parentMediaId)],
+  };
+
+  @override
+  Future<void> playFromMediaId(String mediaId, [Map<String, dynamic>? extras]) async {
+    final cut = mediaId.indexOf('\n');
+    final list = cut < 0 ? [?store.byKey[mediaId]] : _songsOf(mediaId.substring(0, cut));
+    final key = mediaId.substring(cut + 1);
+    final i = list.indexWhere((s) => s.key == key);
+    store.playSongs(list, index: i < 0 ? 0 : i);
+  }
+
+  @override
+  Future<void> playFromSearch(String query, [Map<String, dynamic>? extras]) async {
+    final found = query.trim().isEmpty ? store.likedSongs : await core.songs(filter: store.filter(text: query));
+    store.playSongs(found, shuffle: query.trim().isEmpty, from: query);
+  }
+
+  @override
+  Future<void> play() async => core.setPlaying(on_: true);
+  @override
+  Future<void> pause() async => core.setPlaying(on_: false);
+  @override
+  Future<void> stop() async {
+    core.setPlaying(on_: false);
+    await super.stop();
+  }
+
+  @override
+  Future<void> skipToNext() async => core.nextSong();
+  @override
+  Future<void> skipToPrevious() async => core.previousSong();
+  @override
+  Future<void> seek(Duration position) async => core.seek(ms: position.inMilliseconds);
+}

@@ -1,0 +1,44 @@
+import 'dart:io';
+
+import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
+import 'package:material_ui/material_ui.dart';
+
+import 'media_session.dart';
+import 'pages/servers.dart';
+import 'shell.dart';
+import 'src/rust/frb_generated.dart';
+import 'state.dart';
+import 'theme.dart';
+import 'widgets/common.dart';
+
+Future<void> main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+  LicenseRegistry.addLicense(() async* {
+    yield LicenseEntryWithLineBreaks(['Figtree'], await rootBundle.loadString('fonts/OFL.txt'));
+  });
+  String? problem;
+  try {
+    await RustLib.init();
+    await store.open();
+    if (Platform.isAndroid) await startMediaSession();
+  } catch (e) {
+    problem = errorText(e);
+  }
+  runApp(SonoraApp(problem: problem));
+}
+
+class SonoraApp extends StatelessWidget {
+  const SonoraApp({super.key, this.problem});
+  final String? problem;
+  @override
+  Widget build(BuildContext context) => MaterialApp(
+    title: 'Sonora',
+    debugShowCheckedModeBanner: false,
+    scaffoldMessengerKey: messenger,
+    theme: sonoraTheme(),
+    home: problem != null
+        ? Scaffold(body: Center(child: Text('Sonora could not start.\n$problem', textAlign: TextAlign.center)))
+        : ListenableBuilder(listenable: store, builder: (_, _) => store.servers.isEmpty ? const WelcomePage() : const Shell()),
+  );
+}

@@ -1,0 +1,589 @@
+import 'package:flutter/services.dart';
+import 'package:material_ui/material_ui.dart' hide RepeatMode;
+
+import '../pages/artist.dart';
+import '../src/rust/api/app.dart' as core;
+import '../src/rust/api/app.dart' show PlayerView, RepeatMode, SongView;
+import '../state.dart';
+import '../theme.dart';
+import 'artwork.dart';
+import 'common.dart';
+import 'waveform.dart';
+
+void togglePlay() => core.setPlaying(on_: !(store.player.value?.playing ?? false));
+
+class TransportButtons extends StatelessWidget {
+  const TransportButtons(this.p, {super.key, this.large = false});
+  final PlayerView p;
+  final bool large;
+  @override
+  Widget build(BuildContext context) {
+    final side = large ? 28.0 : 20.0, skip = large ? 40.0 : 24.0;
+    final active = p.song != null;
+    final parts = [
+      IconButton(
+        iconSize: side,
+        tooltip: p.shuffle ? 'Shuffle is on' : 'Shuffle is off',
+        onPressed: () => core.setShuffle(on_: !p.shuffle),
+        icon: Icon(Icons.shuffle_rounded, color: p.shuffle ? C.accent : C.dim),
+      ),
+      IconButton(iconSize: skip, color: C.text, tooltip: 'Previous', onPressed: active ? core.previousSong : null, icon: const Icon(Icons.skip_previous_rounded)),
+      PlayButton(size: large ? 64 : 36, color: C.text, iconColor: Colors.black, playing: p.playing, onTap: active ? togglePlay : null),
+      IconButton(iconSize: skip, color: C.text, tooltip: 'Next', onPressed: active ? core.nextSong : null, icon: const Icon(Icons.skip_next_rounded)),
+      IconButton(
+        iconSize: side,
+        tooltip: switch (p.repeat) { RepeatMode.off => 'Repeat is off', RepeatMode.all => 'Repeats the queue', RepeatMode.one => 'Repeats this song' },
+        onPressed: () => core.setRepeat(mode: switch (p.repeat) { RepeatMode.off => RepeatMode.all, RepeatMode.all => RepeatMode.one, RepeatMode.one => RepeatMode.off }),
+        icon: Icon(p.repeat == RepeatMode.one ? Icons.repeat_one_rounded : Icons.repeat_rounded, color: p.repeat == RepeatMode.off ? C.dim : C.accent),
+      ),
+    ];
+    return Row(mainAxisAlignment: large ? MainAxisAlignment.spaceBetween : MainAxisAlignment.center, spacing: large ? 0 : 8, children: parts);
+  }
+}
+
+/// Says when sound is converted, because the file rate and the device rate differ.
+String signalPath(PlayerView p) {
+  final s = p.song;
+  if (s == null) return '';
+  final q = quality(s);
+  return p.outputRate > 0 && p.fileRate > 0 && p.outputRate != p.fileRate ? '$q, converted to ${(p.outputRate / 1000).toStringAsFixed(1)} kHz' : q;
+}
+
+/// Bottom bar on desktop.
+class PlayerBar extends StatelessWidget {
+  const PlayerBar({super.key, required this.panel, required this.onPanel});
+  final SidePanelKind? panel;
+  final void Function(SidePanelKind) onPanel;
+  @override
+  Widget build(BuildContext context) => ValueListenableBuilder(
+    valueListenable: store.player,
+    builder: (context, p, _) {
+      if (p == null) return const SizedBox(height: Sizes.playerBar);
+      final s = p.song;
+      return SizedBox(
+        height: Sizes.playerBar,
+        child: Row(
+          children: [
+            Expanded(
+              flex: 30,
+              child: s == null
+                  ? const SizedBox.shrink()
+                  : Row(
+                      children: [
+                        const SizedBox(width: 8),
+                        GestureDetector(onTap: () => onPanel(SidePanelKind.playing), child: Cover(s, size: 56)),
+                        const SizedBox(width: 12),
+                        Flexible(child: _TitleArtist(s)),
+                        LikeButton(s, size: 18),
+                      ],
+                    ),
+            ),
+            Expanded(
+              flex: 45,
+              child: Column(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  SizedBox(height: 40, child: TransportButtons(p)),
+                  const Padding(padding: EdgeInsets.symmetric(horizontal: 8), child: WaveformSeekBar(height: 32)),
+                ],
+              ),
+            ),
+            Expanded(
+              flex: 30,
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.end,
+                children: [
+                  if (s != null && MediaQuery.sizeOf(context).width > 1360) Flexible(child: Text(signalPath(p), maxLines: 2, textAlign: TextAlign.right, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 10, color: s.lossless ? C.accent : C.dim))),
+                  for (final (kind, icon, name) in [if (MediaQuery.sizeOf(context).width >= Sizes.rightPanelWidth) (SidePanelKind.playing, Icons.slideshow_rounded, 'Now playing'), (SidePanelKind.queue, Icons.queue_music_rounded, 'Queue'), (SidePanelKind.devices, Icons.speaker_group_outlined, 'Devices')])
+                    IconButton(iconSize: 20, tooltip: name, onPressed: () => onPanel(kind), icon: Icon(icon, color: panel == kind ? C.accent : C.dim)),
+                  VolumeControl(p),
+                  const SizedBox(width: 16),
+                ],
+              ),
+            ),
+          ],
+        ),
+      );
+    },
+  );
+}
+
+class VolumeControl extends StatefulWidget {
+  const VolumeControl(this.p, {super.key});
+  final PlayerView p;
+  @override
+  State<VolumeControl> createState() => _VolumeControlState();
+}
+
+double _beforeMute = 1;
+void toggleMute() {
+  final v = store.player.value?.volume ?? 1;
+  if (v > 0) _beforeMute = v;
+  core.setVolume(volume: v > 0 ? 0 : _beforeMute);
+}
+
+class _VolumeControlState extends State<VolumeControl> {
+  @override
+  Widget build(BuildContext context) {
+    // The ear hears loudness on a curve, so the slider follows the cube root.
+    final v = widget.p.volume.clamp(0.0, 1.0);
+    final shown = _root(v);
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        IconButton(iconSize: 20, tooltip: v == 0 ? 'Unmute' : 'Mute', onPressed: toggleMute, icon: Icon(v == 0 ? Icons.volume_off_rounded : (shown < .5 ? Icons.volume_down_rounded : Icons.volume_up_rounded))),
+        SizedBox(
+          width: MediaQuery.sizeOf(context).width < 1000 ? 56 : 100,
+          child: SliderTheme(
+            data: SliderThemeData(trackHeight: 4, thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 6), overlayShape: SliderComponentShape.noOverlay, activeTrackColor: C.text, inactiveTrackColor: Colors.white.withValues(alpha: .3), thumbColor: C.text, trackShape: const RectangularSliderTrackShape()),
+            child: Slider(value: shown, semanticFormatterCallback: (v) => 'Volume ${(v * 100).round()}%', onChanged: (x) => core.setVolume(volume: x > .995 ? 1 : x * x * x)),
+          ),
+        ),
+      ],
+    );
+  }
+
+  double _root(double v) {
+    var x = v == 0 ? 0.0 : .5;
+    if (v == 0) return 0;
+    for (var i = 0; i < 20; i++) {
+      x -= (x * x * x - v) / (3 * x * x);
+    }
+    return x.clamp(0.0, 1.0);
+  }
+}
+
+class _TitleArtist extends StatelessWidget {
+  const _TitleArtist(this.s, {this.titleSize = 14, this.artistSize = 12});
+  final SongView s;
+  final double titleSize;
+  final double artistSize;
+  @override
+  Widget build(BuildContext context) => Column(
+    mainAxisAlignment: MainAxisAlignment.center,
+    mainAxisSize: MainAxisSize.min,
+    crossAxisAlignment: CrossAxisAlignment.start,
+    children: [
+      _Link(s.title, TextStyle(fontSize: titleSize, fontWeight: titleSize > 16 ? FontWeight.w700 : FontWeight.w500), () => openAlbum(s.albumKey)),
+      const SizedBox(height: 2),
+      _Link(s.artist, TextStyle(fontSize: artistSize, color: C.dim), () => openPage(ArtistPage(s.artistKey))),
+    ],
+  );
+}
+
+class _Link extends StatefulWidget {
+  const _Link(this.text, this.style, this.onTap);
+  final String text;
+  final TextStyle style;
+  final VoidCallback onTap;
+  @override
+  State<_Link> createState() => _LinkState();
+}
+
+class _LinkState extends State<_Link> {
+  bool _over = false;
+  @override
+  Widget build(BuildContext context) => MouseRegion(
+    cursor: SystemMouseCursors.click,
+    onEnter: (_) => setState(() => _over = true),
+    onExit: (_) => setState(() => _over = false),
+    child: GestureDetector(
+      onTap: widget.onTap,
+      child: Text(widget.text, maxLines: 1, overflow: TextOverflow.ellipsis, style: widget.style.copyWith(decoration: _over ? TextDecoration.underline : null)),
+    ),
+  );
+}
+
+enum SidePanelKind { playing, queue, devices }
+
+/// Right panel on desktop.
+class SidePanel extends StatelessWidget {
+  const SidePanel(this.kind, {super.key});
+  final SidePanelKind kind;
+  @override
+  Widget build(BuildContext context) => Material(
+    color: C.panel,
+    child: switch (kind) {
+      SidePanelKind.queue => const QueueView(),
+      SidePanelKind.devices => const SizedBox.expand(child: DeviceList()),
+      SidePanelKind.playing => ValueListenableBuilder(
+        valueListenable: store.player,
+        builder: (_, p, _) {
+          final s = p?.song;
+          if (s == null) return const Center(child: Text('Find something to play', style: TextStyle(color: C.dim)));
+          return ListView(
+            padding: const EdgeInsets.all(16),
+            children: [
+              Text(store.playingFrom.isEmpty ? s.album : store.playingFrom, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontWeight: FontWeight.w700)),
+              const SizedBox(height: 16),
+              Cover(s, radius: 8),
+              const SizedBox(height: 16),
+              Row(children: [Expanded(child: _TitleArtist(s, titleSize: 24, artistSize: 16)), LikeButton(s)]),
+              const SizedBox(height: 16),
+              SongFacts(s, p!),
+            ],
+          );
+        },
+      ),
+    },
+  );
+}
+
+class SongFacts extends StatelessWidget {
+  const SongFacts(this.s, this.p, {super.key, this.color = C.raised});
+  final SongView s;
+  final PlayerView p;
+  final Color color;
+  @override
+  Widget build(BuildContext context) => Container(
+    padding: const EdgeInsets.all(16),
+    decoration: BoxDecoration(color: color, borderRadius: BorderRadius.circular(12)),
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        const Text('About this song', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700)),
+        const SizedBox(height: 8),
+        for (final (k, v) in [
+          ('Album', s.album),
+          if (s.year > 0) ('Year', '${s.year}'),
+          if (s.genre.isNotEmpty) ('Genre', s.genre),
+          ('Quality', signalPath(p)),
+          (s.servers.length > 1 ? 'Servers' : 'Server', s.servers.map(store.serverName).join(', ')),
+        ])
+          Padding(
+            padding: const EdgeInsets.symmetric(vertical: 4),
+            child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [SizedBox(width: 72, child: Text(k, style: const TextStyle(color: C.dim))), Expanded(child: Text(v))]),
+          ),
+      ],
+    ),
+  );
+}
+
+class QueueView extends StatelessWidget {
+  const QueueView({super.key});
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: Listenable.merge([store.queue, store.player]),
+    builder: (context, _) {
+      final items = store.queue.value;
+      final now = items.indexWhere((i) => i.uid == store.player.value?.uid);
+      if (now < 0) return const Center(child: Text('The queue is empty', style: TextStyle(color: C.dim)));
+      final next = items.sublist(now + 1);
+      return CustomScrollView(
+        slivers: [
+          const SliverToBoxAdapter(child: Padding(padding: EdgeInsets.fromLTRB(16, 16, 16, 8), child: Text('Now playing', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700)))),
+          SliverToBoxAdapter(child: _QueueRow(items[now].song, playing: true)),
+          if (next.isNotEmpty) const SliverToBoxAdapter(child: Padding(padding: EdgeInsets.fromLTRB(16, 24, 16, 8), child: Text('Next up', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700)))),
+          SliverReorderableList(
+            itemCount: next.length,
+            itemExtent: 64,
+            onReorderItem: (from, to) => core.queueMove(uid: next[from].uid, to: now + 1 + to),
+            itemBuilder: (context, i) => Dismissible(
+              key: ValueKey(next[i].uid),
+              direction: DismissDirection.endToStart,
+              background: Container(color: C.error, alignment: Alignment.centerRight, padding: const EdgeInsets.only(right: 24), child: const Icon(Icons.delete_outline_rounded, color: Colors.black)),
+              onDismissed: (_) => core.queueRemove(uid: next[i].uid),
+              child: Material(
+                color: Colors.transparent,
+                child: InkWell(
+                  onTap: () => core.queueJump(uid: next[i].uid),
+                  child: _QueueRow(next[i].song, onRemove: () => core.queueRemove(uid: next[i].uid), handle: ReorderableDragStartListener(index: i, child: const MouseRegion(cursor: SystemMouseCursors.grab, child: Padding(padding: EdgeInsets.all(12), child: Icon(Icons.drag_handle_rounded, size: 20))))),
+                ),
+              ),
+            ),
+          ),
+        ],
+      );
+    },
+  );
+}
+
+class _QueueRow extends StatelessWidget {
+  const _QueueRow(this.s, {this.playing = false, this.handle, this.onRemove});
+  final SongView s;
+  final bool playing;
+  final Widget? handle;
+  final VoidCallback? onRemove;
+  @override
+  Widget build(BuildContext context) => SizedBox(
+    height: 64,
+    child: Row(
+      children: [
+        const SizedBox(width: 16),
+        Cover(s, size: 48),
+        const SizedBox(width: 12),
+        Expanded(
+          child: Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(s.title, maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 16, color: playing ? C.accent : C.text)),
+              Text(s.artist, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 13, color: C.dim)),
+            ],
+          ),
+        ),
+        if (onRemove != null && !isPhone(context)) IconButton(tooltip: 'Remove from queue', iconSize: 18, onPressed: onRemove, icon: const Icon(Icons.close_rounded)),
+        ?handle,
+        const SizedBox(width: 4),
+      ],
+    ),
+  );
+}
+
+/// Devices signed in to the same servers. Tap one to move the music there.
+class DeviceList extends StatelessWidget {
+  const DeviceList({super.key});
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: store,
+    builder: (context, _) {
+      final others = store.devices.where((d) => !d.thisDevice).toList();
+      return ListView(
+        shrinkWrap: true,
+        padding: const EdgeInsets.symmetric(vertical: 8),
+        children: [
+          const ListTile(leading: Icon(Icons.volume_up_rounded, color: C.accent), title: Text('This device', style: TextStyle(color: C.accent, fontWeight: FontWeight.w700))),
+          for (final d in others)
+            ListTile(
+              leading: Icon(d.kind == 'phone' ? Icons.smartphone_rounded : Icons.computer_rounded),
+              title: Text(d.name),
+              subtitle: Text(d.title.isEmpty ? 'Tap to play here' : '${d.playing ? 'Playing' : 'Paused'}: ${d.title}', maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(color: C.dim)),
+              trailing: d.title.isEmpty
+                  ? null
+                  : Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        IconButton(tooltip: d.playing ? 'Pause ${d.name}' : 'Resume ${d.name}', onPressed: () => attempt(() => core.controlDevice(device: d.id, action: d.playing ? 'pause' : 'resume')), icon: Icon(d.playing ? Icons.pause_rounded : Icons.play_arrow_rounded)),
+                        IconButton(tooltip: 'Next on ${d.name}', onPressed: () => attempt(() => core.controlDevice(device: d.id, action: 'next')), icon: const Icon(Icons.skip_next_rounded)),
+                      ],
+                    ),
+              onTap: store.player.value?.song == null ? null : () => attempt(() => core.transfer(device: d.id), done: 'Playing on ${d.name}'),
+            ),
+          if (others.isEmpty) const Padding(padding: EdgeInsets.all(16), child: Text('Sign in to Sonora on another phone or computer, and it will appear here.', style: TextStyle(color: C.dim))),
+        ],
+      );
+    },
+  );
+}
+
+void phoneSheet(BuildContext context, Widget child, {bool tall = false}) => showModalBottomSheet<void>(
+  context: context,
+  useRootNavigator: true,
+  isScrollControlled: true,
+  builder: (c) => SafeArea(child: tall ? SizedBox(height: MediaQuery.sizeOf(c).height * .85, child: child) : child),
+);
+
+/// Small player above the tabs on phones. Swipe sideways to skip, and up to open.
+class MiniPlayer extends StatelessWidget {
+  const MiniPlayer({super.key, required this.p, required this.onOpen, required this.onDrag, required this.onDragEnd});
+  final PlayerView p;
+  final VoidCallback onOpen;
+  final GestureDragUpdateCallback onDrag;
+  final GestureDragEndCallback onDragEnd;
+  @override
+  Widget build(BuildContext context) {
+    final s = p.song!;
+    return CoverColor(
+      song: s,
+      builder: (context, color, child) => GestureDetector(
+        onTap: onOpen,
+        onVerticalDragUpdate: onDrag,
+        onVerticalDragEnd: onDragEnd,
+        onHorizontalDragEnd: (d) {
+          final v = d.primaryVelocity ?? 0;
+          if (v.abs() > 250) v < 0 ? core.nextSong() : core.previousSong();
+        },
+        child: Container(
+          height: Sizes.miniPlayer,
+          margin: const EdgeInsets.symmetric(horizontal: 8),
+          clipBehavior: Clip.antiAlias,
+          decoration: BoxDecoration(color: color, borderRadius: BorderRadius.circular(8)),
+          child: child,
+        ),
+      ),
+      child: Stack(
+        children: [
+          Row(
+            children: [
+              const SizedBox(width: 8),
+              Cover(s, size: 40),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Column(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(s.title, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w700)),
+                    Text(s.artist, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 13, color: Color(0xccffffff))),
+                  ],
+                ),
+              ),
+              IconButton(tooltip: 'Devices', onPressed: () => phoneSheet(context, const DeviceList()), icon: const Icon(Icons.speaker_group_outlined, color: C.text)),
+              LikeButton(s),
+              IconButton(iconSize: 32, tooltip: p.playing ? 'Pause' : 'Play', onPressed: togglePlay, icon: Icon(p.playing ? Icons.pause_rounded : Icons.play_arrow_rounded, color: C.text)),
+            ],
+          ),
+          Positioned(left: 8, right: 8, bottom: 0, child: LinearProgressIndicator(minHeight: 2, value: p.durationMs == 0 ? 0 : p.positionMs / p.durationMs, color: C.text, backgroundColor: Colors.white24, semanticsLabel: 'Progress')),
+        ],
+      ),
+    );
+  }
+}
+
+/// Full screen player on phones.
+class FullPlayer extends StatefulWidget {
+  const FullPlayer({super.key, required this.onClose, required this.onDrag, required this.onDragEnd});
+  final VoidCallback onClose;
+  final GestureDragUpdateCallback onDrag;
+  final GestureDragEndCallback onDragEnd;
+  @override
+  State<FullPlayer> createState() => _FullPlayerState();
+}
+
+class _FullPlayerState extends State<FullPlayer> {
+  PageController? _covers;
+  bool _moving = false; // true while the code, not a finger, turns the page
+
+  @override
+  void initState() {
+    super.initState();
+    store.player.addListener(_follow);
+    store.queue.addListener(_follow);
+  }
+
+  @override
+  void dispose() {
+    store.player.removeListener(_follow);
+    store.queue.removeListener(_follow);
+    _covers?.dispose();
+    super.dispose();
+  }
+
+  int get _index => store.queue.value.indexWhere((i) => i.uid == store.player.value?.uid);
+
+  Future<void> _follow() async {
+    final c = _covers, i = _index;
+    if (c == null || !c.hasClients || i < 0 || _moving || c.position.isScrollingNotifier.value) return;
+    final at = c.page?.round() ?? i;
+    if (at == i) return;
+    _moving = true;
+    if ((at - i).abs() == 1) {
+      await c.animateToPage(i, duration: Motion.playerClose, curve: Motion.standard);
+    } else {
+      c.jumpToPage(i);
+    }
+    _moving = false;
+  }
+
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: Listenable.merge([store.player, store.queue]),
+    builder: (context, _) {
+      final p = store.player.value, s = p?.song;
+      if (p == null || s == null) return const SizedBox.shrink();
+      final queue = store.queue.value;
+      _covers ??= PageController(initialPage: _index < 0 ? 0 : _index);
+      return CoverColor(
+        song: s,
+        builder: (context, color, child) => DecoratedBox(
+          decoration: BoxDecoration(gradient: LinearGradient(begin: Alignment.topCenter, end: Alignment.bottomCenter, colors: [color, Color.lerp(color, C.panel, .85)!])),
+          child: child,
+        ),
+        child: Material(
+          color: Colors.transparent,
+          child: SafeArea(
+            child: LayoutBuilder(
+              builder: (context, box) => GestureDetector(
+                onVerticalDragUpdate: widget.onDrag,
+                onVerticalDragEnd: widget.onDragEnd,
+                child: Column(
+                  children: [
+                    Row(
+                      children: [
+                        IconButton(tooltip: 'Close player', color: C.text, iconSize: 32, onPressed: widget.onClose, icon: const Icon(Icons.keyboard_arrow_down_rounded)),
+                        Expanded(child: Text(store.playingFrom.isEmpty ? s.album : store.playingFrom, textAlign: TextAlign.center, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w700))),
+                        IconButton(tooltip: 'More options', color: C.text, onPressed: () => songMenu(context, [s], extra: [(Icons.info_outline_rounded, 'About this song', () => phoneSheet(context, Padding(padding: const EdgeInsets.all(16), child: SongFacts(s, p))))]), icon: const Icon(Icons.more_vert_rounded)),
+                      ],
+                    ),
+                    Expanded(
+                      child: NotificationListener<ScrollEndNotification>(
+                        onNotification: (_) {
+                          final page = _covers!.page?.round();
+                          if (!_moving && page != null && page < queue.length && page != _index) core.queueJump(uid: queue[page].uid);
+                          return false;
+                        },
+                        child: PageView.builder(
+                          controller: _covers,
+                          itemCount: queue.length,
+                          itemBuilder: (_, i) => Padding(padding: const EdgeInsets.symmetric(horizontal: 24), child: Center(child: Cover(queue[i].song, radius: 8))),
+                        ),
+                      ),
+                    ),
+                    Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 24),
+                      child: Column(
+                        children: [
+                          Row(children: [Expanded(child: _TitleArtist(s, titleSize: 22, artistSize: 16)), LikeButton(s, size: 28)]),
+                          const SizedBox(height: 16),
+                          const WaveformSeekBar(height: 48, timesBelow: true),
+                          const SizedBox(height: 8),
+                          TransportButtons(p, large: true),
+                          const SizedBox(height: 8),
+                          Row(
+                            children: [
+                              IconButton(tooltip: 'Devices', onPressed: () => phoneSheet(context, const DeviceList()), icon: const Icon(Icons.speaker_group_outlined)),
+                              Expanded(child: Text(signalPath(p), textAlign: TextAlign.center, style: TextStyle(fontSize: 12, color: s.lossless ? C.text : C.dim))),
+                              IconButton(tooltip: 'Queue', onPressed: () => phoneSheet(context, const QueueView(), tall: true), icon: const Icon(Icons.queue_music_rounded)),
+                            ],
+                          ),
+                          SizedBox(height: box.maxHeight > 700 ? 16 : 4),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+    },
+  );
+}
+
+/// Keys that work anywhere except in a text field.
+bool handleKey(KeyEvent e, {required VoidCallback onSearch}) {
+  if (e is! KeyDownEvent) return false;
+  final focus = FocusManager.instance.primaryFocus?.context;
+  final typing = focus?.widget is EditableText || focus?.findAncestorWidgetOfExactType<EditableText>() != null;
+  final k = HardwareKeyboard.instance;
+  final ctrl = k.isControlPressed || k.isMetaPressed;
+  final key = e.logicalKey;
+  if (ctrl && (key == LogicalKeyboardKey.keyK || key == LogicalKeyboardKey.keyL)) {
+    onSearch();
+    return true;
+  }
+  if (typing) return false;
+  final p = store.player.value;
+  if (p?.song == null) return false;
+  if (key == LogicalKeyboardKey.space && !ctrl) {
+    togglePlay();
+  } else if (ctrl && key == LogicalKeyboardKey.arrowRight) {
+    core.nextSong();
+  } else if (ctrl && key == LogicalKeyboardKey.arrowLeft) {
+    core.previousSong();
+  } else if (ctrl && key == LogicalKeyboardKey.keyS) {
+    core.setShuffle(on_: !p!.shuffle);
+  } else if (ctrl && key == LogicalKeyboardKey.keyR) {
+    core.setRepeat(mode: RepeatMode.values[(p!.repeat.index + 1) % 3]);
+  } else if (key == LogicalKeyboardKey.keyM && !ctrl) {
+    toggleMute();
+  } else if (k.isShiftPressed && key == LogicalKeyboardKey.arrowRight) {
+    core.seek(ms: store.positionNow() + 5000);
+  } else if (k.isShiftPressed && key == LogicalKeyboardKey.arrowLeft) {
+    core.seek(ms: (store.positionNow() - 5000).clamp(0, 1 << 30));
+  } else {
+    return false;
+  }
+  return true;
+}
