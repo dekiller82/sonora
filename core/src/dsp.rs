@@ -30,7 +30,7 @@ impl Stretch {
             let mut from = self.at as usize;
             if !self.tail.is_empty() {
                 from += self.best_join(from);
-                for (i, t) in self.tail.chunks_exact(CHANNELS).enumerate() {
+                for (i, t) in self.tail.as_chunks::<CHANNELS>().0.iter().enumerate() {
                     let x = (i as f32 + 0.5) / self.join as f32;
                     for (c, t) in t.iter().enumerate() {
                         out.push(t * (1.0 - x) + self.input[(from + i) * CHANNELS + c] * x);
@@ -58,7 +58,7 @@ impl Stretch {
 
     /// How many frames after `from` the sound continues the last piece most smoothly.
     fn best_join(&self, from: usize) -> usize {
-        let mono = |s: &[f32]| s.chunks_exact(CHANNELS).map(|f| f[0] + f[1]).collect::<Vec<f32>>();
+        let mono = |s: &[f32]| s.as_chunks::<CHANNELS>().0.iter().map(|f| f[0] + f[1]).collect::<Vec<f32>>();
         let old = mono(&self.tail);
         let new = mono(&self.input[from * CHANNELS..(from + self.search + self.join) * CHANNELS]);
         let mut power: f32 = new[..self.join].iter().map(|x| x * x).sum();
@@ -112,7 +112,7 @@ impl Equalizer {
         if !self.on {
             return;
         }
-        for frame in samples.chunks_exact_mut(CHANNELS) {
+        for frame in samples.as_chunks_mut::<CHANNELS>().0 {
             for (c, s) in frame.iter_mut().enumerate() {
                 let mut x = *s * self.before;
                 for f in &mut self.bands {
@@ -154,7 +154,7 @@ mod tests {
             let pitch = crossings(middle) / middle.len() as f32 / (crossings(&input) / input.len() as f32);
             assert!((pitch - 1.0).abs() < 0.02, "{speed}: pitch changed by {pitch}");
             assert!((level(middle) - level(&input)).abs() < 0.3, "{speed}: level changed");
-            let jump = middle.chunks_exact(2).zip(middle.chunks_exact(2).skip(1)).map(|(a, b)| (a[0] - b[0]).abs()).fold(0.0, f32::max);
+            let jump = middle.as_chunks::<2>().0.iter().zip(middle.as_chunks::<2>().0.iter().skip(1)).map(|(a, b)| (a[0] - b[0]).abs()).fold(0.0, f32::max);
             assert!(jump < 0.03, "{speed}: click of {jump}");
         }
     }

@@ -137,7 +137,7 @@ fn text_track(f: &mut File, moov: &[u8]) -> io::Result<Option<Vec<Chapter>>> {
         f.read_exact(&mut b)?;
         let len = be(b.get(..2).unwrap_or_default()) as usize;
         let text = b.get(2..2 + len).unwrap_or_default();
-        let utf16 = |from: fn([u8; 2]) -> u16| String::from_utf16_lossy(&text[2..].chunks_exact(2).map(|c| from([c[0], c[1]])).collect::<Vec<_>>());
+        let utf16 = |from: fn([u8; 2]) -> u16| String::from_utf16_lossy(&text[2..].as_chunks().0.iter().map(|c| from(*c)).collect::<Vec<_>>());
         let title = match text {
             [0xfe, 0xff, ..] => utf16(u16::from_be_bytes),
             [0xff, 0xfe, ..] => utf16(u16::from_le_bytes),
@@ -149,8 +149,11 @@ fn text_track(f: &mut File, moov: &[u8]) -> io::Result<Option<Vec<Chapter>>> {
     Ok(Some(out))
 }
 
-/// Time scale of the chapter track, and the place, size and duration of each of its samples.
-fn text_samples(moov: &[u8]) -> Option<(u64, Vec<(u64, usize, u64)>)> {
+/// Place in the file, size and duration.
+type Sample = (u64, usize, u64);
+
+/// Time scale and samples of the chapter track.
+fn text_samples(moov: &[u8]) -> Option<(u64, Vec<Sample>)> {
     let traks = || boxes(moov).filter(|(n, _)| n == b"trak").map(|(_, c)| c);
     let id = traks().find_map(|t| find(t, &[b"tref", b"chap"])).map(|c| be(c.get(..4).unwrap_or_default()))?;
     let trak = traks().find(|t| {
@@ -164,7 +167,7 @@ fn text_samples(moov: &[u8]) -> Option<(u64, Vec<(u64, usize, u64)>)> {
     let stsz = find(stbl, &[b"stsz"])?;
     let (same, n) = (be(stsz.get(4..8)?) as usize, be(stsz.get(8..12)?) as usize);
     let n = n.min(20_000);
-    let sizes: Vec<usize> = if same > 0 { vec![same; n] } else { stsz[12..].chunks_exact(4).take(n).map(|b| be(b) as usize).collect() };
+    let sizes: Vec<usize> = if same > 0 { vec![same; n] } else { stsz[12..].as_chunks::<4>().0.iter().take(n).map(|b| be(b) as usize).collect() };
     let durations = rows(b"stts", 8)?.flat_map(|r| std::iter::repeat_n(be(&r[4..]), (be(&r[..4]) as usize).min(20_000)));
     let chunks: Vec<u64> = match rows(b"co64", 8) {
         Some(r) => r.map(be).collect(),
