@@ -37,6 +37,7 @@ jobs:
       - uses: actions/download-artifact@v4
         with: { name: windows-x64, run-id: "${{ inputs.windows }}", github-token: "${{ github.token }}" }
       - run: tar -xzf music.tgz; 7z x -bso0 sonora-server-windows-x64.zip -oserver; 7z x -bso0 sonora-windows-x64.zip; pip install -q pyautogui pillow; mkdir shots
+      - uses: LABSN/sound-ci-helpers@v1 # a pretend sound card
       - name: Server
         run: |
           (cd server && ./sonora-server.exe > ../shots/server.log 2>&1 &)

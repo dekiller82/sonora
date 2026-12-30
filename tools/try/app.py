@@ -63,7 +63,7 @@ else:
     def state():
         t = adb("shell", "dumpsys", "media_session").decode()
         t = t[t.find("app.sonora.sonora/") :]
-        return re.search(r"state=(\w+)\(\d+\), position=(\d+)", t).groups(), re.search(r"description=(.*)", t)[1:]
+        return re.search(r"state=(\w+)\(\d+\), position=(\d+)", t).groups(), re.search(r"description=(.*)", t)[1]
 
     size = adb("shell", "wm", "size").decode().split()[-1]
     address = "10.0.2.2"

@@ -95,7 +95,16 @@ fn main() -> Result<()> {
     match result {
         Ok(true) => Err(update::restart()),
         Ok(false) => Ok(()),
-        Err(e) => Err(update::roll_back(e)),
+        Err(e) => {
+            let e = update::roll_back(e);
+            // Started from its folder on Windows, the window would close before anyone can read this.
+            #[cfg(windows)]
+            if std::io::IsTerminal::is_terminal(&std::io::stdin()) {
+                eprintln!("Sonora could not start: {e:#}\n\nPress Enter to close this window.");
+                let _ = std::io::stdin().read_line(&mut String::new());
+            }
+            Err(e)
+        }
     }
 }
 
