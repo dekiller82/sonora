@@ -108,7 +108,7 @@ fn http_client() -> Result<Client> {
     let tls = rustls::ClientConfig::builder().with_root_certificates(roots).with_no_client_auth();
     Ok(Client::builder()
         .tls_backend_preconfigured(tls)
-        .connect_timeout(Duration::from_secs(20))
+        .connect_timeout(Duration::from_secs(8))
         .read_timeout(Duration::from_secs(30))
         .build()?)
 }
