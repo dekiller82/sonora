@@ -4,6 +4,7 @@ use crate::mixes::{self, Heard, Mix};
 use crate::player::{Listened, Player, Repeat, Sleep, Sound, State};
 use crate::server::{self, Config, Play, Server};
 use crate::source::HttpSource;
+use crate::speakers::Home;
 use crate::{now_ms, random_id, write_atomic};
 use anyhow::{Context, Result, anyhow, bail};
 use futures_util::{SinkExt, StreamExt};
@@ -83,7 +84,7 @@ pub struct Sonora {
     dir: PathBuf,
     device_name: String,
     device_kind: String,
-    http: Client,
+    pub(crate) http: Client,
     settings: Arc<Mutex<Settings>>,
     links: RwLock<Vec<Link>>,
     merged: RwLock<Arc<Merged>>,
@@ -93,7 +94,8 @@ pub struct Sonora {
     download_ready: Notify,
     events: broadcast::Sender<Event>,
     player: std::sync::OnceLock<Player>,
-    rt: tokio::runtime::Handle,
+    pub(crate) home: Home,
+    pub(crate) rt: tokio::runtime::Handle,
 }
 
 /// Uses the certificate roots built into the app, which works the same on every system.
@@ -149,6 +151,7 @@ impl Sonora {
             download_ready: Notify::new(),
             events: broadcast::channel(64).0,
             player: Default::default(),
+            home: Default::default(),
             rt: tokio::runtime::Handle::current(),
         });
         let (opener, listener) = (Arc::downgrade(&app), Arc::downgrade(&app));
@@ -184,7 +187,7 @@ impl Sonora {
         self.events.subscribe()
     }
 
-    fn emit(&self, e: Event) {
+    pub(crate) fn emit(&self, e: Event) {
         let _ = self.events.send(e);
     }
 
@@ -194,7 +197,7 @@ impl Sonora {
         self.links.read().unwrap().iter().map(|l| l.server.clone()).collect()
     }
 
-    fn server(&self, id: &str) -> Result<Arc<Server>> {
+    pub(crate) fn server(&self, id: &str) -> Result<Arc<Server>> {
         self.servers().into_iter().find(|s| s.config.id == id).ok_or_else(|| anyhow!("This server was removed."))
     }
 
@@ -533,7 +536,7 @@ impl Sonora {
         out
     }
 
-    fn download_path(&self, c: &Source) -> PathBuf {
+    pub(crate) fn download_path(&self, c: &Source) -> PathBuf {
         self.dir.join("downloads").join(&c.server).join(format!("{}.{}", c.track.id, c.track.ext))
     }
 

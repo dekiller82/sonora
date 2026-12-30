@@ -329,16 +329,16 @@ void songMenu(BuildContext context, List<SongView> songs, {Offset? at, List<(Ico
 
 void openAlbum(String key) => openPage(CollectionPage.album(key));
 
-Future<String?> askName(String title, {String value = ''}) {
+Future<String?> askName(String title, {String value = '', String label = 'Name', String action = 'Save', bool secret = false}) {
   final text = TextEditingController(text: value);
   return showDialog<String>(
     context: rootNavigator.currentContext!,
     builder: (c) => AlertDialog(
       title: Text(title),
-      content: TextField(controller: text, autofocus: true, decoration: const InputDecoration(labelText: 'Name'), onSubmitted: (v) => Navigator.pop(c, v)),
+      content: TextField(controller: text, autofocus: true, obscureText: secret, decoration: InputDecoration(labelText: label), onSubmitted: (v) => Navigator.pop(c, v)),
       actions: [
         TextButton(onPressed: () => Navigator.pop(c), child: const Text('Cancel')),
-        FilledButton(onPressed: () => Navigator.pop(c, text.text), child: const Text('Save')),
+        FilledButton(onPressed: () => Navigator.pop(c, text.text), child: Text(action)),
       ],
     ),
   ).then((v) => v == null || v.trim().isEmpty ? null : v.trim());

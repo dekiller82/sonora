@@ -1,7 +1,9 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:audio_service/audio_service.dart';
 import 'package:audio_session/audio_session.dart' as focus;
+import 'package:flutter/services.dart';
 import 'package:path_provider/path_provider.dart';
 
 import 'src/rust/api/app.dart' as core;
@@ -135,4 +137,13 @@ class SonoraHandler extends BaseAudioHandler with SeekHandler {
   Future<void> skipToPrevious() async => core.previousSong();
   @override
   Future<void> seek(Duration position) async => core.seek(ms: position.inMilliseconds);
+}
+
+var _locked = false;
+
+/// Android switches Wi-Fi off to save power, but a speaker reads the music from this phone.
+void setSpeakerLock(bool on) {
+  if (!Platform.isAndroid || on == _locked) return;
+  _locked = on;
+  unawaited(const MethodChannel('sonora/speakers').invokeMethod<void>('lock', on));
 }

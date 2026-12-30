@@ -192,6 +192,23 @@ void sleepAtEnd() => RustLib.instance.api.crateApiAppSleepAtEnd();
 Future<Map<String, Progress>> progress() =>
     RustLib.instance.api.crateApiAppProgress();
 
+/// Speakers in the home that were found so far.
+List<SpeakerView> speakers() => RustLib.instance.api.crateApiAppSpeakers();
+
+/// Looks for speakers. New ones are announced with [`AppEvent::Devices`].
+Future<void> findSpeakers() => RustLib.instance.api.crateApiAppFindSpeakers();
+
+/// Adds a speaker that searching cannot find, by its address.
+Future<void> addSpeaker({required String address}) =>
+    RustLib.instance.api.crateApiAppAddSpeaker(address: address);
+
+/// Moves the music to a speaker.
+Future<void> useSpeaker({required String id, String? password}) =>
+    RustLib.instance.api.crateApiAppUseSpeaker(id: id, password: password);
+
+/// Plays on this device again.
+void leaveSpeaker() => RustLib.instance.api.crateApiAppLeaveSpeaker();
+
 Future<List<String>> soundDevices() =>
     RustLib.instance.api.crateApiAppSoundDevices();
 
@@ -382,6 +399,9 @@ class PlayerView {
 
   /// Time until the sleep timer stops the music, or -1 when it waits for the end of the song or chapter.
   final int? sleepMs;
+
+  /// A speaker in the home makes the sound, and `volume` is the speaker's.
+  final bool remote;
   final String? error;
 
   const PlayerView({
@@ -402,6 +422,7 @@ class PlayerView {
     required this.speed,
     required this.levelled,
     this.sleepMs,
+    required this.remote,
     this.error,
   });
 
@@ -424,6 +445,7 @@ class PlayerView {
       speed.hashCode ^
       levelled.hashCode ^
       sleepMs.hashCode ^
+      remote.hashCode ^
       error.hashCode;
 
   @override
@@ -448,6 +470,7 @@ class PlayerView {
           speed == other.speed &&
           levelled == other.levelled &&
           sleepMs == other.sleepMs &&
+          remote == other.remote &&
           error == other.error;
 }
 
@@ -742,4 +765,53 @@ class SoundView {
           level == other.level &&
           bands == other.bands &&
           speed == other.speed;
+}
+
+class SpeakerView {
+  final String id;
+  final String name;
+  final String model;
+
+  /// `cast`, `group`, `sonos`, `dlna` or `airplay`.
+  final String kind;
+  final bool needsPassword;
+
+  /// The speaker only accepts paired senders until its owner changes that.
+  final bool closed;
+
+  /// The music plays there now.
+  final bool active;
+
+  const SpeakerView({
+    required this.id,
+    required this.name,
+    required this.model,
+    required this.kind,
+    required this.needsPassword,
+    required this.closed,
+    required this.active,
+  });
+
+  @override
+  int get hashCode =>
+      id.hashCode ^
+      name.hashCode ^
+      model.hashCode ^
+      kind.hashCode ^
+      needsPassword.hashCode ^
+      closed.hashCode ^
+      active.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is SpeakerView &&
+          runtimeType == other.runtimeType &&
+          id == other.id &&
+          name == other.name &&
+          model == other.model &&
+          kind == other.kind &&
+          needsPassword == other.needsPassword &&
+          closed == other.closed &&
+          active == other.active;
 }

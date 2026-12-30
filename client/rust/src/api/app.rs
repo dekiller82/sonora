@@ -6,6 +6,7 @@ use flutter_rust_bridge::frb;
 use sonora_core::library::{Filter, Song, album_key, artist_key};
 use sonora_core::dsp::BANDS;
 use sonora_core::player::{Repeat, Sleep, Sound};
+use sonora_core::speakers::{Kind, Need};
 use sonora_core::{Event, Sonora};
 use std::collections::HashMap;
 use std::future::Future;
@@ -356,6 +357,8 @@ pub struct PlayerView {
     pub levelled: bool,
     /// Time until the sleep timer stops the music, or -1 when it waits for the end of the song or chapter.
     pub sleep_ms: Option<i32>,
+    /// A speaker in the home makes the sound, and `volume` is the speaker's.
+    pub remote: bool,
     pub error: Option<String>,
 }
 
@@ -390,6 +393,7 @@ pub fn player_states(sink: StreamSink<PlayerView>) {
                     Sleep::At(t) => t.saturating_duration_since(Instant::now()).as_millis() as i32,
                     _ => -1,
                 }),
+                remote: s.remote,
                 error: s.error,
             };
             if sink.add(v).is_err() || rx.changed().await.is_err() {
@@ -523,6 +527,60 @@ pub struct Progress {
 /// Where each started audiobook file stopped, by song key.
 pub fn progress() -> HashMap<String, Progress> {
     app().progress().into_iter().map(|(k, (ms, at))| (k, Progress { position_ms: ms as i32, at: (at / 1000) as i32 })).collect()
+}
+
+pub struct SpeakerView {
+    pub id: String,
+    pub name: String,
+    pub model: String,
+    /// `cast`, `group`, `sonos`, `dlna` or `airplay`.
+    pub kind: String,
+    pub needs_password: bool,
+    /// The speaker only accepts paired senders until its owner changes that.
+    pub closed: bool,
+    /// The music plays there now.
+    pub active: bool,
+}
+
+/// Speakers in the home that were found so far.
+#[frb(sync)]
+pub fn speakers() -> Vec<SpeakerView> {
+    let kind = |k| match k {
+        Kind::Cast => "cast",
+        Kind::CastGroup => "group",
+        Kind::Sonos => "sonos",
+        Kind::Dlna => "dlna",
+        Kind::AirPlay => "airplay",
+    };
+    app()
+        .speakers()
+        .into_iter()
+        .map(|s| SpeakerView {
+            id: s.id, name: s.name, model: s.model, kind: kind(s.kind).into(), active: s.active,
+            needs_password: s.need == Some(Need::Password), closed: s.need == Some(Need::OpenAccess),
+        })
+        .collect()
+}
+
+/// Looks for speakers. New ones are announced with [`AppEvent::Devices`].
+pub async fn find_speakers() -> Result<()> {
+    run(async move { app().find_speakers().await }).await
+}
+
+/// Adds a speaker that searching cannot find, by its address.
+pub async fn add_speaker(address: String) -> Result<()> {
+    run(async move { app().add_speaker(&address).await }).await
+}
+
+/// Moves the music to a speaker.
+pub async fn use_speaker(id: String, password: Option<String>) -> Result<()> {
+    run(async move { app().use_speaker(&id, password.as_deref()).await }).await
+}
+
+/// Plays on this device again.
+#[frb(sync)]
+pub fn leave_speaker() {
+    app().leave_speaker();
 }
 
 pub fn sound_devices() -> Vec<String> {

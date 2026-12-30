@@ -48,6 +48,7 @@ class TransportButtons extends StatelessWidget {
 String signalPath(PlayerView p) {
   final s = p.song;
   if (s == null) return '';
+  if (p.remote) return quality(s);
   final q = quality(s) + (p.levelled ? ', volume levelled' : '');
   return p.outputRate > 0 && p.fileRate > 0 && p.outputRate != p.fileRate ? '$q, converted to ${(p.outputRate / 1000).toStringAsFixed(1)} kHz' : q;
 }
@@ -103,7 +104,7 @@ class PlayerBar extends StatelessWidget {
                     builder: (_, on, _) => IconButton(iconSize: 20, tooltip: 'Lyrics', onPressed: toggleLyrics, icon: Icon(Icons.lyrics_outlined, color: on ? C.accent : C.dim)),
                   ),
                   for (final (kind, icon, name) in [if (MediaQuery.sizeOf(context).width >= Sizes.rightPanelWidth) (SidePanelKind.playing, Icons.slideshow_rounded, 'Now playing'), (SidePanelKind.queue, Icons.queue_music_rounded, 'Queue'), (SidePanelKind.devices, Icons.speaker_group_outlined, 'Devices')])
-                    IconButton(iconSize: 20, tooltip: name, onPressed: () => onPanel(kind), icon: Icon(icon, color: panel == kind ? C.accent : C.dim)),
+                    IconButton(iconSize: 20, tooltip: name, onPressed: () => onPanel(kind), icon: Icon(icon, color: panel == kind || (kind == SidePanelKind.devices && p.remote) ? C.accent : C.dim)),
                   VolumeControl(p),
                   const SizedBox(width: 16),
                 ],
@@ -339,24 +340,80 @@ class _QueueRow extends StatelessWidget {
   );
 }
 
-/// Devices signed in to the same servers. Tap one to move the music there.
-class DeviceList extends StatelessWidget {
+/// Speakers in the home, and devices signed in to the same servers. Tap one to move the music there.
+class DeviceList extends StatefulWidget {
   const DeviceList({super.key});
+  @override
+  State<DeviceList> createState() => _DeviceListState();
+}
+
+class _DeviceListState extends State<DeviceList> {
+  String? _busy;
+  bool _searching = true;
+
+  @override
+  void initState() {
+    super.initState();
+    attempt(core.findSpeakers);
+    Future<void>.delayed(const Duration(seconds: 8), () {
+      if (mounted) setState(() => _searching = false);
+    });
+  }
+
+  Future<void> _use(core.SpeakerView s) async {
+    if (s.closed) return say('${s.name} only accepts paired devices. Allow everyone on your network in its AirPlay settings.');
+    final password = s.needsPassword ? await askName(s.name, label: 'Password', action: 'Connect', secret: true) : null;
+    if (s.needsPassword && password == null) return;
+    if (mounted) setState(() => _busy = s.id);
+    await attempt(() => core.useSpeaker(id: s.id, password: password));
+    if (mounted) setState(() => _busy = null);
+  }
+
+  Future<void> _add() async {
+    final a = await askName('Add a speaker', label: 'IP address', action: 'Add');
+    if (a != null) await attempt(() => core.addSpeaker(address: a));
+  }
+
   @override
   Widget build(BuildContext context) => ListenableBuilder(
     listenable: store,
     builder: (context, _) {
       final others = store.devices.where((d) => !d.thisDevice).toList();
+      final here = store.speaker == null;
+      const heading = TextStyle(fontWeight: FontWeight.w700);
+      const dim = TextStyle(color: C.dim);
       return ListView(
         shrinkWrap: true,
         padding: const EdgeInsets.symmetric(vertical: 8),
         children: [
-          const ListTile(leading: Icon(Icons.volume_up_rounded, color: C.accent), title: Text('This device', style: TextStyle(color: C.accent, fontWeight: FontWeight.w700))),
+          ListTile(
+            leading: Icon(here ? Icons.volume_up_rounded : (isPhone(context) ? Icons.smartphone_rounded : Icons.computer_rounded), color: here ? C.accent : null),
+            title: Text('This device', style: here ? heading.copyWith(color: C.accent) : null),
+            onTap: here ? null : core.leaveSpeaker,
+          ),
+          for (final s in store.speakers)
+            ListTile(
+              leading: switch (s.kind) {
+                _ when _busy == s.id => const SizedBox.square(dimension: 24, child: CircularProgressIndicator(strokeWidth: 2)),
+                _ when s.active => const Icon(Icons.volume_up_rounded, color: C.accent),
+                'cast' => const Icon(Icons.cast_rounded),
+                'airplay' => const Icon(Icons.airplay_rounded),
+                'group' => const Icon(Icons.speaker_group_rounded),
+                _ => const Icon(Icons.speaker_rounded),
+              },
+              title: Text(s.name, style: s.active ? heading.copyWith(color: C.accent) : null),
+              subtitle: Text(_busy == s.id ? 'Connecting' : switch (s.kind) { 'cast' => 'Google Cast', 'group' => 'Google Cast group', 'sonos' => 'Sonos', 'airplay' => 'AirPlay', _ => 'DLNA' }, style: dim),
+              trailing: s.needsPassword ? const Icon(Icons.lock_outline_rounded, size: 18) : null,
+              onTap: s.active || _busy != null ? null : () => _use(s),
+            ),
+          if (_searching && store.speakers.isEmpty) const ListTile(leading: SizedBox.square(dimension: 24, child: CircularProgressIndicator(strokeWidth: 2)), title: Text('Looking for speakers', style: dim)),
+          ListTile(leading: const Icon(Icons.add_rounded), title: const Text('Add a speaker by its address', style: dim), onTap: _add),
+          if (others.isNotEmpty) const Padding(padding: EdgeInsets.fromLTRB(16, 16, 16, 4), child: Text('Sonora on other devices', style: heading)),
           for (final d in others)
             ListTile(
               leading: Icon(d.kind == 'phone' ? Icons.smartphone_rounded : Icons.computer_rounded),
               title: Text(d.name),
-              subtitle: Text(d.title.isEmpty ? 'Tap to play here' : '${d.playing ? 'Playing' : 'Paused'}: ${d.title}', maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(color: C.dim)),
+              subtitle: Text(d.title.isEmpty ? 'Tap to play there' : '${d.playing ? 'Playing' : 'Paused'}: ${d.title}', maxLines: 1, overflow: TextOverflow.ellipsis, style: dim),
               trailing: d.title.isEmpty
                   ? null
                   : Row(
@@ -368,8 +425,39 @@ class DeviceList extends StatelessWidget {
                     ),
               onTap: store.player.value?.song == null ? null : () => attempt(() => core.transfer(device: d.id), done: 'Playing on ${d.name}'),
             ),
-          if (others.isEmpty) const Padding(padding: EdgeInsets.all(16), child: Text('Sign in to Sonora on another phone or computer, and it will appear here.', style: TextStyle(color: C.dim))),
         ],
+      );
+    },
+  );
+}
+
+/// Tells where the sound comes from while a speaker plays.
+class SpeakerStrip extends StatelessWidget {
+  const SpeakerStrip({super.key, required this.onTap});
+  final VoidCallback onTap;
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: store,
+    builder: (_, _) {
+      final s = store.speaker;
+      return AnimatedSize(
+        duration: Motion.pageIn,
+        curve: Motion.standard,
+        child: s == null
+            ? const SizedBox(width: double.infinity)
+            : Material(
+                color: C.accent,
+                child: InkWell(
+                  onTap: onTap,
+                  child: SizedBox(
+                    height: 24,
+                    child: Row(
+                      mainAxisAlignment: MainAxisAlignment.end,
+                      children: [const Icon(Icons.volume_up_rounded, size: 16, color: C.onAccent), const SizedBox(width: 6), Text('Playing on ${s.name}', style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: C.onAccent)), const SizedBox(width: 24)],
+                    ),
+                  ),
+                ),
+              ),
       );
     },
   );
@@ -423,11 +511,11 @@ class MiniPlayer extends StatelessWidget {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(s.title, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w700)),
-                    Text(s.artist, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 13, color: Color(0xccffffff))),
+                    Text(p.remote ? 'Playing on ${store.speaker?.name ?? 'a speaker'}' : s.artist, maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 13, color: p.remote ? C.accent : const Color(0xccffffff))),
                   ],
                 ),
               ),
-              IconButton(tooltip: 'Devices', onPressed: () => phoneSheet(context, const DeviceList()), icon: const Icon(Icons.speaker_group_outlined, color: C.text)),
+              IconButton(tooltip: 'Devices', onPressed: () => phoneSheet(context, const DeviceList()), icon: Icon(Icons.speaker_group_outlined, color: p.remote ? C.accent : C.text)),
               LikeButton(s),
               IconButton(iconSize: 32, tooltip: p.playing ? 'Pause' : 'Play', onPressed: togglePlay, icon: Icon(p.playing ? Icons.pause_rounded : Icons.play_arrow_rounded, color: C.text)),
             ],
@@ -540,7 +628,7 @@ class _FullPlayerState extends State<FullPlayer> {
                           const SizedBox(height: 8),
                           Row(
                             children: [
-                              IconButton(tooltip: 'Devices', onPressed: () => phoneSheet(context, const DeviceList()), icon: const Icon(Icons.speaker_group_outlined)),
+                              IconButton(tooltip: 'Devices', onPressed: () => phoneSheet(context, const DeviceList()), icon: Icon(Icons.speaker_group_outlined, color: p.remote ? C.accent : null)),
                               Expanded(child: Text(signalPath(p), textAlign: TextAlign.center, style: TextStyle(fontSize: 12, color: s.lossless ? C.text : C.dim))),
                               if (s.spoken)
                                 IconButton(tooltip: 'Chapters', onPressed: s.chapters.isEmpty ? null : () => phoneSheet(context, SingleChildScrollView(child: ChapterList(s)), tall: true), icon: const Icon(Icons.toc_rounded))

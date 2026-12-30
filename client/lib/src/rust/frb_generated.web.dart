@@ -132,6 +132,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<SongView> dco_decode_list_song_view(dynamic raw);
 
   @protected
+  List<SpeakerView> dco_decode_list_speaker_view(dynamic raw);
+
+  @protected
   MixView dco_decode_mix_view(dynamic raw);
 
   @protected
@@ -193,6 +196,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   SoundView dco_decode_sound_view(dynamic raw);
+
+  @protected
+  SpeakerView dco_decode_speaker_view(dynamic raw);
 
   @protected
   int dco_decode_u_32(dynamic raw);
@@ -332,6 +338,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<SongView> sse_decode_list_song_view(SseDeserializer deserializer);
 
   @protected
+  List<SpeakerView> sse_decode_list_speaker_view(SseDeserializer deserializer);
+
+  @protected
   MixView sse_decode_mix_view(SseDeserializer deserializer);
 
   @protected
@@ -399,6 +408,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   SoundView sse_decode_sound_view(SseDeserializer deserializer);
+
+  @protected
+  SpeakerView sse_decode_speaker_view(SseDeserializer deserializer);
 
   @protected
   int sse_decode_u_32(SseDeserializer deserializer);
@@ -578,6 +590,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_list_song_view(List<SongView> self, SseSerializer serializer);
 
   @protected
+  void sse_encode_list_speaker_view(
+    List<SpeakerView> self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_mix_view(MixView self, SseSerializer serializer);
 
   @protected
@@ -651,6 +669,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_sound_view(SoundView self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_speaker_view(SpeakerView self, SseSerializer serializer);
 
   @protected
   void sse_encode_u_32(int self, SseSerializer serializer);

@@ -5,6 +5,7 @@ edition.workspace = true
 
 [dependencies]
 sonora-media = { path = "../media" }
+sonora-speakers = { path = "../speakers" }
 anyhow = "1.0.105"
 cpal = { version = "0.18.2", features = ["pulseaudio"] }
 futures-util = "0.3.34"

@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:path_provider/path_provider.dart';
 
+import 'media_session.dart' show setSpeakerLock;
 import 'src/rust/api/app.dart' as core;
 import 'src/rust/api/app.dart';
 
@@ -41,6 +42,8 @@ class Store extends ChangeNotifier {
   List<MixView> mixes = [];
   DateTime _mixed = DateTime(0);
   List<DeviceView> devices = [];
+  List<SpeakerView> speakers = [];
+  SpeakerView? get speaker => speakers.where((s) => s.active).firstOrNull;
   Map<String, int> liked = {};
 
   /// Where audiobook files stopped.
@@ -82,6 +85,8 @@ class Store extends ChangeNotifier {
           notifyListeners();
         case AppEvent.devices:
           devices = core.devices();
+          speakers = core.speakers();
+          setSpeakerLock(speaker != null);
           notifyListeners();
       }
     });

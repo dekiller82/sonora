@@ -4306,6 +4306,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "sonora-media",
+ "sonora-speakers",
  "tokio",
  "tokio-tungstenite 0.30.0",
  "tracing",
