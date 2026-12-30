@@ -38,6 +38,7 @@ pub struct Decoder {
     buf: Vec<f32>,
     skip_until: Option<f64>,
     lead_in: f64,
+    frames: Option<u64>,
     pub rate: u32,
     pub channels: usize,
 }
@@ -66,6 +67,7 @@ impl Decoder {
         if time_base.is_none() {
             time_base = params.sample_rate.and_then(TimeBase::try_from_recip);
         }
+        let frames = t.num_frames;
         let decoder = codecs().make_audio_decoder(&params, &AudioDecoderOptions::default()).context("unsupported codec")?;
         let mut d = Self {
             time_base: time_base.ok_or_else(|| anyhow!("unknown time base"))?,
@@ -77,6 +79,7 @@ impl Decoder {
             buf: Vec::new(),
             skip_until: (lead_in > 0.0).then_some(0.0),
             lead_in,
+            frames,
         };
         // Some containers only reveal the real format in the first packet.
         if d.rate == 0 || d.channels == 0 {
@@ -123,6 +126,11 @@ impl Decoder {
             }
             return Ok(Some(&self.buf[from..]));
         }
+    }
+
+    /// The number of samples per channel that the file states. Exact for lossless files.
+    pub fn frames(&self) -> Option<u64> {
+        self.frames
     }
 
     /// Seeks to an exact sample position.
