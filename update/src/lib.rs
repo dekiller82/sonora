@@ -16,8 +16,8 @@ use tokio::io::AsyncWriteExt;
 
 /// Where the feed of the newest release is.
 const FEED: &str = "https://github.com/dekiller82/sonora/releases/latest/download/latest";
-/// Public half of the key that signs releases, in hex. Empty until the key exists. release.yml checks that the two halves match.
-const KEY: &str = "";
+/// Public half of the key that signs releases, in hex. release.yml checks that the two halves match.
+const KEY: &str = "9c577648e8556037635ec98a7de20cfeae37a91b3bf5df389a02359e40995073";
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -75,8 +75,12 @@ pub fn client() -> Result<reqwest::Client> {
         .build()?)
 }
 
+async fn send(url: &str) -> Result<reqwest::Response> {
+    client()?.get(url).send().await.map_err(|_| anyhow!("The update service cannot be reached."))
+}
+
 async fn get(url: &str) -> Result<reqwest::Response> {
-    let r = client()?.get(url).send().await.map_err(|_| anyhow!("The update service cannot be reached."))?;
+    let r = send(url).await?;
     ensure!(r.status().is_success(), "The update service answered with an error ({}).", r.status());
     Ok(r)
 }
@@ -95,7 +99,11 @@ pub fn open_feed(feed: &[u8], key: &str) -> Result<Release> {
 /// The newest release, when it is newer than this program and has the named file.
 pub async fn check(file: &str) -> Result<Option<Release>> {
     ensure!(configured(), "This build has no update service yet.");
-    let mut r = get(&setting("SONORA_UPDATE_FEED", FEED)).await?;
+    let mut r = send(&setting("SONORA_UPDATE_FEED", FEED)).await?;
+    if r.status() == reqwest::StatusCode::NOT_FOUND {
+        return Ok(None); // nothing is published yet
+    }
+    ensure!(r.status().is_success(), "The update service answered with an error ({}).", r.status());
     let mut feed = vec![];
     while let Some(b) = r.chunk().await.map_err(|_| anyhow!("The update service cannot be reached."))? {
         feed.extend_from_slice(&b);

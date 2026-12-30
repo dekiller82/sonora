@@ -40,37 +40,33 @@ jobs:
       VERSION: ${{ needs.check.outputs.version }}
     steps:
       - uses: actions/checkout@v4
-      - name: Check the key
+      - name: Unpack and check the keys
         env:
-          UPDATE_KEY: ${{ secrets.UPDATE_KEY }}
+          SIGNING_KEYS: ${{ secrets.SIGNING_KEYS }}
         run: |
+          mkdir -m 700 "$RUNNER_TEMP/keys"
+          echo "$SIGNING_KEYS" | base64 -d | tar -xz -C "$RUNNER_TEMP/keys" || { echo "::error::The SIGNING_KEYS secret is missing or incomplete."; exit 1; }
           want=$(sed -n 's/^const KEY: &str = "\(.*\)";/\1/p' update/src/lib.rs)
-          have=$(openssl pkey -in <(echo "$UPDATE_KEY") -pubout -outform DER | tail -c 32 | od -An -vtx1 | tr -d ' \n')
-          [ -n "$want" ] && [ "$want" = "$have" ] || { echo "::error::The UPDATE_KEY secret does not match KEY in update/src/lib.rs."; exit 1; }
+          have=$(openssl pkey -in "$RUNNER_TEMP/keys/update.pem" -pubout -outform DER | tail -c 32 | od -An -vtx1 | tr -d ' \n')
+          [ -n "$want" ] && [ "$want" = "$have" ] || { echo "::error::The SIGNING_KEYS secret does not match KEY in update/src/lib.rs."; exit 1; }
       - uses: actions/download-artifact@v4
         with:
           path: files
           merge-multiple: true
       - name: Sign the Android apps
-        env:
-          ANDROID_KEYSTORE: ${{ secrets.ANDROID_KEYSTORE }}
-          ANDROID_PASSWORD: ${{ secrets.ANDROID_PASSWORD }}
         run: |
-          echo "$ANDROID_KEYSTORE" | base64 -d > "$RUNNER_TEMP/android.p12"
           apksigner=$(ls "$ANDROID_HOME"/build-tools/*/apksigner | sort -V | tail -1)
           for f in files/*.apk; do
-            "$apksigner" sign --ks "$RUNNER_TEMP/android.p12" --ks-type PKCS12 --ks-pass env:ANDROID_PASSWORD "$f"
+            "$apksigner" sign --ks "$RUNNER_TEMP/keys/android.p12" --ks-type PKCS12 --ks-pass "file:$RUNNER_TEMP/keys/android.pass" "$f"
             "$apksigner" verify --print-certs "$f"
           done
           rm -f files/*.idsig
       - name: Publish
         env:
-          UPDATE_KEY: ${{ secrets.UPDATE_KEY }}
           GH_TOKEN: ${{ github.token }}
           HOME_REPO: ${{ needs.check.outputs.home }}
           NOTES: ${{ inputs.notes }}
         run: |
-          echo "$UPDATE_KEY" > "$RUNNER_TEMP/update.pem"
-          tools/make-feed.sh "$VERSION" files "https://github.com/$HOME_REPO/releases/download/v$VERSION" "$RUNNER_TEMP/update.pem" "$NOTES"
+          tools/make-feed.sh "$VERSION" files "https://github.com/$HOME_REPO/releases/download/v$VERSION" "$RUNNER_TEMP/keys/update.pem" "$NOTES"
           # The files go up first and the release appears at once, so nobody sees half of it.
           gh release create "v$VERSION" files/* --repo "$HOME_REPO" --title "Sonora $VERSION" --notes "$NOTES"
