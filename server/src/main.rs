@@ -115,6 +115,13 @@ async fn main() -> Result<()> {
         tokio::spawn(async move { remote::start(app).await });
     }
     tracing::info!("Sonora {} is ready: open http://localhost:{port} to set it up", env!("CARGO_PKG_VERSION"));
+    // On Windows people start the program from its folder, and see only a black window.
+    #[cfg(windows)]
+    if std::io::IsTerminal::is_terminal(&std::io::stdout())
+        && app.db.lock().query_row("SELECT NOT EXISTS(SELECT 1 FROM users)", [], |r| r.get(0)).unwrap_or(false)
+    {
+        let _ = std::process::Command::new("explorer").arg(format!("http://localhost:{port}")).spawn();
+    }
     axum::serve(listener, api::router(app.clone()).into_make_service_with_connect_info::<SocketAddr>())
         .with_graceful_shutdown(async {
             let _ = tokio::signal::ctrl_c().await;

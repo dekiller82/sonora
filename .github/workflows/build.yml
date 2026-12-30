@@ -71,6 +71,10 @@ jobs:
             macos) ditto -c -k --keepParent client/build/macos/Build/Products/Release/Sonora.app sonora-${{ matrix.target.name }}.zip
               tar -C out/server -czf sonora-server-${{ matrix.target.name }}.tar.gz sonora-server ;;
             windows) mv client/build/windows/*/runner/Release out/sonora
+              # The app needs Microsoft's C++ runtime, which not every computer has.
+              arch=${{ matrix.target.name }}; arch=${arch#windows-}
+              crt=$(ls -d "/c/Program Files/Microsoft Visual Studio"/*/*/VC/Redist/MSVC/14*/"$arch"/Microsoft.VC*.CRT | sort | tail -1)
+              cp "$crt"/{msvcp140,vcruntime140,vcruntime140_1}.dll out/sonora/
               (cd out && 7z a -bso0 ../sonora-${{ matrix.target.name }}.zip sonora)
               (cd out/server && 7z a -bso0 ../../sonora-server-${{ matrix.target.name }}.zip sonora-server.exe) ;;
           esac
