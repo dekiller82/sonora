@@ -32,6 +32,7 @@ cd client && flutter run --release
 | `media` | Decoding, shared by the server and the app |
 | `server` | Scanning, accounts, streaming, statistics and the administration page |
 | `core` | The app without screens: player, merged library, downloads, connections |
+| `speakers` | Playback on Cast, Sonos, DLNA and AirPlay speakers |
 | `client` | Flutter screens, and `client/rust`, the bridge to `core` |
 
 After changing `client/rust/src/api`, run `flutter_rust_bridge_codegen generate` (2.13.0) in `client`.
