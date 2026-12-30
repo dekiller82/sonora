@@ -120,7 +120,7 @@ async fn connect_cast(fake: &cast::Device) -> Connected {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn cast_plays_a_queue() {
-    let fake = cast::start(None).await;
+    let fake = cast::start(None, false).await;
     let (_s, session, mut events) = connect_cast(&fake).await;
     let mut state = session.state();
     let (a, b, c) = (noise(1, LONG), noise(2, LONG), noise(3, LONG));
@@ -153,14 +153,38 @@ async fn cast_plays_a_queue() {
     expect(&mut events, Stopped { media: 4 }).await;
 }
 
+#[tokio::test]
+async fn cast_copes_with_short_reports_and_other_senders() {
+    let fake = cast::start(None, true).await;
+    let (_s, session, mut events) = connect_cast(&fake).await;
+    let (a, b, c) = (noise(1, LONG), noise(2, LONG), noise(3, LONG));
+    session.play(song(1, &a, RATE, 16), 0);
+    // Replaced at once, before the device has told the number of the first choice.
+    session.set_next(Some(song(3, &c, RATE, 16)));
+    expect(&mut events, Started { media: 1 }).await;
+    session.set_next(Some(song(2, &b, RATE, 16)));
+    expect(&mut events, Finished { media: 1 }).await;
+    expect(&mut events, Started { media: 2 }).await;
+    assert_eq!(fake.log.lock().unwrap().iter().filter(|l| *l == "QUEUE_LOAD").count(), 1, "the queue went on by itself");
+    // Commands reach the new media session.
+    let mut state = session.state();
+    session.pause();
+    until(&mut state, Status::Paused).await;
+    session.resume();
+    until(&mut state, Status::Playing).await;
+    fake.intrude.notify_one();
+    expect(&mut events, Stopped { media: 2 }).await;
+    assert!(fake.played.lock().unwrap()[0].as_bits(16) == a);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn cast_falls_back_and_then_gives_up() {
-    let fake = cast::start(Some(48_000)).await;
+    let fake = cast::start(Some(48_000), false).await;
     let (_s, session, mut events) = connect_cast(&fake).await;
     session.play(song(1, &noise(1, 96_000 * 2), 96_000, 24), 0);
     expect(&mut events, Started { media: 1 }).await;
     assert_eq!(session.state().borrow().delivery.as_ref().unwrap().rate, 48_000);
-    let fake = cast::start(Some(8_000)).await;
+    let fake = cast::start(Some(8_000), false).await;
     let (_s, session, mut events) = connect_cast(&fake).await;
     session.play(song(1, &noise(1, 9600), 96_000, 24), 0);
     assert!(matches!(events.recv().await, Some(Failed { media: 1, .. })));

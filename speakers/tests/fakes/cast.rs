@@ -13,6 +13,10 @@ pub struct Device {
     pub played: Mutex<Vec<Fetched>>,
     /// Songs above this rate cannot be loaded.
     pub max_rate: Option<u32>,
+    /// Reports as little as the protocol allows, and gives each song in the queue its own media session.
+    pub terse: bool,
+    /// Makes another sender play something in the same app.
+    pub intrude: tokio::sync::Notify,
     /// Set to make another app take over.
     pub take_over: tokio::sync::Notify,
 }
@@ -63,7 +67,7 @@ fn encode(from: &str, namespace: &str, body: Value) -> Vec<u8> {
     [(m.len() as u32).to_be_bytes().to_vec(), m].concat()
 }
 
-pub async fn start(max_rate: Option<u32>) -> Arc<Device> {
+pub async fn start(max_rate: Option<u32>, terse: bool) -> Arc<Device> {
     let cert = rcgen::generate_simple_self_signed(vec!["cast".into()]).unwrap();
     let key = rustls::pki_types::PrivatePkcs8KeyDer::from(cert.signing_key.serialize_der());
     #[allow(deprecated)]
@@ -71,7 +75,7 @@ pub async fn start(max_rate: Option<u32>) -> Arc<Device> {
     let config = rustls::ServerConfig::builder_with_provider(provider).with_safe_default_protocol_versions().unwrap();
     let config = config.with_no_client_auth().with_single_cert(vec![cert.cert.der().clone()], key.into()).unwrap();
     let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let d = Arc::new(Device { port: l.local_addr().unwrap().port(), max_rate, ..Default::default() });
+    let d = Arc::new(Device { port: l.local_addr().unwrap().port(), max_rate, terse, ..Default::default() });
     let device = d.clone();
     tokio::spawn(async move {
         let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(config));
@@ -131,6 +135,7 @@ async fn serve(d: Arc<Device>, tls: tokio_rustls::server::TlsStream<tokio::net::
     let mut p = Player { session: 0, queue: vec![], song: None, clock: Clock::default(), ids: 0 };
     let mut app = Value::Null;
     let mut level = 0.4;
+    let mut told = (Value::Null, Value::Null);
     loop {
         let left = p.song.as_ref().filter(|_| p.clock.running()).map(|s| s.duration().saturating_sub(p.clock.now()));
         let mut out = vec![];
@@ -202,13 +207,22 @@ async fn serve(d: Arc<Device>, tls: tokio_rustls::server::TlsStream<tokio::net::
                 d.played.lock().unwrap().push(p.song.take().unwrap());
                 p.clock.set(Duration::ZERO, false);
                 if p.queue.len() > 1 {
+                    if d.terse {
+                        out.push((MEDIA, "web-1", p.status("IDLE", json!({"idleReason": "FINISHED", "loadingItemId": p.queue[1].0}))));
+                        p.session += 1;
+                    }
                     p.queue.remove(0);
                     p.load(&d).await;
                     p.clock.set(Duration::ZERO, true);
+                    out.push((MEDIA, "web-1", p.status("BUFFERING", json!({}))));
                     out.push((MEDIA, "web-1", p.now()));
                 } else {
                     out.push((MEDIA, "web-1", p.status("IDLE", json!({"idleReason": "FINISHED"}))));
                 }
+            }
+            _ = d.intrude.notified() => {
+                let other = json!({"mediaSessionId": 99, "playerState": "PLAYING", "currentTime": 0, "media": {"contentId": "http://elsewhere/doorbell.mp3"}});
+                out.push((MEDIA, "web-1", json!({"type": "MEDIA_STATUS", "requestId": 0, "status": [other]})));
             }
             _ = d.take_over.notified() => {
                 app = json!({"appId": "OTHER", "sessionId": "s-2", "transportId": "web-2"});
@@ -218,6 +232,16 @@ async fn serve(d: Arc<Device>, tls: tokio_rustls::server::TlsStream<tokio::net::
         for (ns, from, mut body) in out {
             if body["requestId"] == 0 {
                 body["requestId"] = answers.clone();
+            }
+            if d.terse && let Some(s) = body["status"].get_mut(0).and_then(|s| s.as_object_mut()) {
+                // The song and the queue are only repeated when they changed.
+                let known = (s["media"].clone(), s.get("items").cloned().unwrap_or_default());
+                if known == told {
+                    s.remove("media");
+                    s.remove("items");
+                } else {
+                    told = known;
+                }
             }
             if tx.write_all(&encode(from, ns, body)).await.is_err() {
                 return;
