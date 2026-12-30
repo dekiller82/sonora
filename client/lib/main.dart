@@ -6,6 +6,7 @@ import 'package:material_ui/material_ui.dart';
 
 import 'media_session.dart';
 import 'pages/servers.dart';
+import 'pages/updates.dart';
 import 'podcast_state.dart';
 import 'shell.dart';
 import 'src/rust/frb_generated.dart';
@@ -28,6 +29,7 @@ Future<void> main() async {
     problem = errorText(e);
   }
   runApp(SonoraApp(problem: problem));
+  if (problem == null) await watchForUpdates();
 }
 
 class SonoraApp extends StatelessWidget {

@@ -5,6 +5,7 @@ edition.workspace = true
 
 [dependencies]
 sonora-media = { path = "../media" }
+sonora-update = { path = "../update" }
 anyhow = "1.0.105"
 argon2 = "0.6.0"
 axum = { version = "0.8.9", features = ["ws", "macros"] }
@@ -38,3 +39,7 @@ tracing = "0.1.45"
 tracing-subscriber = "0.3.24"
 walkdir = "3.1.1"
 webpki-roots = "1.0.12"
+
+[dev-dependencies]
+reqwest = { version = "0.13.6", default-features = false, features = ["json"] }
+ring = "0.17.14"

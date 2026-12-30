@@ -6,6 +6,7 @@ mod lookup;
 mod podcasts;
 mod remote;
 mod scan;
+mod update;
 
 use anyhow::{Context, Result};
 use clap::Parser;
@@ -28,6 +29,7 @@ pub struct App {
     pub logins: Mutex<HashMap<String, (u32, i64)>>,
     pub remote: remote::Remote,
     pub lookup: lookup::Lookup,
+    pub updates: update::Updates,
     pub podcasts: podcasts::Podcasts,
 }
 
@@ -49,6 +51,7 @@ impl App {
             scan_status: Default::default(),
             wave_lock: Default::default(),
             logins: Default::default(),
+            updates: Default::default(),
         };
         Ok((Arc::new(app), scan_rx))
     }
@@ -85,8 +88,19 @@ pub fn secret(dir: &std::path::Path, name: &str) -> Result<[u8; 32]> {
     Ok(key)
 }
 
-#[tokio::main]
-async fn main() -> Result<()> {
+fn main() -> Result<()> {
+    let runtime = tokio::runtime::Runtime::new()?;
+    let result = runtime.block_on(serve());
+    runtime.shutdown_timeout(std::time::Duration::from_secs(1));
+    match result {
+        Ok(true) => Err(update::restart()),
+        Ok(false) => Ok(()),
+        Err(e) => Err(update::roll_back(e)),
+    }
+}
+
+/// Runs the server until it is stopped. Returns true when it should start again as a new version.
+async fn serve() -> Result<bool> {
     use tracing_subscriber::prelude::*;
     let filter = tracing_subscriber::filter::Targets::new()
         .with_default(tracing::Level::ERROR)
@@ -122,11 +136,25 @@ async fn main() -> Result<()> {
     {
         let _ = std::process::Command::new("explorer").arg(format!("http://localhost:{port}")).spawn();
     }
-    axum::serve(listener, api::router(app.clone()).into_make_service_with_connect_info::<SocketAddr>())
-        .with_graceful_shutdown(async {
-            let _ = tokio::signal::ctrl_c().await;
-        })
-        .await?;
+    tokio::spawn(update::run(app.clone()));
+    let (stop, stopped) = tokio::sync::oneshot::channel();
+    let service = api::router(app.clone()).into_make_service_with_connect_info::<SocketAddr>();
+    let server = axum::serve(listener, service).with_graceful_shutdown(async {
+        let _ = stopped.await;
+    });
+    let mut server = tokio::spawn(async move { server.await });
+    tokio::select! {
+        r = &mut server => {
+            r??;
+            return Ok(false);
+        }
+        _ = tokio::signal::ctrl_c() => {}
+        _ = app.updates.ready() => {}
+    }
+    let _ = stop.send(());
+    // Apps keep a live link open, so waiting for every connection to end could take forever.
+    let _ = tokio::time::timeout(std::time::Duration::from_secs(3), &mut server).await;
+    server.abort();
     remote::stop(&app).await;
-    Ok(())
+    Ok(app.updates.restarting())
 }

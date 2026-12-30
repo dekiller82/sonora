@@ -636,3 +636,66 @@ pub fn transfer(device: String) -> Result<()> {
 pub fn control_device(device: String, action: String) -> Result<()> {
     app().send_command(&device, serde_json::json!({ "action": action }))
 }
+
+// ---- Updates ----
+
+pub struct UpdateView {
+    pub version: String,
+    pub notes: String,
+    pub date: String,
+    pub size: i64,
+}
+
+#[frb(sync)]
+pub fn app_version() -> String {
+    sonora_core::update::VERSION.into()
+}
+
+/// False for builds that have no place to get updates from.
+#[frb(sync)]
+pub fn updates_configured() -> bool {
+    sonora_core::update::configured()
+}
+
+pub async fn check_update() -> Result<Option<UpdateView>> {
+    use sonora_core::update as up;
+    let found = run(up::check()).await?;
+    Ok(found.map(|r| UpdateView { size: r.files[&up::file_name()].size as i64, version: r.version.to_string(), notes: r.notes, date: r.date }))
+}
+
+/// Returns the package to install on Android, and nothing elsewhere.
+pub async fn install_update(cache: String) -> Result<Option<String>> {
+    let p = run(async move { sonora_core::update::install(Path::new(&cache)).await }).await?;
+    Ok(p.map(|p| p.to_string_lossy().into_owned()))
+}
+
+/// Bytes of the running download so far.
+#[frb(sync)]
+pub fn update_received() -> i64 {
+    sonora_core::update::received() as i64
+}
+
+/// Closes this version of the app and opens the installed one.
+pub fn restart_app() -> Result<()> {
+    sonora_core::update::restart()
+}
+
+/// Removes what the last update left behind. Returns why it failed, if it did.
+pub fn clean_up_update() -> Option<String> {
+    sonora_core::update::clean_up()
+}
+
+/// The update page of a server's administration, as JSON. Fails for people who are not administrators.
+/// `action` is empty to read it, `check` to look for a new version, or `install`.
+pub async fn server_update(id: String, action: String) -> Result<String> {
+    run(async move {
+        let s = app().servers().into_iter().find(|s| s.config.id == id).ok_or_else(|| anyhow!("This server was removed."))?;
+        let (method, path) = match action.as_str() {
+            "check" => ("POST", "/admin/update/check"),
+            "install" => ("POST", "/admin/update"),
+            _ => ("GET", "/admin/update"),
+        };
+        Ok(s.request(method.parse()?, path, None).await?.text().await?)
+    })
+    .await
+}

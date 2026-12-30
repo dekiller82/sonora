@@ -229,6 +229,34 @@ Future<void> controlDevice({required String device, required String action}) =>
       action: action,
     );
 
+String appVersion() => RustLib.instance.api.crateApiAppAppVersion();
+
+/// False for builds that have no place to get updates from.
+bool updatesConfigured() => RustLib.instance.api.crateApiAppUpdatesConfigured();
+
+Future<UpdateView?> checkUpdate() =>
+    RustLib.instance.api.crateApiAppCheckUpdate();
+
+/// Returns the package to install on Android, and nothing elsewhere.
+Future<String?> installUpdate({required String cache}) =>
+    RustLib.instance.api.crateApiAppInstallUpdate(cache: cache);
+
+/// Bytes of the running download so far.
+PlatformInt64 updateReceived() =>
+    RustLib.instance.api.crateApiAppUpdateReceived();
+
+/// Closes this version of the app and opens the installed one.
+Future<void> restartApp() => RustLib.instance.api.crateApiAppRestartApp();
+
+/// Removes what the last update left behind. Returns why it failed, if it did.
+Future<String?> cleanUpUpdate() =>
+    RustLib.instance.api.crateApiAppCleanUpUpdate();
+
+/// The update page of a server's administration, as JSON. Fails for people who are not administrators.
+/// `action` is empty to read it, `check` to look for a new version, or `install`.
+Future<String> serverUpdate({required String id, required String action}) =>
+    RustLib.instance.api.crateApiAppServerUpdate(id: id, action: action);
+
 enum AppEvent { library_, servers, userData, downloads, devices }
 
 class ChapterView {
@@ -814,4 +842,32 @@ class SpeakerView {
           needsPassword == other.needsPassword &&
           closed == other.closed &&
           active == other.active;
+}
+
+class UpdateView {
+  final String version;
+  final String notes;
+  final String date;
+  final PlatformInt64 size;
+
+  const UpdateView({
+    required this.version,
+    required this.notes,
+    required this.date,
+    required this.size,
+  });
+
+  @override
+  int get hashCode =>
+      version.hashCode ^ notes.hashCode ^ date.hashCode ^ size.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is UpdateView &&
+          runtimeType == other.runtimeType &&
+          version == other.version &&
+          notes == other.notes &&
+          date == other.date &&
+          size == other.size;
 }

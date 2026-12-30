@@ -14,3 +14,11 @@ pub extern "system" fn Java_app_sonora_sonora_SonoraApp_initNative(env: jni::JNI
         std::mem::forget(ctx);
     });
 }
+
+/// Called by the Windows runner before it opens a window, for `sonora.exe --finish-update <installed sonora.exe>`.
+#[cfg(windows)]
+#[unsafe(no_mangle)]
+pub extern "C" fn sonora_finish_update() -> i32 {
+    let start = std::env::args_os().nth(2).unwrap_or_default();
+    sonora_core::update::finish(std::path::Path::new(&start)).is_err() as i32
+}

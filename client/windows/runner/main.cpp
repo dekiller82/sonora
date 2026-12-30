@@ -7,6 +7,16 @@
 
 int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
                       _In_ wchar_t *command_line, _In_ int show_command) {
+  // A new version finishes its own installation here, without a window.
+  // See core/src/update.rs.
+  if (wcsncmp(command_line, L"--finish-update ", 16) == 0) {
+    HMODULE bridge = ::LoadLibraryW(L"sonora_bridge.dll");
+    auto finish = bridge ? reinterpret_cast<int (*)()>(::GetProcAddress(
+                               bridge, "sonora_finish_update"))
+                         : nullptr;
+    return finish ? finish() : EXIT_FAILURE;
+  }
+
   // Attach to console when present (e.g., 'flutter run') or create a
   // new console when running with a debugger.
   if (!::AttachConsole(ATTACH_PARENT_PROCESS) && ::IsDebuggerPresent()) {

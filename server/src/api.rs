@@ -1,4 +1,4 @@
-use crate::{App, db::next_rev, hub::Device, lookup, now_ms, podcasts, random_hex, remote, scan};
+use crate::{App, db::next_rev, hub::Device, lookup, now_ms, podcasts, random_hex, remote, scan, update};
 use argon2::Argon2;
 use argon2::password_hash::{PasswordHasher, PasswordVerifier, phc::PasswordHash};
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
@@ -75,6 +75,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/admin/libraries/{id}", delete(remove_library))
         .route("/admin/users", get(admin_users).post(add_user))
         .route("/admin/users/{id}", put(edit_user).delete(remove_user))
+        .merge(update::routes())
         .merge(podcasts::routes())
         .layer(CompressionLayer::new().compress_when(
             // Sound is compressed already, and apps need to know the size of what they download.
@@ -132,7 +133,7 @@ impl User {
     }
 }
 
-struct Admin(User);
+pub struct Admin(User);
 
 impl FromRequestParts<Arc<App>> for Admin {
     type Rejection = ApiError;
