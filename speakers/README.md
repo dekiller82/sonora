@@ -25,12 +25,23 @@ No real speaker yet.
 | | Tests in this folder | Independent programs, tried by hand |
 | --- | --- | --- |
 | Google Cast | pretend device | message format only, read by pychromecast |
-| Sonos | pretend device | none |
+| Sonos | pretend device | commands only, see below |
 | DLNA | pretend device | gmediarender 0.1 |
 | AirPlay 1 | pretend speaker | shairport-sync 3.3.8, shairplay 0.13 |
 | AirPlay 2 | key exchange only | shairplay 0.13 |
 
-With the independent programs, two songs in a row arrived with every sample intact and no gap.
+With gmediarender, shairport-sync and shairplay, two songs in a row arrived with every sample intact and no gap.
+
+No independent Sonos or Cast receiver that plays was found, so these two were compared on paper as well:
+
+- **Cast:** queue messages against Google's receiver reference and castv2-client. Google does not say
+  whether each song in a queue gets its own media session, so both ways are handled and tested.
+- **Sonos:** the whole command sequence against @svrooij/sonos, both sent to a recorder that answers with
+  the published description of a real Sonos Port (from wez-sonos). Apart from the song description, they
+  are the same. The formats follow Sonos's own list.
+
+Sonos can switch off this kind of control: in its app under Account, Privacy & Security, Connection
+Security, "UPnP" must be on, which it is unless someone changed it.
 
 ## What the app must allow
 
