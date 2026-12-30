@@ -8,6 +8,7 @@ on:
         required: true
 permissions:
   contents: write
+  actions: read # to see whether releases need approval
 concurrency: release
 jobs:
   check:
@@ -27,6 +28,8 @@ jobs:
           [ -n "$home" ] || { echo "::error::FEED in update/src/lib.rs does not name a GitHub repository."; exit 1; }
           if gh release view "v$version" --repo "$home" > /dev/null 2>&1; then echo "::error::Sonora $version is already published. Raise the version first."; exit 1; fi
           grep -q "^version: $version+" client/pubspec.yaml || { echo "::error::client/pubspec.yaml has another version."; exit 1; }
+          approvers=$(gh api "repos/$GITHUB_REPOSITORY/environments/release" --jq '[.protection_rules[] | select(.type == "required_reviewers")] | length')
+          [ "$approvers" -gt 0 ] || { echo "::error::The release environment needs a required reviewer, so that nothing is published without approval."; exit 1; }
           printf 'version=%s\nhome=%s\n' "$version" "$home" >> "$GITHUB_OUTPUT"
   build:
     needs: check
