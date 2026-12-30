@@ -3755,6 +3755,10 @@ name = "semver"
 version = "1.0.28"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8a7852d02fc848982e0c167ef163aaff9cd91dc640ba85e263cb1ce46fae51cd"
+dependencies = [
+ "serde",
+ "serde_core",
+]
 
 [[package]]
 name = "send_wrapper"
@@ -4033,6 +4037,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "sonora-media",
+ "sonora-update",
  "tokio",
  "tokio-tungstenite 0.30.0",
  "tracing",
@@ -4068,12 +4073,14 @@ dependencies = [
  "notify",
  "rand 0.10.5",
  "reqwest",
+ "ring",
  "rusqlite",
  "rustls",
  "serde",
  "serde_json",
  "sha2",
  "sonora-media",
+ "sonora-update",
  "tokio",
  "tokio-util",
  "tower",
@@ -4081,6 +4088,23 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "walkdir 3.1.1",
+ "webpki-roots 1.0.12",
+]
+
+[[package]]
+name = "sonora-update"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "hex",
+ "reqwest",
+ "ring",
+ "rustls",
+ "semver",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tokio",
  "webpki-roots 1.0.12",
 ]
 

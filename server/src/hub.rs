@@ -86,6 +86,10 @@ impl Hub {
         self.conns.lock().unwrap().retain(|_, c| c.user != user);
     }
 
+    pub fn playing(&self) -> bool {
+        self.conns.lock().unwrap().values().any(|c| c.state["playing"] == true)
+    }
+
     pub fn online(&self) -> usize {
         self.conns.lock().unwrap().len()
     }

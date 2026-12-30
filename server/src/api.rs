@@ -1,4 +1,4 @@
-use crate::{App, db::next_rev, hub::Device, now_ms, random_hex, lookup, remote, scan};
+use crate::{App, db::next_rev, hub::Device, now_ms, random_hex, lookup, remote, scan, update};
 use argon2::Argon2;
 use argon2::password_hash::{PasswordHasher, PasswordVerifier, phc::PasswordHash};
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
@@ -72,6 +72,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/admin/libraries/{id}", delete(remove_library))
         .route("/admin/users", get(admin_users).post(add_user))
         .route("/admin/users/{id}", put(edit_user).delete(remove_user))
+        .merge(update::routes())
         .layer(tower_http::compression::CompressionLayer::new());
     Router::new()
         .route("/", get(|| async { ([(header::CONTENT_SECURITY_POLICY, "default-src 'self' 'unsafe-inline'; frame-ancestors 'none'")], Html(include_str!("web/index.html"))) }))
@@ -119,7 +120,7 @@ impl FromRequestParts<Arc<App>> for User {
     }
 }
 
-struct Admin(User);
+pub struct Admin(User);
 
 impl FromRequestParts<Arc<App>> for Admin {
     type Rejection = ApiError;

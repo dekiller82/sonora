@@ -30,11 +30,22 @@ cd client && flutter run --release
 | Folder | What it holds |
 | --- | --- |
 | `media` | Decoding, shared by the server and the app |
+| `update` | Finding, checking and swapping in new versions, for the server and the app |
 | `server` | Scanning, accounts, streaming, statistics and the administration page |
 | `core` | The app without screens: player, merged library, downloads, connections |
 | `client` | Flutter screens, and `client/rust`, the bridge to `core` |
 
 After changing `client/rust/src/api`, run `flutter_rust_bridge_codegen generate` (2.13.0) in `client`.
+
+## Releases
+
+Raise the version in `Cargo.toml` and `client/pubspec.yaml` (a test says what the second one
+needs), then start the **Release** workflow. It builds, signs and publishes every download, and
+installed servers and apps offer the new version. Server administrators update on the server's page
+or in the app under Settings, Updates. A server that cannot start as the new version goes back to the last one.
+
+The workflow needs the secrets `UPDATE_KEY` (Ed25519 key, PEM), `ANDROID_KEYSTORE` (PKCS12, base64)
+and `ANDROID_PASSWORD`. Losing them means that installed apps refuse later updates, so keep a copy.
 
 ## Checks
 

@@ -1,0 +1,71 @@
+name: Release
+# Builds the version in Cargo.toml for every system, signs it and publishes it. Installed servers and apps then offer it.
+on:
+  workflow_dispatch:
+    inputs:
+      notes:
+        description: What is new, in a few words. People see this in the app.
+        required: true
+permissions:
+  contents: write
+concurrency: release
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      home: ${{ steps.version.outputs.home }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: version
+        env:
+          UPDATE_KEY: ${{ secrets.UPDATE_KEY }}
+          GH_TOKEN: ${{ secrets.RELEASES_TOKEN || github.token }}
+        run: |
+          version=$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\(.*\)"/\1/p' Cargo.toml)
+          want=$(sed -n 's/^const KEY: &str = "\(.*\)";/\1/p' update/src/lib.rs)
+          have=$(openssl pkey -in <(echo "$UPDATE_KEY") -pubout -outform DER | tail -c 32 | od -An -vtx1 | tr -d ' \n')
+          [ -n "$want" ] && [ "$want" = "$have" ] || { echo "::error::The UPDATE_KEY secret does not match KEY in update/src/lib.rs."; exit 1; }
+          home=$(sed -n 's|^const FEED: &str = "https://github.com/\(.*\)/releases/latest/download/latest";|\1|p' update/src/lib.rs)
+          [ -n "$home" ] || { echo "::error::FEED in update/src/lib.rs does not name a GitHub repository."; exit 1; }
+          if gh release view "v$version" --repo "$home" > /dev/null 2>&1; then echo "::error::Sonora $version is already published. Raise the version first."; exit 1; fi
+          grep -q "^version: $version+" client/pubspec.yaml || { echo "::error::client/pubspec.yaml has another version."; exit 1; }
+          printf 'version=%s\nhome=%s\n' "$version" "$home" >> "$GITHUB_OUTPUT"
+  build:
+    needs: check
+    uses: ./.github/workflows/build.yml
+  publish:
+    needs: [check, build]
+    runs-on: ubuntu-24.04
+    env:
+      VERSION: ${{ needs.check.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: files
+          merge-multiple: true
+      - name: Sign the Android apps
+        env:
+          ANDROID_KEYSTORE: ${{ secrets.ANDROID_KEYSTORE }}
+          ANDROID_PASSWORD: ${{ secrets.ANDROID_PASSWORD }}
+        run: |
+          echo "$ANDROID_KEYSTORE" | base64 -d > "$RUNNER_TEMP/android.p12"
+          apksigner=$(ls "$ANDROID_HOME"/build-tools/*/apksigner | sort -V | tail -1)
+          for f in files/*.apk; do
+            "$apksigner" sign --ks "$RUNNER_TEMP/android.p12" --ks-type PKCS12 --ks-pass env:ANDROID_PASSWORD "$f"
+            "$apksigner" verify --print-certs "$f"
+          done
+          rm -f files/*.idsig
+      - name: Publish
+        env:
+          UPDATE_KEY: ${{ secrets.UPDATE_KEY }}
+          # Only needed when releases go to another repository than this one.
+          GH_TOKEN: ${{ secrets.RELEASES_TOKEN || github.token }}
+          HOME_REPO: ${{ needs.check.outputs.home }}
+          NOTES: ${{ inputs.notes }}
+        run: |
+          echo "$UPDATE_KEY" > "$RUNNER_TEMP/update.pem"
+          tools/make-feed.sh "$VERSION" files "https://github.com/$HOME_REPO/releases/download/v$VERSION" "$RUNNER_TEMP/update.pem" "$NOTES"
+          # The files go up first and the release appears at once, so nobody sees half of it.
+          gh release create "v$VERSION" files/* --repo "$HOME_REPO" --title "Sonora $VERSION" --notes "$NOTES"

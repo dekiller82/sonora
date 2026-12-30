@@ -83,7 +83,7 @@ function signIn(info) {
 async function signOut() { try { await api("POST", "/logout") } catch {} delete localStorage.token; token = null; start(); }
 
 function dashboard() {
-  const title = el("h1"), stats = el("div", {class: "stats"}), scan = el("div"), libs = el("div"), users = el("div"), remote = el("div"), lookup = el("div");
+  const title = el("h1"), stats = el("div", {class: "stats"}), scan = el("div"), libs = el("div"), users = el("div"), remote = el("div"), lookup = el("div"), update = el("div");
   app.replaceChildren(
     el("header", {}, title, el("button", {class: "quiet", onclick: rename}, "Rename"), el("button", {class: "quiet", onclick: signOut}, "Sign out")),
     el("section", {}, stats),
@@ -91,7 +91,8 @@ function dashboard() {
       el("div", {class: "end"}, el("button", {class: "quiet", onclick: () => api("POST", "/admin/scan").then(status)}, "Scan now"), el("button", {onclick: addLibrary}, "Add library"))),
     el("section", {}, el("h2", {}, "Users"), users, el("div", {class: "end"}, el("button", {onclick: () => editUser()}, "Add user"))),
     el("section", {}, el("h2", {}, "Artwork, details and lyrics"), el("p", {}, "Finds missing covers, artist pictures, years, genres and lyrics at MusicBrainz, the Cover Art Archive, Wikimedia and LRCLIB. They receive the names of your albums, artists and songs. Your files are never changed."), lookup),
-    el("section", {}, el("h2", {}, "Remote access"), el("p", {}, "Listen away from home without port forwarding. The connection is encrypted between your device and this server. When a direct connection is not possible, it goes through a public relay that cannot read it."), remote));
+    el("section", {}, el("h2", {}, "Remote access"), el("p", {}, "Listen away from home without port forwarding. The connection is encrypted between your device and this server. When a direct connection is not possible, it goes through a public relay that cannot read it."), remote),
+    el("section", {}, el("h2", {}, "Updates"), update));
   let known = [], last = "", lastRemote = "", lastLookup = "";
   async function rename() { open("Rename server", () => form("Save", [field("Server name", "name", {value: title.textContent})], async v => { await api("PUT", "/admin/settings", v); dlg.close(); status(); })); }
   async function status() {
@@ -134,6 +135,22 @@ function dashboard() {
       el("button", {class: "quiet", onclick: () => editUser(u)}, "Edit"),
       el("button", {class: "quiet bad", onclick: () => confirmBox(`Remove ${u.name}?`, "Their playlists, likes and listening history are deleted.", "Remove user", async () => { await api("DELETE", "/admin/users/" + u.id); loadUsers(); })}, "Remove"))));
   }
+  let updating = "", lastUpdate = "";
+  async function updates() {
+    let u; try { u = await api("GET", "/admin/update") } catch (x) { if (updating) return; throw x }
+    if (updating && !u.installing) { if (u.version !== updating) return location.reload(); updating = "" }
+    if (u.installing) updating ||= u.version;
+    const now = JSON.stringify(u), a = u.available; if (now === lastUpdate) return; lastUpdate = now;
+    const act = (label, path, quiet) => el("button", {class: quiet && "quiet", disabled: u.installing, onclick: async e => { e.target.disabled = true; try { await api("POST", path) } catch (x) { alertText(x.message) } lastUpdate = ""; updates(); }}, label);
+    update.replaceChildren(...[
+      el("p", {}, `This server runs Sonora ${u.version}. ` + (!u.configured ? "This build has no update service yet." : a ? "" : u.checkedAt && !u.error ? "It is the newest version." : "")),
+      a && el("div", {class: "row"}, el("div", {}, `Sonora ${a.version}`, el("small", {}, [a.date, size(a.size)].filter(Boolean).join(", ")), a.notes && el("small", {style: "white-space:pre-line"}, a.notes)), act("Update and restart", "/admin/update")),
+      u.failed && a?.version === u.failed && el("p", {class: "err"}, `Sonora ${u.failed} could not start on this computer, so the last version was put back. The server's log has the reason.`),
+      u.installing && el("p", {}, a && u.received < a.size ? "Downloading" : "Installing. The server is back in a few seconds."), u.installing && el("progress", {max: a?.size || 1, value: u.received}),
+      u.error && el("p", {class: "err", role: "alert"}, u.error),
+      u.configured && el("label", {class: "check"}, el("input", {type: "checkbox", checked: u.auto, onchange: e => api("PUT", "/admin/update", {auto: e.target.checked}).catch(x => alertText(x.message))}), "Install updates automatically when nobody is listening"),
+      u.configured && el("div", {class: "end"}, act("Check now", "/admin/update/check", true))].filter(Boolean));
+  }
   function editUser(u) {
     open(u ? "Edit " + u.name : "Add user", () => {
       const box = (name, label, on, value) => el("label", {class: "check"}, el("input", {type: "checkbox", name, checked: !!on, value: value ?? "on"}), label);
@@ -157,7 +174,7 @@ function dashboard() {
         async v => { await api("POST", "/admin/libraries", v); dlg.close(); status(); loadLibs(); });
     });
   }
-  status(); loadUsers(); timer = setInterval(() => document.hidden || status().catch(() => {}), 2000);
+  status(); loadUsers(); updates(); timer = setInterval(() => { if (!document.hidden) { status().catch(() => {}); updates().catch(() => {}); } }, 2000);
 }
 start().catch(e => app.replaceChildren(el("p", {class: "err"}, e.message)));
 </script>

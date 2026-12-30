@@ -5,6 +5,7 @@ import '../state.dart';
 import '../theme.dart';
 import '../widgets/common.dart';
 import 'stats.dart';
+import 'updates.dart';
 
 class ServersPage extends StatefulWidget {
   const ServersPage({super.key});
@@ -59,6 +60,7 @@ class _ServersPageState extends State<ServersPage> {
             ),
             const _Heading('You'),
             ListTile(leading: const Icon(Icons.insights_rounded), title: const Text('Listening stats'), onTap: () => openPage(const StatsPage())),
+            ListenableBuilder(listenable: appUpdate, builder: (_, _) => ListTile(leading: const Icon(Icons.system_update_alt_rounded), title: const Text('Updates'), subtitle: Text(appUpdate.value == null ? 'Sonora ${core.appVersion()}' : 'Sonora ${appUpdate.value!.version} is available', style: TextStyle(color: appUpdate.value == null ? C.dim : C.accent)), onTap: () => openPage(const UpdatesPage()))),
             ListTile(leading: const Icon(Icons.info_outline_rounded), title: const Text('Licences'), onTap: () => showLicensePage(context: context, applicationName: 'Sonora', useRootNavigator: true)),
           ],
         ),

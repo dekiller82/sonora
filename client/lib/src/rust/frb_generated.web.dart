@@ -57,6 +57,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   SongView dco_decode_box_autoadd_song_view(dynamic raw);
 
   @protected
+  UpdateView dco_decode_box_autoadd_update_view(dynamic raw);
+
+  @protected
   DeviceView dco_decode_device_view(dynamic raw);
 
   @protected
@@ -108,6 +111,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   SongView? dco_decode_opt_box_autoadd_song_view(dynamic raw);
 
   @protected
+  UpdateView? dco_decode_opt_box_autoadd_update_view(dynamic raw);
+
+  @protected
   List<String>? dco_decode_opt_list_String(dynamic raw);
 
   @protected
@@ -148,6 +154,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void dco_decode_unit(dynamic raw);
+
+  @protected
+  UpdateView dco_decode_update_view(dynamic raw);
 
   @protected
   AnyhowException sse_decode_AnyhowException(SseDeserializer deserializer);
@@ -191,6 +200,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   SongView sse_decode_box_autoadd_song_view(SseDeserializer deserializer);
+
+  @protected
+  UpdateView sse_decode_box_autoadd_update_view(SseDeserializer deserializer);
 
   @protected
   DeviceView sse_decode_device_view(SseDeserializer deserializer);
@@ -250,6 +262,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   SongView? sse_decode_opt_box_autoadd_song_view(SseDeserializer deserializer);
 
   @protected
+  UpdateView? sse_decode_opt_box_autoadd_update_view(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   List<String>? sse_decode_opt_list_String(SseDeserializer deserializer);
 
   @protected
@@ -294,6 +311,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_decode_unit(SseDeserializer deserializer);
+
+  @protected
+  UpdateView sse_decode_update_view(SseDeserializer deserializer);
 
   @protected
   void sse_encode_AnyhowException(
@@ -346,6 +366,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_box_autoadd_song_view(
     SongView self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_update_view(
+    UpdateView self,
     SseSerializer serializer,
   );
 
@@ -425,6 +451,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_opt_box_autoadd_update_view(
+    UpdateView? self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_opt_list_String(List<String>? self, SseSerializer serializer);
 
   @protected
@@ -471,6 +503,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_unit(void self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_update_view(UpdateView self, SseSerializer serializer);
 }
 
 // Section: wire_class
