@@ -1,5 +1,6 @@
 """Uses the app by hand, and takes a picture of each step: app.py windows|android PICTURE_FOLDER"""
-import subprocess, sys, time
+import re, subprocess, sys, time
+import xml.etree.ElementTree as xml
 
 system, folder = sys.argv[1:]
 step = 0
@@ -32,7 +33,8 @@ else:
         adb("shell", "input", "tap", str(x), str(y))
 
     def write(text):
-        adb("shell", "input", "text", text.replace(" ", "%s"))
+        for c in text:  # all at once is faster than any keyboard, and letters get lost
+            adb("shell", "input", "text", c.replace(" ", "%s"))
 
     def enter():
         adb("shell", "input", "keyevent", "66")
@@ -40,6 +42,28 @@ else:
     def picture(path):
         with open(path, "wb") as f:
             f.write(adb("exec-out", "screencap", "-p"))
+
+    def nodes():
+        adb("shell", "uiautomator", "dump", "/sdcard/ui.xml")
+        for n in xml.fromstring(adb("exec-out", "cat", "/sdcard/ui.xml")).iter("node"):
+            label = " ".join((n.get("content-desc") or n.get("text") or "").split())
+            if label:
+                yield label, [int(v) for v in re.findall(r"\d+", n.get("bounds"))]
+
+    def press(label, last=False):
+        """Taps what a screen reader calls by this name."""
+        for _ in range(10):
+            found = [b for n, b in nodes() if n.startswith(label)]
+            if found:
+                a, b, c, d = found[-1 if last else 0]
+                return tap((a + c) // 2, (b + d) // 2)
+            time.sleep(1)
+        print("NOT FOUND", label, "in", [n for n, _ in nodes()])
+
+    def state():
+        t = adb("shell", "dumpsys", "media_session").decode()
+        t = t[t.find("app.sonora.sonora/") :]
+        return re.search(r"state=(\w+)\(\d+\), position=(\d+)", t).groups(), re.search(r"description=(.*)", t)[1:]
 
     size = adb("shell", "wm", "size").decode().split()[-1]
     address = "10.0.2.2"
@@ -62,3 +86,40 @@ enter()
 write("correct horse")
 enter()
 look("home", 8)
+
+if system == "windows":
+    tap(495, 447)
+    look("playing", 6)
+    tap(250, 295)
+    look("album", 3)
+else:
+    print([n for n, _ in nodes()])
+    press("Ünder (Glass)", last=True)
+    look("album", 3)
+    print([n for n, _ in nodes()])
+    press("Download")
+    press("Play")
+    look("playing", 6)
+    print(state())
+    press("Söng 1", last=True)
+    look("player", 3)
+    print([n for n, _ in nodes()])
+    adb("shell", "input", "keyevent", "3")
+    time.sleep(5)
+    print("in the background", state())
+    adb("shell", "cmd", "statusbar", "expand-notifications")
+    look("notification", 2)
+    adb("shell", "cmd", "statusbar", "collapse")
+    adb("shell", "input", "keyevent", "87")
+    time.sleep(3)
+    print("next from a headset", state())
+    subprocess.run(["pkill", "-x", "sonora-server"], check=True)
+    time.sleep(2)
+    adb("shell", "input", "keyevent", "87")
+    time.sleep(4)
+    print("next without the server", state())
+    adb("shell", "am", "start", "-n", "app.sonora.sonora/.MainActivity")
+    look("offline", 4)
+    adb("shell", "am", "force-stop", "app.sonora.sonora")
+    adb("shell", "am", "start", "-W", "-n", "app.sonora.sonora/.MainActivity")
+    look("restarted-offline", 10)
