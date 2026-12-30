@@ -6,6 +6,7 @@ import '../widgets/artwork.dart';
 import '../widgets/common.dart';
 import 'browse.dart';
 import 'collection.dart';
+import 'podcasts.dart';
 
 class ArtistPage extends StatefulWidget {
   const ArtistPage(this.artist, {super.key});
@@ -23,7 +24,7 @@ class _ArtistPageState extends State<ArtistPage> {
   }
 
   @override
-  Widget build(BuildContext context) => ListenableBuilder(
+  Widget build(BuildContext context) => widget.artist.startsWith('show-') ? ShowPage(widget.artist) : ListenableBuilder(
     listenable: store,
     builder: (context, _) {
       final a = store.artists.where((a) => a.key == widget.artist).firstOrNull;
