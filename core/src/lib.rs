@@ -2,6 +2,7 @@
 
 pub mod dsp;
 pub mod library;
+pub mod mixes;
 pub mod output;
 pub mod player;
 

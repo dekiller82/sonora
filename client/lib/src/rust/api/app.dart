@@ -64,11 +64,13 @@ Future<void> savePlaylist({
   required String id,
   String? name,
   List<String>? keys,
+  int? sharing,
 }) => RustLib.instance.api.crateApiAppSavePlaylist(
   server: server,
   id: id,
   name: name,
   keys: keys,
+  sharing: sharing,
 );
 
 Future<void> deletePlaylist({required String server, required String id}) =>
@@ -94,6 +96,21 @@ Future<String> lyrics({required String key}) =>
 /// Pictures of artists by artist key.
 Future<Map<String, Picture>> artistPictures() =>
     RustLib.instance.api.crateApiAppArtistPictures();
+
+/// Playlists made from the listener's own history.
+Future<List<MixView>> mixes() => RustLib.instance.api.crateApiAppMixes();
+
+/// Keys of songs like the given ones, new each time.
+Future<List<String>> similar({
+  required List<String> keys,
+  required int count,
+}) => RustLib.instance.api.crateApiAppSimilar(keys: keys, count: count);
+
+bool autoplay() => RustLib.instance.api.crateApiAppAutoplay();
+
+/// Keeps playing similar songs after the queue ends.
+Future<void> setAutoplay({required bool on_}) =>
+    RustLib.instance.api.crateApiAppSetAutoplay(on_: on_);
 
 /// One JSON text per online server.
 Future<List<String>> stats({
@@ -297,6 +314,34 @@ class LibraryFilter {
           audiobooks == other.audiobooks;
 }
 
+class MixView {
+  final String id;
+  final String title;
+  final String about;
+  final List<String> songs;
+
+  const MixView({
+    required this.id,
+    required this.title,
+    required this.about,
+    required this.songs,
+  });
+
+  @override
+  int get hashCode =>
+      id.hashCode ^ title.hashCode ^ about.hashCode ^ songs.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is MixView &&
+          runtimeType == other.runtimeType &&
+          id == other.id &&
+          title == other.title &&
+          about == other.about &&
+          songs == other.songs;
+}
+
 class Picture {
   final String server;
   final String art;
@@ -412,6 +457,9 @@ class PlaylistInfo {
   final String name;
   final String owner;
   final bool mine;
+
+  /// 0 is private, 1 is visible to everyone on the server, and 2 lets them change it too.
+  final int sharing;
   final List<String> songs;
 
   const PlaylistInfo({
@@ -420,6 +468,7 @@ class PlaylistInfo {
     required this.name,
     required this.owner,
     required this.mine,
+    required this.sharing,
     required this.songs,
   });
 
@@ -430,6 +479,7 @@ class PlaylistInfo {
       name.hashCode ^
       owner.hashCode ^
       mine.hashCode ^
+      sharing.hashCode ^
       songs.hashCode;
 
   @override
@@ -442,6 +492,7 @@ class PlaylistInfo {
           name == other.name &&
           owner == other.owner &&
           mine == other.mine &&
+          sharing == other.sharing &&
           songs == other.songs;
 }
 

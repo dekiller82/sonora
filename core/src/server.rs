@@ -67,7 +67,9 @@ pub struct Like {
 pub struct Playlist {
     pub id: String,
     pub name: String,
-    pub public: bool,
+    /// 0 is private, 1 is visible to everyone on the server, and 2 lets them change it too.
+    #[serde(default)]
+    pub sharing: u8,
     pub updated: i64,
     pub mine: bool,
     pub owner: String,

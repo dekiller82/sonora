@@ -223,6 +223,8 @@ pub struct PlaylistInfo {
     pub name: String,
     pub owner: String,
     pub mine: bool,
+    /// 0 is private, 1 is visible to everyone on the server, and 2 lets them change it too.
+    pub sharing: u8,
     pub songs: Vec<String>,
 }
 
@@ -231,7 +233,7 @@ pub fn playlists() -> Vec<PlaylistInfo> {
         .playlists()
         .into_iter()
         .map(|p| PlaylistInfo {
-            id: p.id, server: p.server, name: p.name, owner: p.owner, mine: p.mine,
+            id: p.id, server: p.server, name: p.name, owner: p.owner, mine: p.mine, sharing: p.sharing,
             songs: p.songs.iter().map(|s| s.key.clone()).collect(),
         })
         .collect()
@@ -241,8 +243,8 @@ pub async fn create_playlist(name: String, keys: Vec<String>) -> Result<()> {
     run(async move { app().create_playlist(&name, &keys).await }).await
 }
 
-pub async fn save_playlist(server: String, id: String, name: Option<String>, keys: Option<Vec<String>>) -> Result<()> {
-    run(async move { app().save_playlist(&server, &id, name, keys).await }).await
+pub async fn save_playlist(server: String, id: String, name: Option<String>, keys: Option<Vec<String>>, sharing: Option<u8>) -> Result<()> {
+    run(async move { app().save_playlist(&server, &id, name, keys, sharing).await }).await
 }
 
 pub async fn delete_playlist(server: String, id: String) -> Result<()> {
@@ -270,6 +272,33 @@ pub struct Picture {
 /// Pictures of artists by artist key.
 pub fn artist_pictures() -> HashMap<String, Picture> {
     app().artist_pictures().into_iter().map(|(k, (server, art))| (k, Picture { server, art })).collect()
+}
+
+pub struct MixView {
+    pub id: String,
+    pub title: String,
+    pub about: String,
+    pub songs: Vec<String>,
+}
+
+/// Playlists made from the listener's own history.
+pub async fn mixes() -> Result<Vec<MixView>> {
+    run(async move { Ok(app().mixes().await.into_iter().map(|m| MixView { id: m.id, title: m.title, about: m.about, songs: m.songs }).collect()) }).await
+}
+
+/// Keys of songs like the given ones, new each time.
+pub fn similar(keys: Vec<String>, count: u32) -> Vec<String> {
+    app().similar(&keys, count as usize)
+}
+
+#[frb(sync)]
+pub fn autoplay() -> bool {
+    app().autoplay()
+}
+
+/// Keeps playing similar songs after the queue ends.
+pub fn set_autoplay(on: bool) -> Result<()> {
+    app().set_autoplay(on)
 }
 
 /// One JSON text per online server.

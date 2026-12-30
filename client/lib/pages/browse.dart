@@ -176,7 +176,7 @@ class HomePage extends StatelessWidget {
                 padding: EdgeInsets.symmetric(horizontal: side),
                 child: LayoutBuilder(
                   builder: (_, box) {
-                    final columns = box.maxWidth > 700 ? 4 : 2;
+                    final columns = box.maxWidth > 800 ? 4 : 2;
                     const gap = 8.0;
                     return Wrap(spacing: gap, runSpacing: gap, children: [for (final t in tiles) SizedBox(width: (box.maxWidth - gap * (columns - 1)) / columns - .01, height: 56, child: t)]);
                   },
@@ -192,6 +192,7 @@ class HomePage extends StatelessWidget {
                   ),
                 ),
               if (store.audiobooks) Shelf('Continue listening', [for (final a in store.startedBooks) albumCard(a)]),
+              if (!store.audiobooks) Shelf('Made for you', [for (final m in store.mixes) mixCard(m)], all: () => [for (final m in store.mixes) mixCard(m)]),
               Shelf('Recently added', [for (final a in recent.take(20)) albumCard(a)], all: () => [for (final a in store.albums.toList()..sort((a, b) => b.added.compareTo(a.added))) albumCard(a)]),
               Shelf(store.audiobooks ? 'Authors' : 'Artists', [for (final a in store.artists.take(20)) artistCard(a)], all: () => [for (final a in store.artists) artistCard(a)]),
               Shelf(store.audiobooks ? 'All audiobooks' : 'Albums', [for (final a in store.albums.take(20)) albumCard(a)], all: () => [for (final a in store.albums) albumCard(a)]),

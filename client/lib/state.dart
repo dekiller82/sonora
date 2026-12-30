@@ -38,6 +38,8 @@ class Store extends ChangeNotifier {
   List<Album> albums = [];
   List<Artist> artists = [];
   List<PlaylistInfo> playlists = [];
+  List<MixView> mixes = [];
+  DateTime _mixed = DateTime(0);
   List<DeviceView> devices = [];
   Map<String, int> liked = {};
 
@@ -142,6 +144,16 @@ class Store extends ChangeNotifier {
     artists = [for (final g in byArtist.entries) Artist(g.key, g.value.first.artist, g.value..sort((a, b) => b.year.compareTo(a.year)), pictures[g.key])];
     artists.sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
     await _reloadUserData();
+    unawaited(_mix());
+  }
+
+  /// Mixes follow what was played, so they are made again now and then.
+  Future<void> _mix() async {
+    final now = DateTime.now();
+    if (songs.isEmpty || now.difference(_mixed).inMinutes < 30 && now.day == _mixed.day && mixes.isNotEmpty) return;
+    _mixed = now;
+    mixes = await core.mixes();
+    notifyListeners();
   }
 
   LibraryFilter _everything(bool books) =>

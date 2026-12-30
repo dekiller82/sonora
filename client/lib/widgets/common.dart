@@ -6,7 +6,7 @@ import 'package:material_ui/material_ui.dart';
 import '../pages/collection.dart';
 import '../pages/artist.dart';
 import '../src/rust/api/app.dart' as core;
-import '../src/rust/api/app.dart' show Picture, SongView;
+import '../src/rust/api/app.dart' show MixView, Picture, SongView;
 import '../state.dart';
 import '../theme.dart';
 import 'artwork.dart';
@@ -283,6 +283,7 @@ void songMenu(BuildContext context, List<SongView> songs, {Offset? at, List<(Ico
       (Icons.delete_outline_rounded, 'Remove download', () => core.removeDownloads(keys: keys))
     else
       (Icons.arrow_circle_down_rounded, 'Download', () => core.download(keys: keys)),
+    if (one == null || !one.spoken) (Icons.radio_rounded, 'Start radio', () => openRadio(one?.title ?? songs.first.album, songs)),
     if (one != null) ...[
       (Icons.album_outlined, 'Go to album', () => openAlbum(one.albumKey)),
       (Icons.person_outline_rounded, 'Go to artist', () => openPage(ArtistPage(one.artistKey))),
@@ -358,7 +359,7 @@ void playlistPicker(List<String> keys) {
             if (name != null) await attempt(() => core.createPlaylist(name: name, keys: keys), done: 'Added to $name');
           },
         ),
-        for (final p in store.playlists.where((p) => p.mine))
+        for (final p in store.playlists.where((p) => p.mine || p.sharing == 2))
           ListTile(
             leading: const Icon(Icons.queue_music_rounded),
             title: Text(p.name),
@@ -513,8 +514,11 @@ class _SongRowState extends State<SongRow> {
 
 /// Cover with a title, for shelves and grids.
 class CoverCard extends StatefulWidget {
-  const CoverCard({super.key, required this.cover, required this.title, required this.subtitle, required this.onOpen, required this.onPlay, this.round = false});
+  const CoverCard({super.key, this.cover, this.art, required this.title, required this.subtitle, required this.onOpen, required this.onPlay, this.round = false});
   final Picture? cover;
+
+  /// Shown instead of [cover].
+  final Widget? art;
   final String title;
   final String subtitle;
   final VoidCallback onOpen;
@@ -550,7 +554,7 @@ class _CoverCardState extends State<CoverCard> {
                     aspectRatio: 1,
                     child: Stack(
                       children: [
-                        Positioned.fill(child: Cover(widget.cover, radius: 6, round: widget.round, icon: widget.round ? Icons.person_rounded : Icons.album_rounded)),
+                        Positioned.fill(child: widget.art ?? Cover(widget.cover, radius: 6, round: widget.round, icon: widget.round ? Icons.person_rounded : Icons.album_rounded)),
                         if (!phone)
                           AnimatedPositioned(
                             duration: Motion.cardHover,
@@ -582,6 +586,39 @@ class _CoverCardState extends State<CoverCard> {
     );
   }
 }
+
+CoverCard mixCard(MixView m) {
+  final songs = [for (final k in m.songs) ?store.byKey[k]];
+  return CoverCard(
+    art: Stack(
+      fit: StackFit.expand,
+      children: [
+        Mosaic(songs, radius: 6),
+        // The name on the picture tells mixes apart when their covers look alike.
+        Align(
+          alignment: Alignment.bottomLeft,
+          child: Container(
+            margin: const EdgeInsets.only(bottom: 12),
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+            color: C.accent,
+            child: Text(m.title, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(color: C.onAccent, fontWeight: FontWeight.w800, fontSize: 14)),
+          ),
+        ),
+      ],
+    ),
+    title: m.title,
+    subtitle: m.about,
+    onOpen: () => openPage(CollectionPage.mix(m)),
+    onPlay: () => store.playSongs(songs, from: m.title),
+  );
+}
+
+/// Opens songs like the given ones.
+Future<void> openRadio(String name, List<SongView> seeds) => attempt(() async {
+  final keys = await core.similar(keys: [for (final s in seeds) s.key], count: 50);
+  if (keys.isEmpty) return say('There are no similar songs in your library yet.');
+  openPage(CollectionPage.mix(MixView(id: 'radio', title: '$name radio', about: 'Songs that go well together', songs: [if (seeds.length == 1) seeds.first.key, ...keys])));
+});
 
 CoverCard albumCard(Album a) => CoverCard(
   cover: a.cover.picture,

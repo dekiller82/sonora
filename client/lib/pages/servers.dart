@@ -16,6 +16,7 @@ class ServersPage extends StatefulWidget {
 class _ServersPageState extends State<ServersPage> {
   late final _devices = core.soundDevices();
   String? _output = core.soundDevice();
+  bool _autoplay = core.autoplay();
 
   @override
   Widget build(BuildContext context) => Material(
@@ -57,6 +58,16 @@ class _ServersPageState extends State<ServersPage> {
                   },
                 ),
               ),
+            ),
+            SwitchListTile(
+              secondary: const Icon(Icons.all_inclusive_rounded),
+              title: const Text('Autoplay'),
+              subtitle: const Text('Similar songs keep playing after your queue ends.', style: TextStyle(color: C.dim)),
+              value: _autoplay,
+              onChanged: (v) {
+                setState(() => _autoplay = v);
+                attempt(() => core.setAutoplay(on_: v));
+              },
             ),
             const SoundSettings(),
             const _Heading('You'),

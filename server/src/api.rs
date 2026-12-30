@@ -63,6 +63,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/plays", post(add_plays))
         .route("/progress", put(save_progress))
         .route("/stats", get(stats))
+        .route("/heard", get(heard))
         .route("/connect", get(connect))
         .route("/admin/status", get(admin_status))
         .route("/admin/settings", put(admin_settings))
@@ -481,13 +482,13 @@ async fn user_data(State(app): S, u: User) -> Res {
     let mut playlists = vec![];
     let mut q = c.prepare(
         "SELECT p.id,p.name,p.public,p.updated,p.user_id=?1,o.name FROM playlists p JOIN users o ON o.id=p.user_id
-         WHERE p.user_id=?1 OR p.public=1 ORDER BY p.updated DESC",
+         WHERE p.user_id=?1 OR p.public>0 ORDER BY p.updated DESC",
     )?;
     let mut rows = q.query([u.id])?;
     while let Some(r) = rows.next()? {
         let id: String = r.get(0)?;
         let tracks = items.query_map(params![u.id, id], |r| r.get(0))?.collect::<rusqlite::Result<Vec<String>>>()?;
-        playlists.push(json!({"id": id, "name": r.get::<_, String>(1)?, "public": r.get::<_, bool>(2)?, "updated": r.get::<_, i64>(3)?,
+        playlists.push(json!({"id": id, "name": r.get::<_, String>(1)?, "sharing": r.get::<_, i64>(2)?, "updated": r.get::<_, i64>(3)?,
             "mine": r.get::<_, bool>(4)?, "owner": r.get::<_, String>(5)?, "tracks": tracks}));
     }
     Ok(Json(json!({"likes": likes, "playlists": playlists, "progress": progress})))
@@ -496,7 +497,8 @@ async fn user_data(State(app): S, u: User) -> Res {
 #[derive(Deserialize)]
 struct PlaylistBody {
     name: Option<String>,
-    public: Option<bool>,
+    /// 0 keeps it private, 1 shows it to everyone on this server, and 2 lets them change it too.
+    sharing: Option<u8>,
     tracks: Option<Vec<String>>,
 }
 
@@ -506,15 +508,26 @@ fn write_playlist(app: &App, u: &User, id: &str, b: PlaylistBody) -> Res<()> {
     }
     let mut c = app.db.lock();
     let tx = c.transaction()?;
-    let n = tx.execute(
-        "UPDATE playlists SET name=COALESCE(?,name), public=COALESCE(?,public), updated=? WHERE id=? AND user_id=?",
-        params![b.name.map(|n| n.trim().to_owned()), b.public, now_ms(), id, u.id],
+    let found: Option<(bool, i64)> =
+        tx.query_row("SELECT user_id=?1,public FROM playlists WHERE id=?2", params![u.id, id], |r| Ok((r.get(0)?, r.get(1)?))).optional()?;
+    // Others may change the songs of an open playlist, but not its name or who sees it.
+    let shared = match found {
+        Some((true, s)) => s > 0 || b.sharing.is_some_and(|s| s > 0),
+        Some((false, 2)) if b.name.is_none() && b.sharing.is_none() => true,
+        _ => return not_found(),
+    };
+    tx.execute(
+        "UPDATE playlists SET name=COALESCE(?,name), public=COALESCE(?,public), updated=? WHERE id=?",
+        params![b.name.map(|n| n.trim().to_owned()), b.sharing.map(|s| s.min(2)), now_ms(), id],
     )?;
-    if n == 0 {
-        return not_found();
-    }
     if let Some(tracks) = b.tracks {
-        // Tracks this user cannot see right now would vanish from the saved list, so refuse unknown ids instead.
+        // Songs that this person cannot see are not in the new list, so they are kept at the end.
+        let hidden: Vec<String> = tx
+            .prepare(&format!(
+                "SELECT i.track_id FROM playlist_items i JOIN tracks t ON t.id=i.track_id WHERE i.playlist_id=?2 AND NOT ({VISIBLE} AND t.missing=0) ORDER BY i.pos"
+            ))?
+            .query_map(params![u.id, id], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
         tx.execute("DELETE FROM playlist_items WHERE playlist_id=?", [id])?;
         let mut ins = tx.prepare(&format!(
             "INSERT INTO playlist_items SELECT ?2,?3,t.id FROM tracks t WHERE t.id=?4 AND {VISIBLE}"
@@ -524,8 +537,14 @@ fn write_playlist(app: &App, u: &User, id: &str, b: PlaylistBody) -> Res<()> {
                 return bad("The playlist has a track that is not on this server.");
             }
         }
+        for (i, t) in hidden.iter().filter(|t| !tracks.contains(t)).enumerate() {
+            tx.execute("INSERT INTO playlist_items VALUES(?,?,?)", params![id, (tracks.len() + i) as i64, t])?;
+        }
     }
     tx.commit()?;
+    if shared {
+        app.hub.library_changed();
+    }
     Ok(())
 }
 
@@ -642,6 +661,21 @@ async fn stats(State(app): S, u: User, Query(q): Query<StatsQuery>) -> Res {
         "total": total, "topTracks": top("t.id")?, "topArtists": top("t.artist")?, "topAlbums": top("t.album_artist||char(31)||t.album")?,
         "topGenres": top("t.genre")?, "days": by("(at+?3)/86400000")?, "hours": by("((at+?3)/3600000)%24")?, "history": history,
     })))
+}
+
+/// Plays per track, for the mixes that apps make.
+async fn heard(State(app): S, u: User) -> Res {
+    let c = app.db.lock();
+    let rows = c
+        .prepare(
+            "SELECT track_id,COUNT(CASE WHEN ms>=30000 THEN 1 END),COUNT(CASE WHEN ms>=30000 AND at>=?2 THEN 1 END),MAX(at)
+             FROM plays WHERE user_id=?1 GROUP BY track_id",
+        )?
+        .query_map(params![u.id, now_ms() - 30 * 86_400_000], |r| {
+            Ok(json!({"track": r.get::<_, String>(0)?, "plays": r.get::<_, i64>(1)?, "recent": r.get::<_, i64>(2)?, "last": r.get::<_, i64>(3)?}))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(Json(json!(rows)))
 }
 
 // ---- Device link ----
