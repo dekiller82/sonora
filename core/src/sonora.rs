@@ -1,6 +1,7 @@
 use crate::library::{self, Filter, Song, Source};
 use crate::output::open_device;
-use crate::player::{Listened, Player, Sleep, Sound};
+use crate::mixes::{self, Heard, Mix};
+use crate::player::{Listened, Player, Repeat, Sleep, Sound, State};
 use crate::server::{self, Config, Play, Server};
 use crate::source::HttpSource;
 use crate::{now_ms, random_id, write_atomic};
@@ -44,16 +45,24 @@ pub struct PlaylistView {
     pub name: String,
     pub owner: String,
     pub mine: bool,
+    pub sharing: u8,
     pub updated: i64,
     pub songs: Vec<Arc<Song>>,
 }
 
-#[derive(Default, Serialize, Deserialize)]
+#[derive(Serialize, Deserialize)]
+#[serde(default)]
 struct Settings {
     device_id: String,
     output: Option<String>,
-    #[serde(default)]
     sound: Sound,
+    autoplay: bool,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self { device_id: String::new(), output: None, sound: Sound::default(), autoplay: true }
+    }
 }
 
 #[derive(Default)]
@@ -78,6 +87,7 @@ pub struct Sonora {
     settings: Arc<Mutex<Settings>>,
     links: RwLock<Vec<Link>>,
     merged: RwLock<Arc<Merged>>,
+    heard: RwLock<HashMap<String, Heard>>,
     downloads: RwLock<HashSet<(String, String)>>,
     wanted: Mutex<Vec<(Source, String)>>,
     download_ready: Notify,
@@ -133,6 +143,7 @@ impl Sonora {
             settings: Arc::new(Mutex::new(settings)),
             links: Default::default(),
             merged: Default::default(),
+            heard: Default::default(),
             downloads: RwLock::new(downloads),
             wanted: Default::default(),
             download_ready: Notify::new(),
@@ -317,7 +328,7 @@ impl Sonora {
         for s in self.servers() {
             for p in &s.user.read().unwrap().playlists {
                 out.push(PlaylistView {
-                    id: p.id.clone(), server: s.config.id.clone(), name: p.name.clone(), owner: p.owner.clone(), mine: p.mine, updated: p.updated,
+                    id: p.id.clone(), server: s.config.id.clone(), name: p.name.clone(), owner: p.owner.clone(), mine: p.mine, sharing: p.sharing, updated: p.updated,
                     songs: p.tracks.iter().filter_map(|t| self.song_by_id(&s.config.id, t)).collect(),
                 });
             }
@@ -353,10 +364,10 @@ impl Sonora {
     }
 
     /// Changes the name or the songs of a playlist.
-    pub async fn save_playlist(&self, server: &str, id: &str, name: Option<String>, keys: Option<Vec<String>>) -> Result<()> {
+    pub async fn save_playlist(&self, server: &str, id: &str, name: Option<String>, keys: Option<Vec<String>>, sharing: Option<u8>) -> Result<()> {
         let s = self.server(server)?;
         let tracks = keys.map(|k| self.ids_on(server, &k)).transpose()?;
-        s.request(Method::PUT, &format!("/playlists/{id}"), Some(json!({"name": name, "tracks": tracks}))).await?;
+        s.request(Method::PUT, &format!("/playlists/{id}"), Some(json!({"name": name, "tracks": tracks, "sharing": sharing}))).await?;
         s.sync_user().await?;
         self.emit(Event::UserData);
         Ok(())
@@ -368,6 +379,74 @@ impl Sonora {
         s.sync_user().await?;
         self.emit(Event::UserData);
         Ok(())
+    }
+
+    /// Asks every online server what was played, and remembers it for when they are offline.
+    async fn fetch_heard(&self) {
+        #[derive(Serialize, Deserialize)]
+        struct Row {
+            track: String,
+            plays: i64,
+            recent: i64,
+            last: i64,
+        }
+        let mut out: HashMap<String, Heard> = HashMap::new();
+        for s in self.servers() {
+            let file = format!("servers/{}/heard.json", s.config.id);
+            let fresh = async { Ok::<Vec<Row>, anyhow::Error>(s.request(Method::GET, "/heard", None).await?.json().await?) }.await;
+            let rows = match fresh {
+                Ok(r) => {
+                    let _ = serde_json::to_vec(&r).map(|b| write_atomic(&self.dir.join(&file), &b));
+                    r
+                }
+                Err(_) => std::fs::read(self.dir.join(&file)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default(),
+            };
+            for r in rows {
+                if let Some(song) = self.song_by_id(&s.config.id, &r.track) {
+                    let h = out.entry(song.key.clone()).or_default();
+                    *h = Heard { plays: h.plays + r.plays, recent: h.recent + r.recent, last: h.last.max(r.last) };
+                }
+            }
+        }
+        *self.heard.write().unwrap() = out;
+    }
+
+    /// Playlists made from the listener's own history.
+    pub async fn mixes(&self) -> Vec<Mix> {
+        self.fetch_heard().await;
+        mixes::mixes(&self.all().songs, &self.heard.read().unwrap(), &self.liked(), now_ms())
+    }
+
+    /// Songs like the given ones, new each time.
+    pub fn similar(&self, keys: &[String], n: usize) -> Vec<String> {
+        let all = self.all();
+        let seeds: Vec<&Song> = keys.iter().filter_map(|k| Some(&all.songs[*all.by_key.get(k)?])).collect();
+        mixes::similar(&all.songs, &seeds, &self.heard.read().unwrap(), n, &mut rand::make_rng())
+    }
+
+    pub fn autoplay(&self) -> bool {
+        self.settings.lock().unwrap().autoplay
+    }
+
+    /// Keeps playing similar songs after the queue ends.
+    pub fn set_autoplay(&self, on: bool) -> Result<()> {
+        let mut s = self.settings.lock().unwrap();
+        s.autoplay = on;
+        Ok(write_atomic(&self.dir.join("settings.json"), &serde_json::to_vec(&*s)?)?)
+    }
+
+    /// Adds similar songs when the last song of the queue starts.
+    fn extend_queue(&self, s: &State) {
+        let last = s.queue_len > 0 && s.index + 1 == s.queue_len && s.playing && !s.loading && s.repeat == Repeat::Off;
+        if !last || !self.autoplay() || s.current.as_ref().is_none_or(|i| i.song.sources[0].audiobook) {
+            return;
+        }
+        let queue: Vec<String> = self.player().queue().iter().map(|i| i.song.key.clone()).collect();
+        let recent = &queue[queue.len().saturating_sub(100)..];
+        let more: Vec<_> = self.similar(recent, 10).iter().filter_map(|k| self.song(k)).collect();
+        if !more.is_empty() {
+            self.player().enqueue(more, false);
+        }
     }
 
     /// Listening totals of every online server.
@@ -788,6 +867,7 @@ async fn report_state(app: Weak<Sonora>) {
     while rx.changed().await.is_ok() {
         let s = rx.borrow_and_update().clone();
         let Some(app) = app.upgrade() else { return };
+        app.extend_queue(&s);
         let what = (s.playing, s.current.as_ref().map(|i| i.uid), s.volume.to_bits());
         let now = now_ms();
         // While a song simply plays on, other devices can work out the position themselves.

@@ -190,3 +190,34 @@ async fn tunnel_carries_http() {
         assert_eq!(out, b"IBM:");
     }
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn shared_playlists_open_only_as_far_as_the_owner_says() {
+    let h = host("share", &[("a.flac", "Band/Album/01 First.flac"), ("b.flac", "Band/Album/02 Second.flac")]).await;
+    let ((owner, d1), (friend, d2)) = (app("owner"), app("friend"));
+    owner.add_server(&h.base, "eren", "correct horse").await.unwrap();
+    add_library(&owner, &h).await;
+    let body = json!({"name": "sam", "password": "correct horse", "allLibraries": true});
+    owner.servers()[0].request("POST".parse().unwrap(), "/admin/users", Some(body)).await.unwrap();
+    friend.add_server(&h.base, "sam", "correct horse").await.unwrap();
+    until("the library", async || friend.songs(&Filter::default()).len() == 2 && owner.songs(&Filter::default()).len() == 2).await;
+    let keys: Vec<_> = owner.songs(&Filter::default()).iter().map(|s| s.key.clone()).collect();
+
+    owner.create_playlist("Party", &keys[..1]).await.unwrap();
+    let (server, id) = { let p = &owner.playlists()[0]; (p.server.clone(), p.id.clone()) };
+    owner.save_playlist(&server, &id, None, None, Some(1)).await.unwrap();
+    until("the shared playlist", async || friend.playlists().len() == 1).await;
+    assert!(friend.save_playlist(&server, &id, None, Some(keys.clone()), None).await.is_err());
+
+    owner.save_playlist(&server, &id, None, None, Some(2)).await.unwrap();
+    until("permission", async || friend.playlists()[0].sharing == 2).await;
+    friend.save_playlist(&server, &id, None, Some(keys.clone()), None).await.unwrap();
+    until("the friend's song", async || owner.playlists()[0].songs.len() == 2).await;
+    assert!(friend.save_playlist(&server, &id, Some("Mine now".into()), None, None).await.is_err());
+    assert!(friend.save_playlist(&server, &id, None, None, Some(0)).await.is_err());
+
+    owner.save_playlist(&server, &id, None, None, Some(0)).await.unwrap();
+    until("privacy", async || friend.playlists().is_empty()).await;
+    drop((owner, friend));
+    let _ = (std::fs::remove_dir_all(d1), std::fs::remove_dir_all(d2));
+}

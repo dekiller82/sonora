@@ -4,7 +4,8 @@ import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../src/rust/api/app.dart' as core;
-import '../src/rust/api/app.dart' show Picture;
+import '../src/rust/api/app.dart' show Picture, SongView;
+import '../state.dart';
 import '../theme.dart';
 
 /// Loads a cover through the core, which keeps it on disk.
@@ -75,6 +76,26 @@ class Cover extends StatelessWidget {
     }
     child = round ? ClipOval(child: child) : ClipRRect(borderRadius: BorderRadius.circular(radius), child: child);
     return size == null ? AspectRatio(aspectRatio: 1, child: child) : SizedBox.square(dimension: size, child: child);
+  }
+}
+
+/// Four covers in a square for lists of songs from several albums.
+class Mosaic extends StatelessWidget {
+  const Mosaic(this.songs, {super.key, this.radius = 4, this.icon = Icons.queue_music_rounded});
+  final Iterable<SongView> songs;
+  final double radius;
+  final IconData icon;
+  @override
+  Widget build(BuildContext context) {
+    final arts = <String, Picture>{};
+    for (final s in songs) {
+      if (s.picture case final p?) arts[p.art] ??= p;
+      if (arts.length == 4) break;
+    }
+    final p = arts.values.toList();
+    if (p.length < 4) return Cover(p.firstOrNull, radius: radius, icon: icon);
+    Widget row(int i) => Expanded(child: Row(children: [for (final x in p.sublist(i, i + 2)) Expanded(child: Cover(x, radius: 0))]));
+    return ClipRRect(borderRadius: BorderRadius.circular(radius), child: AspectRatio(aspectRatio: 1, child: Column(children: [row(0), row(2)])));
   }
 }
 

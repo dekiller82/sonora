@@ -1,7 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../src/rust/api/app.dart' as core;
-import '../src/rust/api/app.dart' show SongView, PlaylistInfo;
+import '../src/rust/api/app.dart' show MixView, PlaylistInfo, SongView;
 import '../state.dart';
 import '../theme.dart';
 import '../widgets/artwork.dart';
@@ -11,12 +11,14 @@ import 'artist.dart';
 
 /// Page of an album, a playlist or the liked songs.
 class CollectionPage extends StatefulWidget {
-  const CollectionPage.album(String this.album, {super.key}) : playlist = null, liked = false;
-  const CollectionPage.playlist(String this.playlist, {super.key}) : album = null, liked = false;
-  const CollectionPage.liked({super.key}) : album = null, playlist = null, liked = true;
+  const CollectionPage.album(String this.album, {super.key}) : playlist = null, liked = false, mix = null;
+  const CollectionPage.playlist(String this.playlist, {super.key}) : album = null, liked = false, mix = null;
+  const CollectionPage.liked({super.key}) : album = null, playlist = null, liked = true, mix = null;
+  const CollectionPage.mix(MixView this.mix, {super.key}) : album = null, playlist = null, liked = false;
   final String? album;
   final String? playlist;
   final bool liked;
+  final MixView? mix;
   @override
   State<CollectionPage> createState() => _CollectionPageState();
 }
@@ -52,6 +54,10 @@ class _CollectionPageState extends State<CollectionPage> {
       title = songs.firstOrNull?.album ?? 'Album';
       kind = songs.firstOrNull?.spoken ?? false ? 'Audiobook' : 'Album';
       by = songs.firstOrNull?.albumArtist ?? '';
+    } else if (widget.mix case final m?) {
+      songs = [for (final k in m.songs) ?store.byKey[k]];
+      title = m.title;
+      kind = m.about;
     } else if (widget.liked) {
       songs = store.likedSongs;
       title = 'Liked Songs';
@@ -71,7 +77,7 @@ class _CollectionPageState extends State<CollectionPage> {
 
     final art = DecoratedBox(
       decoration: const BoxDecoration(boxShadow: [BoxShadow(color: Color(0x80000000), offset: Offset(0, 4), blurRadius: 60)]),
-      child: Cover(cover, size: phone ? 220 : 188, icon: icon),
+      child: SizedBox.square(dimension: phone ? 220 : 188, child: widget.album == null ? Mosaic(songs, icon: icon) : Cover(cover, icon: icon)),
     );
     final artistLink = by.isEmpty
         ? const SizedBox.shrink()
@@ -168,7 +174,14 @@ class _CollectionPageState extends State<CollectionPage> {
                 c,
                 songs,
                 extra: [
+                  if (widget.mix != null) (Icons.playlist_add_rounded, 'Save as a playlist', () => attempt(() => core.createPlaylist(name: title, keys: all), done: 'Playlist saved')),
                   if (list != null && list.mine) ...[
+                    for (final (n, icon, text, done) in const [
+                      (1, Icons.group_outlined, 'Share with this server', 'Everyone on this server can see it now'),
+                      (2, Icons.group_add_outlined, 'Let others add songs', 'Everyone on this server can change it now'),
+                      (0, Icons.lock_outline_rounded, 'Make private', 'Only you can see it now'),
+                    ])
+                      if (n != list.sharing) (icon, text, () => attempt(() => core.savePlaylist(server: list.server, id: list.id, sharing: n), done: done)),
                     (Icons.edit_outlined, 'Rename playlist', () async {
                       final n = await askName('Rename playlist', value: list.name);
                       if (n != null) await attempt(() => core.savePlaylist(server: list.server, id: list.id, name: n));
@@ -222,7 +235,7 @@ class _CollectionPageState extends State<CollectionPage> {
                         showAlbum: widget.album == null,
                         onPlay: () => s.spoken ? core.play(keys: all.toList(), index: i) : store.playSongs(songs, index: i, from: title),
                         menu: [
-                          if (list != null && list.mine)
+                          if (list != null && (list.mine || list.sharing == 2))
                             (Icons.remove_circle_outline, 'Remove from this playlist', () {
                               // By place, because a playlist can hold the same song twice.
                               final keys = all.toList()..removeAt(i);
