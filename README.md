@@ -44,7 +44,8 @@ needs), then start the **Release** workflow. It builds, signs and publishes ever
 installed servers and apps offer the new version. Server administrators update on the server's page
 or in the app under Settings, Updates. A server that cannot start as the new version goes back to the last one.
 
-The workflow needs the secrets `UPDATE_KEY` (Ed25519 key, PEM), `ANDROID_KEYSTORE` (PKCS12, base64)
+Anyone with write access can start it from the main branch. Nobody needs the keys on their own computer.
+The workflow reads them from the GitHub environment `release`: `UPDATE_KEY` (Ed25519 key, PEM), `ANDROID_KEYSTORE` (PKCS12, base64)
 and `ANDROID_PASSWORD`. Losing them means that installed apps refuse later updates, so keep a copy.
 
 ## Checks
