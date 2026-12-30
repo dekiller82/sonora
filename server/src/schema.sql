@@ -18,7 +18,7 @@ CREATE TABLE IF NOT EXISTS tracks(
   track_no INTEGER NOT NULL, disc_no INTEGER NOT NULL, year INTEGER NOT NULL, genre TEXT NOT NULL,
   duration_ms INTEGER NOT NULL, codec TEXT NOT NULL, sample_rate INTEGER NOT NULL, bit_depth INTEGER NOT NULL,
   channels INTEGER NOT NULL, bitrate INTEGER NOT NULL, lossless INTEGER NOT NULL,
-  gain REAL, album_gain REAL, art TEXT NOT NULL,
+  gain REAL, album_gain REAL, peak REAL, chapters TEXT NOT NULL DEFAULT '[]', art TEXT NOT NULL,
   added INTEGER NOT NULL, missing INTEGER NOT NULL DEFAULT 0, rev INTEGER NOT NULL,
   UNIQUE(library_id, relpath));
 CREATE INDEX IF NOT EXISTS tracks_rev ON tracks(rev);

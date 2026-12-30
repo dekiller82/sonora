@@ -4,6 +4,7 @@ import '../src/rust/api/app.dart' as core;
 import '../state.dart';
 import '../theme.dart';
 import '../widgets/common.dart';
+import 'sound.dart';
 import 'stats.dart';
 import 'updates.dart';
 
@@ -58,6 +59,7 @@ class _ServersPageState extends State<ServersPage> {
                 ),
               ),
             ),
+            const SoundSettings(),
             const _Heading('You'),
             ListTile(leading: const Icon(Icons.insights_rounded), title: const Text('Listening stats'), onTap: () => openPage(const StatsPage())),
             ListenableBuilder(listenable: appUpdate, builder: (_, _) => ListTile(leading: const Icon(Icons.system_update_alt_rounded), title: const Text('Updates'), subtitle: Text(appUpdate.value == null ? 'Sonora ${core.appVersion()}' : 'Sonora ${appUpdate.value!.version} is available', style: TextStyle(color: appUpdate.value == null ? C.dim : C.accent)), onTap: () => openPage(const UpdatesPage()))),

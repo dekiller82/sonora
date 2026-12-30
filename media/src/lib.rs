@@ -1,5 +1,8 @@
 //! Audio decoding shared by the server (waveforms) and the clients (playback).
 
+mod chapters;
+pub use chapters::{Chapter, chapters};
+
 use anyhow::{Context, Result, anyhow};
 use std::sync::OnceLock;
 use symphonia::core::codecs::audio::{well_known::CODEC_ID_OPUS, AudioDecoder, AudioDecoderOptions};

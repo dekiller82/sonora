@@ -40,6 +40,9 @@ class Store extends ChangeNotifier {
   List<PlaylistInfo> playlists = [];
   List<DeviceView> devices = [];
   Map<String, int> liked = {};
+
+  /// Where audiobook files stopped.
+  Map<String, Progress> progress = {};
   Set<String> downloading = {};
   Map<String, SongView> byKey = {};
   Map<String, Album> albumByKey = {};
@@ -146,8 +149,32 @@ class Store extends ChangeNotifier {
 
   Future<void> _reloadUserData() async {
     playlists = await core.playlists();
+    progress = await core.progress();
     liked = {for (final e in (await core.liked()).entries) e.key: e.value.toInt()};
     notifyListeners();
+  }
+
+  /// Milliseconds left of a started file, or null when it has not been started.
+  int? left(SongView s) {
+    final p = progress[s.key];
+    return p == null ? null : (s.durationMs - p.positionMs).clamp(0, s.durationMs);
+  }
+
+  /// The file of a book to continue with.
+  int resumeIndex(List<SongView> files) {
+    var best = 0, at = 0;
+    for (final (i, s) in files.indexed) {
+      final p = progress[s.key];
+      if (p != null && p.at > at) (best, at) = (i, p.at);
+    }
+    final done = files.isNotEmpty && (left(files[best]) ?? 1 << 30) < 10000;
+    return done && best + 1 < files.length ? best + 1 : best;
+  }
+
+  /// Started books, the last one first.
+  List<Album> get startedBooks {
+    int last(Album a) => a.songs.fold(0, (m, s) => (progress[s.key]?.at ?? 0) > m ? progress[s.key]!.at : m);
+    return [for (final a in albums) if (a.first.spoken && last(a) > 0 && (a.songs.last.key != a.songs[resumeIndex(a.songs)].key || (left(a.songs.last) ?? 1 << 30) > 10000)) a]..sort((a, b) => last(b).compareTo(last(a)));
   }
 
   List<SongView> get likedSongs {
@@ -163,6 +190,10 @@ class Store extends ChangeNotifier {
   void playSongs(List<SongView> list, {int index = 0, bool shuffle = false, String from = ''}) {
     if (list.isEmpty) return;
     playingFrom = from;
+    if (list.first.spoken) {
+      if (index == 0 && !shuffle) index = resumeIndex(list);
+      shuffle = false;
+    }
     if (shuffle) core.setShuffle(on_: true);
     core.play(keys: [for (final s in list) s.key], index: shuffle ? DateTime.now().microsecond % list.length : index);
   }

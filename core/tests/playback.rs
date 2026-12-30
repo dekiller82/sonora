@@ -2,7 +2,7 @@
 
 use sonora_core::library::{Song, Source, Track};
 use sonora_core::output::{Feed, Output, Shared, ring};
-use sonora_core::player::{Listened, Player, Repeat, State};
+use sonora_core::player::{Listened, Player, Repeat, Sleep, Sound, State};
 use sonora_media::Decoder;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering::*};
@@ -27,7 +27,7 @@ fn song(file: &str) -> Arc<Song> {
     let track = Track {
         id: file.into(), library: 1, title: file.into(), artist: "x".into(), album: "x".into(), album_artist: "x".into(), track_no: 1,
         disc_no: 1, year: 0, genre: String::new(), duration_ms: 1000, codec: String::new(), sample_rate: 44100, bit_depth: 16, channels: 2,
-        bitrate: 0, lossless: true, gain: None, album_gain: None, art: String::new(), added: 0, size: 0, ext: String::new(),
+        bitrate: 0, lossless: true, gain: None, album_gain: None, art: String::new(), added: 0, size: 0, ext: String::new(), peak: None, chapters: vec![],
     };
     Arc::new(Song { key: file.into(), sources: vec![Source { server: "s".into(), track, audiobook: false }] })
 }
@@ -205,4 +205,86 @@ fn queue_edits_keep_the_current_song() {
     p.remove(p.queue()[1].uid);
     let s = wait(p, "index", |s| s.queue_len == 20);
     assert_eq!(p.queue()[s.index].uid, now);
+}
+
+fn changed(file: &str, f: impl Fn(&mut Source)) -> Arc<Song> {
+    let mut s = (*song(file)).clone();
+    f(&mut s.sources[0]);
+    Arc::new(s)
+}
+
+fn play_songs(r: &Rig, songs: Vec<Arc<Song>>) -> Vec<f32> {
+    r.player.play(songs, 0, 0);
+    wait(&r.player, "start", |s| s.playing && !s.loading);
+    wait(&r.player, "end", |s| !s.playing);
+    r.heard.lock().unwrap().clone()
+}
+
+#[test]
+fn songs_fade_into_each_other() {
+    let (a, b) = (decode("a.flac"), decode("b.flac"));
+    let r = rig(None);
+    r.player.set_sound(Sound { crossfade: 0.3, ..Default::default() });
+    let other = |s: &mut Source| s.track.album = "y".into();
+    let heard = play_songs(&r, vec![song("a.flac"), changed("b.flac", other)]);
+    let fade = 44100 * 3 / 10 * 2;
+    assert_eq!(heard.len(), a.len() + b.len() - fade);
+    let start = a.len() - fade;
+    assert!(heard[..start] == a[..start] && heard[a.len()..] == b[fade..], "only the overlap may change");
+    let mid = start + fade / 2;
+    let half = std::f32::consts::FRAC_1_SQRT_2;
+    assert!((heard[mid] - (a[mid] * half + b[fade / 2] * half)).abs() < 0.001);
+    // Songs that follow each other on an album stay untouched.
+    let r = rig(None);
+    r.player.set_sound(Sound { crossfade: 0.3, ..Default::default() });
+    let heard = play_songs(&r, vec![song("a.flac"), changed("b.flac", |s| s.track.track_no = 2)]);
+    assert!(heard == [a, b].concat());
+}
+
+#[test]
+fn volume_is_levelled_without_clipping() {
+    let a = decode("a.flac");
+    let level = |gain, peak, target| {
+        let r = rig(None);
+        r.player.set_sound(Sound { level: Some(target), ..Default::default() });
+        let heard = play_songs(&r, vec![changed("a.flac", |s| (s.track.gain, s.track.peak) = (Some(gain), Some(peak)))]);
+        assert_eq!(heard.len(), a.len());
+        heard[20_001] / a[20_001]
+    };
+    assert!((level(-10.0, 1.0, -14.0) - 10f32.powf(-6.0 / 20.0)).abs() < 0.001);
+    assert!((level(10.0, 0.5, -14.0) - 2.0).abs() < 0.001);
+}
+
+#[test]
+fn audiobooks_play_at_another_speed_and_keep_their_position() {
+    let r = rig(None);
+    r.player.set_sound(Sound { speed: 2.0, ..Default::default() });
+    let heard = play_songs(&r, vec![changed("a.flac", |s| s.audiobook = true)]);
+    assert!((heard.len() as f64 / 44100.0 - 1.0).abs() < 0.1, "{}", heard.len());
+    assert!(r.player.state().borrow().position_ms > 900);
+    let music = rig(None);
+    music.player.set_sound(Sound { speed: 2.0, ..Default::default() });
+    assert!(play_songs(&music, vec![song("a.flac")]) == decode("a.flac"));
+}
+
+#[test]
+fn sleep_timer_stops_and_the_next_song_waits() {
+    let r = rig(None);
+    r.player.set_playing(false);
+    r.player.set_sleep(Some(Sleep::EndOfTrack));
+    r.player.play(vec![song("a.flac"), song("b.flac")], 0, 0);
+    let s = wait(&r.player, "sleep", |s| !s.playing && !s.loading && s.index == 1);
+    assert_eq!((s.position_ms, s.sleep), (0, None));
+    assert!(*r.heard.lock().unwrap() == decode("a.flac"));
+    r.player.set_playing(true);
+    wait(&r.player, "start", |s| s.playing);
+    wait(&r.player, "end", |s| !s.playing);
+    assert!(*r.heard.lock().unwrap() == [decode("a.flac"), decode("b.flac")].concat());
+
+    let r = rig(None);
+    r.player.set_sleep(Some(Sleep::At(Instant::now() + Duration::from_millis(40))));
+    r.player.play(vec![song("a.flac"); 50], 0, 0);
+    wait(&r.player, "sleep", |s| s.playing);
+    let s = wait(&r.player, "sleep", |s| !s.playing);
+    assert!(s.current.is_some() && s.index < 40);
 }

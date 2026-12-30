@@ -1,5 +1,6 @@
 //! Sends samples to the sound device.
 
+use crate::dsp::Equalizer;
 use anyhow::{Context, Result, anyhow};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{FromSample, SampleFormat, SizedSample, StreamConfig};
@@ -22,12 +23,18 @@ pub struct Shared {
     pub flush: AtomicU64,
     pub flushed: AtomicU64,
     pub failed: AtomicBool,
+    /// Equaliser gains in dB as `f32` bits, and a counter that goes up after each change.
+    pub bands: [AtomicU32; 6],
+    pub bands_rev: AtomicU64,
 }
 
 /// Takes buffered samples for the device.
 pub struct Feed {
     ring: HeapCons<f32>,
     shared: Arc<Shared>,
+    rate: u32,
+    eq: Equalizer,
+    eq_rev: u64,
 }
 
 impl Feed {
@@ -42,6 +49,12 @@ impl Feed {
         if !self.shared.paused.load(Relaxed) {
             let whole = self.ring.occupied_len().min(out.len()) / CHANNELS * CHANNELS;
             n = self.ring.pop_slice(&mut out[..whole]);
+            let rev = self.shared.bands_rev.load(Acquire);
+            if rev != self.eq_rev {
+                self.eq_rev = rev;
+                self.eq.set(std::array::from_fn(|i| f32::from_bits(self.shared.bands[i].load(Relaxed))), self.rate);
+            }
+            self.eq.run(&mut out[..n]);
             let v = f32::from_bits(self.shared.volume.load(Relaxed));
             if v != 1.0 {
                 out[..n].iter_mut().for_each(|s| *s *= v);
@@ -54,7 +67,7 @@ impl Feed {
 
 pub fn ring(rate: u32, shared: Arc<Shared>) -> (HeapProd<f32>, Feed) {
     let (p, c) = HeapRb::<f32>::new(rate as usize * CHANNELS * 3).split();
-    (p, Feed { ring: c, shared })
+    (p, Feed { ring: c, shared, rate, eq: Default::default(), eq_rev: 0 })
 }
 
 /// An open sound device. Sound stops when it is dropped.

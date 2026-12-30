@@ -4,12 +4,14 @@ use crate::frb_generated::StreamSink;
 use anyhow::{Result, anyhow};
 use flutter_rust_bridge::frb;
 use sonora_core::library::{Filter, Song, album_key, artist_key};
-use sonora_core::player::Repeat;
+use sonora_core::dsp::BANDS;
+use sonora_core::player::{Repeat, Sleep, Sound};
 use sonora_core::{Event, Sonora};
 use std::collections::HashMap;
 use std::future::Future;
 use std::path::Path;
 use std::sync::{Arc, OnceLock};
+use std::time::{Duration, Instant};
 use tokio::runtime::Runtime;
 
 static APP: OnceLock<Arc<Sonora>> = OnceLock::new();
@@ -141,6 +143,14 @@ pub struct SongView {
     /// Seconds since 1970.
     pub added: i32,
     pub downloaded: bool,
+    /// Audiobooks and podcasts, which have speed, chapters and a saved position.
+    pub spoken: bool,
+    pub chapters: Vec<ChapterView>,
+}
+
+pub struct ChapterView {
+    pub start_ms: i32,
+    pub title: String,
 }
 
 fn view(s: &Song) -> SongView {
@@ -171,6 +181,8 @@ fn view(s: &Song) -> SongView {
         servers,
         added: (t.added / 1000) as i32,
         downloaded: app().is_downloaded(s),
+        spoken: s.sources[0].audiobook,
+        chapters: t.chapters.iter().map(|c| ChapterView { start_ms: c.start_ms as i32, title: c.title.clone() }).collect(),
     }
 }
 
@@ -310,6 +322,11 @@ pub struct PlayerView {
     pub volume: f64,
     pub file_rate: i32,
     pub output_rate: i32,
+    pub speed: f64,
+    /// The volume was changed to match other songs.
+    pub levelled: bool,
+    /// Time until the sleep timer stops the music, or -1 when it waits for the end of the song or chapter.
+    pub sleep_ms: Option<i32>,
     pub error: Option<String>,
 }
 
@@ -338,6 +355,12 @@ pub fn player_states(sink: StreamSink<PlayerView>) {
                 volume: s.volume as f64,
                 file_rate: s.file_rate as i32,
                 output_rate: s.output_rate as i32,
+                speed: s.speed,
+                levelled: s.levelled,
+                sleep_ms: s.sleep.map(|t| match t {
+                    Sleep::At(t) => t.saturating_duration_since(Instant::now()).as_millis() as i32,
+                    _ => -1,
+                }),
                 error: s.error,
             };
             if sink.add(v).is_err() || rx.changed().await.is_err() {
@@ -419,6 +442,58 @@ pub fn set_repeat(mode: RepeatMode) {
         RepeatMode::All => Repeat::All,
         RepeatMode::One => Repeat::One,
     });
+}
+
+/// How the sound is shaped.
+pub struct SoundView {
+    /// Seconds that two songs overlap.
+    pub crossfade: f64,
+    /// Loudness in LUFS that every song is brought to.
+    pub level: Option<f64>,
+    /// Equaliser gains in dB, for the bands from [`equalizer_bands`].
+    pub bands: Vec<f64>,
+    /// Speed of audiobooks and podcasts.
+    pub speed: f64,
+}
+
+#[frb(sync)]
+pub fn sound() -> SoundView {
+    let s = app().player().sound();
+    SoundView { crossfade: s.crossfade, level: s.level, bands: s.bands.iter().map(|b| *b as f64).collect(), speed: s.speed }
+}
+
+pub fn set_sound(sound: SoundView) -> Result<()> {
+    let bands = std::array::from_fn(|i| sound.bands.get(i).copied().unwrap_or(0.0).clamp(-12.0, 12.0) as f32);
+    app().set_sound(Sound { crossfade: sound.crossfade.clamp(0.0, 12.0), level: sound.level, bands, speed: sound.speed.clamp(0.5, 3.5) })
+}
+
+/// Middle of each equaliser band in Hz.
+#[frb(sync)]
+pub fn equalizer_bands() -> Vec<i32> {
+    BANDS.iter().map(|b| *b as i32).collect()
+}
+
+/// Stops the music after some minutes. Without minutes, the timer is turned off.
+#[frb(sync)]
+pub fn set_sleep(minutes: Option<u32>) {
+    app().player().set_sleep(minutes.map(|m| Sleep::At(Instant::now() + Duration::from_secs(m as u64 * 60))));
+}
+
+/// Stops the music at the end of the chapter, or of the song when it has no chapters.
+#[frb(sync)]
+pub fn sleep_at_end() {
+    app().sleep_at_end();
+}
+
+pub struct Progress {
+    pub position_ms: i32,
+    /// Seconds since 1970.
+    pub at: i32,
+}
+
+/// Where each started audiobook file stopped, by song key.
+pub fn progress() -> HashMap<String, Progress> {
+    app().progress().into_iter().map(|(k, (ms, at))| (k, Progress { position_ms: ms as i32, at: (at / 1000) as i32 })).collect()
 }
 
 pub fn sound_devices() -> Vec<String> {

@@ -275,6 +275,9 @@ fn index_file(app: &App, lib: &Library, f: &Found, folder_art: &mut HashMap<Path
         art = embedded.map(|b| save_art(app, b)).unwrap_or_default();
     }
 
+    let chapters: serde_json::Value =
+        sonora_media::chapters(&f.path).into_iter().map(|c| serde_json::json!({"startMs": c.start_ms, "title": c.title})).collect();
+
     let c = app.db.lock();
     let mut id: Option<String> =
         c.query_row("SELECT id FROM tracks WHERE library_id=? AND relpath=?", params![lib.id, f.rel], |r| r.get(0)).optional()?;
@@ -291,11 +294,11 @@ fn index_file(app: &App, lib: &Library, f: &Found, folder_art: &mut HashMap<Path
     let id = id.unwrap_or_else(|| random_hex(12));
     c.execute(
         "INSERT INTO tracks(id,library_id,relpath,size,mtime,title,artist,album,album_artist,track_no,disc_no,year,genre,duration_ms,
-           codec,sample_rate,bit_depth,channels,bitrate,lossless,gain,album_gain,art,added,missing,rev)
-         VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,0,?25)
+           codec,sample_rate,bit_depth,channels,bitrate,lossless,gain,album_gain,art,added,missing,rev,chapters)
+         VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,0,?25,?26)
          ON CONFLICT(id) DO UPDATE SET relpath=?3,size=?4,mtime=?5,title=?6,artist=?7,album=?8,album_artist=?9,track_no=?10,disc_no=?11,
            year=?12,genre=?13,duration_ms=?14,codec=?15,sample_rate=?16,bit_depth=?17,channels=?18,bitrate=?19,lossless=?20,gain=?21,
-           album_gain=?22,art=?23,missing=0,rev=?25",
+           album_gain=?22,art=?23,missing=0,rev=?25,peak=NULL,chapters=?26",
         params![
             id, lib.id, f.rel, f.size, f.mtime, title, artist, album, album_artist, track_no,
             number(&get(&[ItemKey::DiscNumber])),
@@ -312,7 +315,8 @@ fn index_file(app: &App, lib: &Library, f: &Found, folder_art: &mut HashMap<Path
             gain(ItemKey::ReplayGainAlbumGain),
             art,
             now_ms(),
-            next_rev(&c)?
+            next_rev(&c)?,
+            chapters.to_string()
         ],
     )?;
     Ok(())
@@ -391,23 +395,30 @@ pub fn waveform(app: &App, id: &str) -> Result<Vec<u8>> {
         return Ok(p);
     }
     let (path, mtime, ms) = track_path(app, id)?.ok_or_else(|| anyhow!("no such track"))?;
-    let peaks = make_waveform(&path, ms)?;
-    app.db.lock().execute(
+    let (peaks, loudness, peak) = measure(&path, ms)?;
+    let c = app.db.lock();
+    c.execute(
         "INSERT INTO waveforms VALUES(?1,?2,?3) ON CONFLICT(track_id) DO UPDATE SET mtime=?2, peaks=?3",
         params![id, mtime, peaks],
     )?;
+    // Same reference as ReplayGain 2. Gain from the file's own tags wins.
+    let gain = loudness.map(|l| ((-18.0 - l) * 100.0).round() / 100.0);
+    c.execute("UPDATE tracks SET gain=COALESCE(gain,?2),peak=?3,rev=?4 WHERE id=?1", params![id, gain, peak, next_rev(&c)?])?;
     Ok(peaks)
 }
 
-/// Loudest sample in each of 1000 equal slices, scaled so the loudest slice is 255.
-fn make_waveform(path: &Path, duration_ms: i64) -> Result<Vec<u8>> {
+/// Loudest sample in each of 1000 equal slices, scaled so the loudest slice is 255. Also the loudness
+/// in LUFS, unless the file is silent, and the loudest sample.
+fn measure(path: &Path, duration_ms: i64) -> Result<(Vec<u8>, Option<f64>, f64)> {
     let ext = path.extension().unwrap_or_default().to_string_lossy();
     let mut dec = sonora_media::Decoder::open(Box::new(std::fs::File::open(path)?), &ext)?;
     let total = (duration_ms.max(1) as f64 / 1000.0 * dec.rate as f64).max(1.0);
     let channels = dec.channels.max(1);
     let mut peaks = vec![0f32; WAVE_POINTS];
     let mut frame = 0u64;
+    let mut meter = ebur128::EbuR128::new(channels as u32, dec.rate, ebur128::Mode::I)?;
     while let Some(block) = dec.next()? {
+        meter.add_frames_f32(block)?;
         for s in block.chunks_exact(channels) {
             let i = ((frame as f64 * WAVE_POINTS as f64 / total) as usize).min(WAVE_POINTS - 1);
             peaks[i] = s.iter().fold(peaks[i], |m, v| m.max(v.abs()));
@@ -418,7 +429,8 @@ fn make_waveform(path: &Path, duration_ms: i64) -> Result<Vec<u8>> {
         bail!("no audio decoded");
     }
     let top = peaks.iter().fold(1e-6f32, |m, v| m.max(*v));
-    Ok(peaks.iter().map(|p| (p / top * 255.0).round() as u8).collect())
+    let loudness = meter.loudness_global().ok().filter(|l| l.is_finite());
+    Ok((peaks.iter().map(|p| (p / top * 255.0).round() as u8).collect(), loudness, top as f64))
 }
 
 /// Builds missing waveforms. Returns true when it stopped early because a new scan is due.
@@ -449,7 +461,39 @@ fn fill_waveforms(app: &App, rx: &Receiver<Msg>) -> bool {
         }
     }
     app.scan_status.lock().unwrap().waveforms_left = 0;
+    match fill_album_gain(app) {
+        Ok(n) if n > 0 || !ids.is_empty() => app.hub.library_changed(),
+        Ok(_) => {}
+        Err(e) => report(app, format!("volume levels: {e:#}")),
+    }
     false
+}
+
+/// Works out how loud whole albums are, so that quiet songs stay quiet next to loud ones.
+fn fill_album_gain(app: &App) -> Result<usize> {
+    let c = app.db.lock();
+    let albums: Vec<(i64, String, String)> = c
+        .prepare(
+            "SELECT library_id,album_artist,album FROM tracks WHERE missing=0 AND album<>'' AND duration_ms>0
+             GROUP BY library_id,album_artist,album HAVING SUM(album_gain IS NULL)>0 AND SUM(gain IS NULL)=0",
+        )?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    for (lib, artist, album) in &albums {
+        let (mut power, mut time) = (0.0, 0.0);
+        let mut songs = c.prepare_cached("SELECT duration_ms,gain FROM tracks WHERE library_id=? AND album_artist=? AND album=? AND missing=0")?;
+        for r in songs.query_map(params![lib, artist, album], |r| Ok((r.get::<_, f64>(0)?, r.get::<_, f64>(1)?)))? {
+            let (ms, gain) = r?;
+            power += ms * 10f64.powf(-gain / 10.0);
+            time += ms;
+        }
+        let gain = -10.0 * (power / time).log10();
+        c.execute(
+            "UPDATE tracks SET album_gain=?4,rev=?5 WHERE library_id=?1 AND album_artist=?2 AND album=?3 AND album_gain IS NULL",
+            params![lib, artist, album, (gain * 100.0).round() / 100.0, next_rev(&c)?],
+        )?;
+    }
+    Ok(albums.len())
 }
 
 #[cfg(test)]

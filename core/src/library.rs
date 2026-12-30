@@ -30,6 +30,18 @@ pub struct Track {
     pub added: i64,
     pub size: i64,
     pub ext: String,
+    /// Loudest sample, where 1 is the loudest possible.
+    #[serde(default)]
+    pub peak: Option<f64>,
+    #[serde(default)]
+    pub chapters: Vec<Chapter>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Chapter {
+    pub start_ms: i64,
+    pub title: String,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -178,7 +190,7 @@ mod tests {
             track: Track {
                 id: format!("{server}-{title}-{ms}"), library: 1, title: title.into(), artist: "Mira Voss".into(), album: "Copper".into(),
                 album_artist: "Mira Voss".into(), track_no: 1, disc_no: 0, year: 2024, genre: "Electronic".into(), duration_ms: ms,
-                codec: "flac".into(), sample_rate: 44100, bit_depth: bits, channels: 2, bitrate: 0, lossless, gain: None, album_gain: None,
+                codec: "flac".into(), sample_rate: 44100, bit_depth: bits, channels: 2, bitrate: 0, lossless, gain: None, album_gain: None, peak: None, chapters: vec![],
                 art: String::new(), added: 0, size: 0, ext: "flac".into(),
             },
         }

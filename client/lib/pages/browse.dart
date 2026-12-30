@@ -137,7 +137,7 @@ class HomePage extends StatelessWidget {
         final phone = isPhone(context), side = phone ? 16.0 : 24.0;
         final recent = store.albums.toList()..sort((a, b) => b.added.compareTo(a.added));
         final tiles = <Widget>[
-          _Tile(title: 'Liked Songs', icon: Icons.favorite_rounded, open: () => openPage(const CollectionPage.liked()), play: () => store.playSongs(store.likedSongs, from: 'Liked Songs')),
+          if (!store.audiobooks) _Tile(title: 'Liked Songs', icon: Icons.favorite_rounded, open: () => openPage(const CollectionPage.liked()), play: () => store.playSongs(store.likedSongs, from: 'Liked Songs')),
           for (final p in store.playlists.take(3))
             _Tile(
               title: p.name,
@@ -191,9 +191,10 @@ class HomePage extends StatelessWidget {
                     style: const TextStyle(color: C.dim, fontSize: 16),
                   ),
                 ),
+              if (store.audiobooks) Shelf('Continue listening', [for (final a in store.startedBooks) albumCard(a)]),
               Shelf('Recently added', [for (final a in recent.take(20)) albumCard(a)], all: () => [for (final a in store.albums.toList()..sort((a, b) => b.added.compareTo(a.added))) albumCard(a)]),
-              Shelf('Artists', [for (final a in store.artists.take(20)) artistCard(a)], all: () => [for (final a in store.artists) artistCard(a)]),
-              Shelf('Albums', [for (final a in store.albums.take(20)) albumCard(a)], all: () => [for (final a in store.albums) albumCard(a)]),
+              Shelf(store.audiobooks ? 'Authors' : 'Artists', [for (final a in store.artists.take(20)) artistCard(a)], all: () => [for (final a in store.artists) artistCard(a)]),
+              Shelf(store.audiobooks ? 'All audiobooks' : 'Albums', [for (final a in store.albums.take(20)) albumCard(a)], all: () => [for (final a in store.albums) albumCard(a)]),
             ],
           ),
         );
