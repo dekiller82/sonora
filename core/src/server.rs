@@ -82,6 +82,9 @@ pub struct Progress {
     pub track: String,
     pub position_ms: i64,
     pub at: i64,
+    /// Only for episodes: heard to the end, or marked so.
+    #[serde(default)]
+    pub played: bool,
 }
 
 #[derive(Clone, Serialize, Deserialize)]

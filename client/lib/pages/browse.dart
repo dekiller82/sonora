@@ -4,12 +4,15 @@ import 'package:material_ui/material_ui.dart';
 
 import '../src/rust/api/app.dart' as core;
 import '../src/rust/api/app.dart' show Picture, SongView;
+import '../src/rust/api/podcasts.dart' show EpisodeList;
+import '../podcast_state.dart';
 import '../state.dart';
 import '../theme.dart';
 import '../widgets/artwork.dart';
 import '../widgets/common.dart';
 import 'artist.dart';
 import 'collection.dart';
+import 'podcasts.dart';
 import 'servers.dart';
 import 'stats.dart';
 
@@ -28,6 +31,7 @@ class FilterRow extends StatelessWidget {
         children: [
           FilterPill('Music', on: !store.audiobooks, onTap: () => store.setFilter(() => store.audiobooks = false)),
           FilterPill('Audiobooks', on: store.audiobooks, onTap: () => store.setFilter(() => store.audiobooks = true)),
+          FilterPill('Podcasts', on: false, onTap: () => openPage(const PodcastsPage())),
           Container(width: 1, height: 20, color: C.raisedHover),
           FilterPill('Lossless', on: store.losslessOnly, onTap: () => store.setFilter(() => store.losslessOnly = !store.losslessOnly)),
           FilterPill('Downloaded', on: store.downloadedOnly, onTap: () => store.setFilter(() => store.downloadedOnly = !store.downloadedOnly)),
@@ -192,6 +196,7 @@ class HomePage extends StatelessWidget {
                   ),
                 ),
               if (store.audiobooks) Shelf('Continue listening', [for (final a in store.startedBooks) albumCard(a)]),
+              if (!store.audiobooks) ListenableBuilder(listenable: podcasts, builder: (_, _) => Column(crossAxisAlignment: CrossAxisAlignment.start, children: podcastShelves())),
               if (!store.audiobooks) Shelf('Made for you', [for (final m in store.mixes) mixCard(m)], all: () => [for (final m in store.mixes) mixCard(m)]),
               Shelf('Recently added', [for (final a in recent.take(20)) albumCard(a)], all: () => [for (final a in store.albums.toList()..sort((a, b) => b.added.compareTo(a.added))) albumCard(a)]),
               Shelf(store.audiobooks ? 'Authors' : 'Artists', [for (final a in store.artists.take(20)) artistCard(a)], all: () => [for (final a in store.artists) artistCard(a)]),
@@ -341,6 +346,14 @@ class _SearchPageState extends State<SearchPage> {
                         for (final (i, s) in _songs.take(8).indexed) Padding(padding: EdgeInsets.symmetric(horizontal: side), child: SongRow(song: s, showAlbum: true, onPlay: () => store.playSongs(_songs, index: i, from: 'Search'))),
                         Shelf('Artists', [for (final a in artists.take(20)) artistCard(a)]),
                         Shelf('Albums', [for (final a in albums.take(20)) albumCard(a)]),
+                        Shelf('Your podcasts', [for (final s in podcasts.followed) if (s.title.toLowerCase().contains(l) || s.author.toLowerCase().contains(l)) showCard(s)]),
+                        ListTile(
+                          contentPadding: EdgeInsets.symmetric(horizontal: phone ? 16 : 24),
+                          leading: const Icon(Icons.podcasts_rounded),
+                          title: Text('Search podcasts for “$_shown”'),
+                          trailing: const Icon(Icons.chevron_right_rounded),
+                          onTap: () => openPage(PodcastsPage(search: _shown)),
+                        ),
                       ],
                     ),
             ),
@@ -412,7 +425,7 @@ class SearchField extends StatelessWidget {
   );
 }
 
-enum LibraryKind { playlists, albums, artists, songs }
+enum LibraryKind { playlists, albums, artists, podcasts, songs }
 
 /// The library list: the left panel on desktop and a tab on phones.
 class LibraryView extends StatefulWidget {
@@ -432,7 +445,7 @@ class _LibraryViewState extends State<LibraryView> {
     child: SafeArea(
       bottom: false,
       child: ListenableBuilder(
-        listenable: store,
+        listenable: Listenable.merge([store, podcasts]),
         builder: (context, _) {
           final songs = store.songs.toList();
           final albums = store.albums.toList();
@@ -451,6 +464,10 @@ class _LibraryViewState extends State<LibraryView> {
             ],
             if (k == null || k == LibraryKind.albums) for (final a in albums) () => _row(a.cover.picture, a.title, '${store.audiobooks ? 'Audiobook' : 'Album'} • ${a.artist}', () => openAlbum(a.key), Icons.album_rounded),
             if (k == LibraryKind.artists) for (final a in store.artists) () => _row(a.picture ?? a.albums.first.cover.picture, a.name, 'Artist', () => openPage(ArtistPage(a.key)), Icons.person_rounded, round: true),
+            if (k == LibraryKind.podcasts || (k == null && podcasts.saved.isNotEmpty))
+              () => _row(null, 'Your Episodes', count(podcasts.saved.length, 'saved episode'), () => openPage(const EpisodeListPage(EpisodeList.saved)), Icons.bookmark_rounded),
+            if (k == null || k == LibraryKind.podcasts) for (final s in podcasts.followed) () => _row(s.picture, s.title, 'Podcast • ${s.author}', () => openPage(ShowPage(s.id)), Icons.podcasts_rounded),
+            if (k == LibraryKind.podcasts) () => _row(null, 'Find podcasts', 'Search or paste a feed address', () => openPage(const PodcastsPage()), Icons.add_rounded),
             if (k == LibraryKind.songs) for (final (i, s) in songs.indexed) () => widget.compact ? _row(s.picture, s.title, s.artist, () => store.playSongs(songs, index: i, from: 'Library'), Icons.music_note_rounded) : SongRow(song: s, onPlay: () => store.playSongs(songs, index: i, from: 'Library')),
           ];
           return Column(
@@ -479,7 +496,7 @@ class _LibraryViewState extends State<LibraryView> {
                 child: Row(
                   spacing: 8,
                   children: [
-                    for (final (kind, name) in const [(LibraryKind.playlists, 'Playlists'), (LibraryKind.albums, 'Albums'), (LibraryKind.artists, 'Artists'), (LibraryKind.songs, 'Songs')])
+                    for (final (kind, name) in const [(LibraryKind.playlists, 'Playlists'), (LibraryKind.albums, 'Albums'), (LibraryKind.artists, 'Artists'), (LibraryKind.podcasts, 'Podcasts'), (LibraryKind.songs, 'Songs')])
                       FilterPill(name, on: k == kind, onTap: () => setState(() => _kind = k == kind ? null : kind)),
                   ],
                 ),

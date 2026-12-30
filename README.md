@@ -14,6 +14,8 @@ Open http://localhost:4747 to make the administrator account, add music folders 
 users. Everything is set on that page. `--data` chooses where the server keeps its database
 and `--listen` its address and port.
 
+Podcasts need no folder. People find and follow them in the app, and the server fetches the episodes.
+
 Away from home, turn on **Remote access** on the same page and type the server code into the
 app. It needs no port forwarding. With Tailscale, use the Tailscale address on that page.
 

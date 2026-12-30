@@ -251,10 +251,10 @@ class SongFacts extends StatelessWidget {
     child: Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Text(s.spoken ? 'About this book' : 'About this song', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700)),
+        Text(isEpisode(s) ? 'About this episode' : (s.spoken ? 'About this book' : 'About this song'), style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700)),
         const SizedBox(height: 8),
         for (final (k, v) in [
-          ('Album', s.album),
+          (isEpisode(s) ? 'Podcast' : (s.spoken ? 'Book' : 'Album'), s.album),
           if (s.year > 0) ('Year', '${s.year}'),
           if (s.genre.isNotEmpty) ('Genre', s.genre),
           ('Quality', signalPath(p)),

@@ -155,7 +155,8 @@ impl Sonora {
         let s = self.server(&c.server)?;
         let base = self.rt.block_on(s.base())?.to_owned();
         let url = format!("{base}/api/v1/tracks/{}/stream", c.track.id);
-        Ok(Box::new(HttpSource::new(self.http.clone(), self.rt.clone(), url, s.config.token.clone(), c.track.size as u64, Default::default())))
+        let size = self.rt.block_on(self.file_size(c))? as u64;
+        Ok(Box::new(HttpSource::new(self.http.clone(), self.rt.clone(), url, s.config.token.clone(), size, Default::default())))
     }
 
     /// Looks for speakers. The first call starts the search, which then goes on in the background.

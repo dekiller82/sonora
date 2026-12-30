@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:material_ui/material_ui.dart';
 
 import '../src/rust/api/app.dart' as core;
+import '../podcast_state.dart';
 import '../state.dart';
 import '../theme.dart';
 import '../widgets/common.dart';
@@ -36,8 +37,8 @@ class _StatsPageState extends State<StatsPage> {
         final k = core.songKey(trackId: h['track'] as String);
         if (k != null) history.add((track: k, at: h['at'] as int));
       }
-      for (final name in ['topTracks', 'topArtists', 'topAlbums', 'days', 'hours']) {
-        for (final r in v[name] as List) {
+      for (final name in ['topTracks', 'topArtists', 'topAlbums', 'topShows', 'days', 'hours']) {
+        for (final r in v[name] as List? ?? const []) {
           final key = name == 'topTracks' ? core.songKey(trackId: '${r['key']}') : '${r['key']}';
           if (key == null) continue;
           final old = (lists[name] ??= {})[key];
@@ -95,6 +96,12 @@ class _StatsPageState extends State<StatsPage> {
                 const _Title('Top artists'),
                 for (final (i, t) in (v['topArtists'] ?? const <_Top>[]).take(10).indexed)
                   ListTile(dense: true, leading: Text('${i + 1}', style: const TextStyle(color: C.dim, fontSize: 16)), title: Text(t.key, style: const TextStyle(fontSize: 16)), trailing: Text('${count(t.plays, 'play')} • ${longTime(t.ms)}', style: const TextStyle(color: C.dim))),
+                if (v['topShows'] case final shows?) ...[
+                  const _Title('Top podcasts'),
+                  for (final (i, t) in shows.take(10).indexed)
+                    if (podcasts.show(t.key) case final show?)
+                      ListTile(dense: true, leading: Text('${i + 1}', style: const TextStyle(color: C.dim, fontSize: 16)), title: Text(show.title, style: const TextStyle(fontSize: 16)), trailing: Text('${count(t.plays, 'play')} • ${longTime(t.ms)}', style: const TextStyle(color: C.dim)), onTap: () => openAlbum(t.key)),
+                ],
                 const _Title('History'),
                 for (final (i, s) in recent.take(50).indexed) SongRow(song: s, showAlbum: true, onPlay: () => store.playSongs(recent, index: i, from: 'History')),
               ],

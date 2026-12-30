@@ -6,8 +6,10 @@ import 'package:audio_session/audio_session.dart' as focus;
 import 'package:flutter/services.dart';
 import 'package:path_provider/path_provider.dart';
 
+import 'podcast_state.dart';
 import 'src/rust/api/app.dart' as core;
 import 'src/rust/api/app.dart' show PlayerView, SongView;
+import 'src/rust/api/podcasts.dart' show EpisodeView;
 import 'state.dart';
 
 /// Lock screen, notification, headset buttons and Android Auto.
@@ -47,8 +49,15 @@ class SonoraHandler extends BaseAudioHandler with SeekHandler {
     });
     store.player.addListener(_changed);
     store.addListener(() => _roots.forEach(_refresh));
+    podcasts.addListener(() => _shows.keys.forEach(_refresh));
   }
 
+  static final _shows = <String, (String, List<EpisodeView> Function())>{
+    'episodes:going': ('Continue listening', () => podcasts.going),
+    'episodes:new': ('New episodes', () => podcasts.fresh),
+    'episodes:saved': ('Your Episodes', () => podcasts.saved),
+    'episodes:downloaded': ('Downloaded episodes', () => podcasts.downloaded),
+  };
   static const _roots = [AudioService.browsableRootId, 'playlists', 'albums', 'downloads'];
   void _refresh(String id) => subscribeToChildren(id);
 
@@ -86,6 +95,7 @@ class SonoraHandler extends BaseAudioHandler with SeekHandler {
   static MediaItem _folder(String id, String title, [String? subtitle]) => MediaItem(id: id, title: title, displaySubtitle: subtitle, playable: false);
 
   List<SongView> _songsOf(String id) {
+    if (_shows[id] case (_, final episodes)) return [for (final e in episodes()) e.song];
     if (id == 'liked') return store.likedSongs;
     if (id == 'downloads') return [for (final s in store.byKey.values) if (s.downloaded) s];
     if (id.startsWith('playlist:')) {
@@ -99,9 +109,10 @@ class SonoraHandler extends BaseAudioHandler with SeekHandler {
   /// The folders that Android Auto shows.
   @override
   Future<List<MediaItem>> getChildren(String parentMediaId, [Map<String, dynamic>? options]) async => switch (parentMediaId) {
-    AudioService.browsableRootId => [_folder('liked', 'Liked Songs'), _folder('playlists', 'Playlists'), _folder('albums', 'Albums'), _folder('downloads', 'Downloaded')],
+    AudioService.browsableRootId => [_folder('liked', 'Liked Songs'), _folder('playlists', 'Playlists'), _folder('albums', 'Albums'), if (podcasts.all.isNotEmpty) _folder('podcasts', 'Podcasts'), _folder('downloads', 'Downloaded')],
     AudioService.recentRootId => [if (store.player.value?.song != null) _item(store.player.value!.song!)],
     'playlists' => [for (final p in store.playlists) _folder('playlist:${p.id}', p.name)],
+    'podcasts' => [for (final MapEntry(:key, value: (name, _)) in _shows.entries) _folder(key, name)],
     'albums' => [for (final a in store.albums) _folder('album:${a.key}', a.title, a.artist)],
     _ => [for (final s in _songsOf(parentMediaId)) _item(s, parent: parentMediaId)],
   };

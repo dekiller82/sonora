@@ -7,6 +7,7 @@
 // ignore_for_file: argument_type_not_assignable
 
 import 'api/app.dart';
+import 'api/podcasts.dart';
 
 import 'dart:async';
 import 'dart:convert';
@@ -40,6 +41,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   RustStreamSink<PlayerView> dco_decode_StreamSink_player_view_Sse(dynamic raw);
+
+  @protected
+  RustStreamSink<int> dco_decode_StreamSink_u_32_Sse(dynamic raw);
 
   @protected
   String dco_decode_String(dynamic raw);
@@ -78,7 +82,16 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   DeviceView dco_decode_device_view(dynamic raw);
 
   @protected
+  EpisodeList dco_decode_episode_list(dynamic raw);
+
+  @protected
+  EpisodeView dco_decode_episode_view(dynamic raw);
+
+  @protected
   double dco_decode_f_64(dynamic raw);
+
+  @protected
+  FoundShow dco_decode_found_show(dynamic raw);
 
   @protected
   int dco_decode_i_32(dynamic raw);
@@ -97,6 +110,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<DeviceView> dco_decode_list_device_view(dynamic raw);
+
+  @protected
+  List<EpisodeView> dco_decode_list_episode_view(dynamic raw);
+
+  @protected
+  List<FoundShow> dco_decode_list_found_show(dynamic raw);
 
   @protected
   List<MixView> dco_decode_list_mix_view(dynamic raw);
@@ -127,6 +146,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<ServerView> dco_decode_list_server_view(dynamic raw);
+
+  @protected
+  List<ShowView> dco_decode_list_show_view(dynamic raw);
 
   @protected
   List<SongView> dco_decode_list_song_view(dynamic raw);
@@ -192,6 +214,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   ServerView dco_decode_server_view(dynamic raw);
 
   @protected
+  ShowView dco_decode_show_view(dynamic raw);
+
+  @protected
   SongView dco_decode_song_view(dynamic raw);
 
   @protected
@@ -238,6 +263,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  RustStreamSink<int> sse_decode_StreamSink_u_32_Sse(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   String sse_decode_String(SseDeserializer deserializer);
 
   @protected
@@ -276,7 +306,16 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   DeviceView sse_decode_device_view(SseDeserializer deserializer);
 
   @protected
+  EpisodeList sse_decode_episode_list(SseDeserializer deserializer);
+
+  @protected
+  EpisodeView sse_decode_episode_view(SseDeserializer deserializer);
+
+  @protected
   double sse_decode_f_64(SseDeserializer deserializer);
+
+  @protected
+  FoundShow sse_decode_found_show(SseDeserializer deserializer);
 
   @protected
   int sse_decode_i_32(SseDeserializer deserializer);
@@ -295,6 +334,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<DeviceView> sse_decode_list_device_view(SseDeserializer deserializer);
+
+  @protected
+  List<EpisodeView> sse_decode_list_episode_view(SseDeserializer deserializer);
+
+  @protected
+  List<FoundShow> sse_decode_list_found_show(SseDeserializer deserializer);
 
   @protected
   List<MixView> sse_decode_list_mix_view(SseDeserializer deserializer);
@@ -333,6 +378,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<ServerView> sse_decode_list_server_view(SseDeserializer deserializer);
+
+  @protected
+  List<ShowView> sse_decode_list_show_view(SseDeserializer deserializer);
 
   @protected
   List<SongView> sse_decode_list_song_view(SseDeserializer deserializer);
@@ -404,6 +452,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   ServerView sse_decode_server_view(SseDeserializer deserializer);
 
   @protected
+  ShowView sse_decode_show_view(SseDeserializer deserializer);
+
+  @protected
   SongView sse_decode_song_view(SseDeserializer deserializer);
 
   @protected
@@ -458,6 +509,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_StreamSink_u_32_Sse(
+    RustStreamSink<int> self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_String(String self, SseSerializer serializer);
 
   @protected
@@ -503,7 +560,16 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_device_view(DeviceView self, SseSerializer serializer);
 
   @protected
+  void sse_encode_episode_list(EpisodeList self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_episode_view(EpisodeView self, SseSerializer serializer);
+
+  @protected
   void sse_encode_f_64(double self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_found_show(FoundShow self, SseSerializer serializer);
 
   @protected
   void sse_encode_i_32(int self, SseSerializer serializer);
@@ -526,6 +592,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_list_device_view(
     List<DeviceView> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_episode_view(
+    List<EpisodeView> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_found_show(
+    List<FoundShow> self,
     SseSerializer serializer,
   );
 
@@ -585,6 +663,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
     List<ServerView> self,
     SseSerializer serializer,
   );
+
+  @protected
+  void sse_encode_list_show_view(List<ShowView> self, SseSerializer serializer);
 
   @protected
   void sse_encode_list_song_view(List<SongView> self, SseSerializer serializer);
@@ -663,6 +744,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_server_view(ServerView self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_show_view(ShowView self, SseSerializer serializer);
 
   @protected
   void sse_encode_song_view(SongView self, SseSerializer serializer);

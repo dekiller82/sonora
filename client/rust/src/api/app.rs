@@ -17,16 +17,16 @@ use tokio::runtime::Runtime;
 
 static APP: OnceLock<Arc<Sonora>> = OnceLock::new();
 
-fn runtime() -> &'static Runtime {
+pub(crate) fn runtime() -> &'static Runtime {
     static RT: OnceLock<Runtime> = OnceLock::new();
     RT.get_or_init(|| tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().expect("start the runtime"))
 }
 
-fn app() -> &'static Arc<Sonora> {
+pub(crate) fn app() -> &'static Arc<Sonora> {
     APP.get().expect("open_app runs first")
 }
 
-async fn run<T: Send + 'static>(f: impl Future<Output = Result<T>> + Send + 'static) -> Result<T> {
+pub(crate) async fn run<T: Send + 'static>(f: impl Future<Output = Result<T>> + Send + 'static) -> Result<T> {
     runtime().spawn(f).await.map_err(|_| anyhow!("Something went wrong in the app."))?
 }
 
@@ -154,8 +154,10 @@ pub struct ChapterView {
     pub title: String,
 }
 
-fn view(s: &Song) -> SongView {
+pub(crate) fn view(s: &Song) -> SongView {
     let t = s.track();
+    // Pages of episodes are found by the id of their show.
+    let show = app().podcasts.show_of(&s.key);
     // Any copy may have the picture.
     let with_art = s.sources.iter().find(|c| !c.track.art.is_empty()).unwrap_or(&s.sources[0]);
     let mut servers: Vec<String> = vec![with_art.server.clone()];
@@ -165,9 +167,9 @@ fn view(s: &Song) -> SongView {
         title: t.title.clone(),
         artist: t.artist.clone(),
         album: t.album.clone(),
-        album_key: album_key(t),
+        album_key: show.clone().unwrap_or_else(|| album_key(t)),
         album_artist: t.album_artist.clone(),
-        artist_key: artist_key(&t.album_artist),
+        artist_key: show.unwrap_or_else(|| artist_key(&t.album_artist)),
         track_no: t.track_no,
         disc_no: t.disc_no,
         year: t.year,

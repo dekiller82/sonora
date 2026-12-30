@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../pages/collection.dart';
 import '../pages/artist.dart';
+import '../pages/podcasts.dart';
 import '../src/rust/api/app.dart' as core;
 import '../src/rust/api/app.dart' show MixView, Picture, SongView;
 import '../state.dart';
@@ -247,12 +248,12 @@ class LikeButton extends StatelessWidget {
   Widget build(BuildContext context) => ListenableBuilder(
     listenable: store,
     builder: (_, _) {
-      final on = store.liked.containsKey(song.key);
+      final on = store.liked.containsKey(song.key), list = isEpisode(song) ? 'Your Episodes' : 'Liked Songs';
       if (!on && hideWhenOff) return const SizedBox(width: 40);
       return IconButton(
         iconSize: size,
-        tooltip: on ? 'Remove from Liked Songs' : 'Add to Liked Songs',
-        onPressed: () => attempt(() => store.toggleLike(song), done: on ? 'Removed from Liked Songs' : 'Added to Liked Songs'),
+        tooltip: on ? 'Remove from $list' : 'Add to $list',
+        onPressed: () => attempt(() => store.toggleLike(song), done: on ? 'Removed from $list' : 'Added to $list'),
         icon: AnimatedSwitcher(
           duration: Motion.waveIn,
           transitionBuilder: (c, a) => ScaleTransition(scale: CurvedAnimation(parent: a, curve: Curves.easeOutBack), child: c),
@@ -274,17 +275,19 @@ void songMenu(BuildContext context, List<SongView> songs, {Offset? at, List<(Ico
   final actions = <_Action>[
     (Icons.playlist_play_rounded, 'Play next', () { core.enqueue(keys: keys, next: true); say('Plays next'); }),
     (Icons.queue_music_rounded, 'Add to queue', () { core.enqueue(keys: keys, next: false); say('Added to queue'); }),
-    (Icons.add_rounded, 'Add to playlist', () => playlistPicker(keys)),
+    if (!songs.any(isEpisode)) (Icons.add_rounded, 'Add to playlist', () => playlistPicker(keys)),
     if (one != null)
       store.liked.containsKey(one.key)
-          ? (Icons.check_circle, 'Remove from Liked Songs', () => attempt(() => store.toggleLike(one)))
-          : (Icons.add_circle_outline, 'Add to Liked Songs', () => attempt(() => store.toggleLike(one))),
+          ? (Icons.check_circle, 'Remove from ${isEpisode(one) ? 'Your Episodes' : 'Liked Songs'}', () => attempt(() => store.toggleLike(one)))
+          : (Icons.add_circle_outline, 'Add to ${isEpisode(one) ? 'Your Episodes' : 'Liked Songs'}', () => attempt(() => store.toggleLike(one))),
     if (down)
       (Icons.delete_outline_rounded, 'Remove download', () => core.removeDownloads(keys: keys))
     else
       (Icons.arrow_circle_down_rounded, 'Download', () => core.download(keys: keys)),
     if (one == null || !one.spoken) (Icons.radio_rounded, 'Start radio', () => openRadio(one?.title ?? songs.first.album, songs)),
-    if (one != null) ...[
+    if (one != null && isEpisode(one))
+      (Icons.podcasts_rounded, 'Go to podcast', () => openAlbum(one.albumKey))
+    else if (one != null) ...[
       (Icons.album_outlined, 'Go to album', () => openAlbum(one.albumKey)),
       (Icons.person_outline_rounded, 'Go to artist', () => openPage(ArtistPage(one.artistKey))),
     ],
@@ -303,7 +306,7 @@ void songMenu(BuildContext context, List<SongView> songs, {Offset? at, List<(Ico
               ListTile(
                 leading: Cover(one.picture, size: 48),
                 title: Text(one.title, maxLines: 1, overflow: TextOverflow.ellipsis),
-                subtitle: Text('${one.artist}\n${quality(one)}${store.servers.length > 1 ? ' on ${one.servers.map(store.serverName).join(', ')}' : ''}', style: const TextStyle(color: C.dim)),
+                subtitle: Text('${one.artist}\n${isEpisode(one) ? longTime(one.durationMs) : quality(one)}${store.servers.length > 1 ? ' on ${one.servers.map(store.serverName).join(', ')}' : ''}', style: const TextStyle(color: C.dim)),
                 isThreeLine: true,
               ),
             for (final (icon, text, run) in actions)
@@ -327,7 +330,10 @@ void songMenu(BuildContext context, List<SongView> songs, {Offset? at, List<(Ico
   ).then((run) => run?.call());
 }
 
-void openAlbum(String key) => openPage(CollectionPage.album(key));
+/// Episodes play like songs, and have the id of their show in place of an album.
+bool isEpisode(SongView s) => s.key.startsWith('ep-');
+
+void openAlbum(String key) => openPage(key.startsWith('show-') ? ShowPage(key) : CollectionPage.album(key));
 
 Future<String?> askName(String title, {String value = '', String label = 'Name', String action = 'Save', bool secret = false}) {
   final text = TextEditingController(text: value);
