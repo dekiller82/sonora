@@ -9,6 +9,7 @@ import '../theme.dart';
 import 'artwork.dart';
 import 'common.dart';
 import 'lyrics.dart';
+import 'spoken.dart';
 import 'waveform.dart';
 
 void togglePlay() => core.setPlaying(on_: !(store.player.value?.playing ?? false));
@@ -19,6 +20,7 @@ class TransportButtons extends StatelessWidget {
   final bool large;
   @override
   Widget build(BuildContext context) {
+    if (p.song?.spoken ?? false) return SpokenButtons(p, large: large);
     final side = large ? 28.0 : 20.0, skip = large ? 40.0 : 24.0;
     final active = p.song != null;
     final parts = [
@@ -46,7 +48,7 @@ class TransportButtons extends StatelessWidget {
 String signalPath(PlayerView p) {
   final s = p.song;
   if (s == null) return '';
-  final q = quality(s);
+  final q = quality(s) + (p.levelled ? ', volume levelled' : '');
   return p.outputRate > 0 && p.fileRate > 0 && p.outputRate != p.fileRate ? '$q, converted to ${(p.outputRate / 1000).toStringAsFixed(1)} kHz' : q;
 }
 
@@ -95,9 +97,10 @@ class PlayerBar extends StatelessWidget {
                 mainAxisAlignment: MainAxisAlignment.end,
                 children: [
                   if (s != null && MediaQuery.sizeOf(context).width > 1360) Flexible(child: Text(signalPath(p), maxLines: 2, textAlign: TextAlign.right, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 10, color: s.lossless ? C.accent : C.dim))),
-                  ValueListenableBuilder(
+                  if (!(s?.spoken ?? false)) SleepButton(p),
+                  if (!(s?.spoken ?? false)) ValueListenableBuilder(
                     valueListenable: lyricsOpen,
-                    builder: (_, on, _) => IconButton(iconSize: 20, tooltip: 'Lyrics', onPressed: toggleLyrics, icon: Icon(Icons.mic_external_on_rounded, color: on ? C.accent : C.dim)),
+                    builder: (_, on, _) => IconButton(iconSize: 20, tooltip: 'Lyrics', onPressed: toggleLyrics, icon: Icon(Icons.lyrics_outlined, color: on ? C.accent : C.dim)),
                   ),
                   for (final (kind, icon, name) in [if (MediaQuery.sizeOf(context).width >= Sizes.rightPanelWidth) (SidePanelKind.playing, Icons.slideshow_rounded, 'Now playing'), (SidePanelKind.queue, Icons.queue_music_rounded, 'Queue'), (SidePanelKind.devices, Icons.speaker_group_outlined, 'Devices')])
                     IconButton(iconSize: 20, tooltip: name, onPressed: () => onPanel(kind), icon: Icon(icon, color: panel == kind ? C.accent : C.dim)),
@@ -226,6 +229,7 @@ class SidePanel extends StatelessWidget {
               Row(children: [Expanded(child: _TitleArtist(s, titleSize: 24, artistSize: 16)), LikeButton(s)]),
               const SizedBox(height: 16),
               SongFacts(s, p!),
+              if (s.chapters.isNotEmpty) ...[const SizedBox(height: 24), const Text('Chapters', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700)), const SizedBox(height: 8), ChapterList(s)],
             ],
           );
         },
@@ -246,7 +250,7 @@ class SongFacts extends StatelessWidget {
     child: Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        const Text('About this song', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700)),
+        Text(s.spoken ? 'About this book' : 'About this song', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700)),
         const SizedBox(height: 8),
         for (final (k, v) in [
           ('Album', s.album),
@@ -507,7 +511,7 @@ class _FullPlayerState extends State<FullPlayer> {
                       children: [
                         IconButton(tooltip: 'Close player', color: C.text, iconSize: 32, onPressed: widget.onClose, icon: const Icon(Icons.keyboard_arrow_down_rounded)),
                         Expanded(child: Text(store.playingFrom.isEmpty ? s.album : store.playingFrom, textAlign: TextAlign.center, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w700))),
-                        IconButton(tooltip: 'More options', color: C.text, onPressed: () => songMenu(context, [s], extra: [(Icons.info_outline_rounded, 'About this song', () => phoneSheet(context, Padding(padding: const EdgeInsets.all(16), child: SongFacts(s, p))))]), icon: const Icon(Icons.more_vert_rounded)),
+                        IconButton(tooltip: 'More options', color: C.text, onPressed: () => songMenu(context, [s], extra: [(Icons.bedtime_outlined, 'Sleep timer', () => sleepMenu(context, p)), (Icons.info_outline_rounded, 'About this song', () => phoneSheet(context, Padding(padding: const EdgeInsets.all(16), child: SongFacts(s, p))))]), icon: const Icon(Icons.more_vert_rounded)),
                       ],
                     ),
                     Expanded(
@@ -538,7 +542,10 @@ class _FullPlayerState extends State<FullPlayer> {
                             children: [
                               IconButton(tooltip: 'Devices', onPressed: () => phoneSheet(context, const DeviceList()), icon: const Icon(Icons.speaker_group_outlined)),
                               Expanded(child: Text(signalPath(p), textAlign: TextAlign.center, style: TextStyle(fontSize: 12, color: s.lossless ? C.text : C.dim))),
-                              IconButton(tooltip: 'Lyrics', onPressed: () => phoneSheet(context, const LyricsView(), tall: true), icon: const Icon(Icons.mic_external_on_rounded)),
+                              if (s.spoken)
+                                IconButton(tooltip: 'Chapters', onPressed: s.chapters.isEmpty ? null : () => phoneSheet(context, SingleChildScrollView(child: ChapterList(s)), tall: true), icon: const Icon(Icons.toc_rounded))
+                              else
+                                IconButton(tooltip: 'Lyrics', onPressed: () => phoneSheet(context, const LyricsView(), tall: true), icon: const Icon(Icons.lyrics_outlined)),
                               IconButton(tooltip: 'Queue', onPressed: () => phoneSheet(context, const QueueView(), tall: true), icon: const Icon(Icons.queue_music_rounded)),
                             ],
                           ),

@@ -6,6 +6,7 @@ import '../state.dart';
 import '../theme.dart';
 import '../widgets/artwork.dart';
 import '../widgets/common.dart';
+import '../widgets/spoken.dart';
 import 'artist.dart';
 
 /// Page of an album, a playlist or the liked songs.
@@ -49,7 +50,7 @@ class _CollectionPageState extends State<CollectionPage> {
       // Falls back to every copy when the album is hidden by a filter.
       songs = store.albumByKey[widget.album]?.songs ?? [for (final s in store.byKey.values) if (s.albumKey == widget.album) s];
       title = songs.firstOrNull?.album ?? 'Album';
-      kind = 'Album';
+      kind = songs.firstOrNull?.spoken ?? false ? 'Audiobook' : 'Album';
       by = songs.firstOrNull?.albumArtist ?? '';
     } else if (widget.liked) {
       songs = store.likedSongs;
@@ -62,9 +63,9 @@ class _CollectionPageState extends State<CollectionPage> {
       by = list?.owner ?? '';
     }
     final cover = songs.where((s) => s.art.isNotEmpty).firstOrNull?.picture;
-    final phone = isPhone(context);
+    final phone = isPhone(context), spoken = songs.firstOrNull?.spoken ?? false;
     final year = songs.fold(0, (m, s) => s.year > m ? s.year : m);
-    final facts = [if (widget.album != null && year > 0) '$year', count(songs.length, 'song'), longTime(songs.fold(0, (t, s) => t + s.durationMs))].join(' • ');
+    final facts = [if (widget.album != null && year > 0) '$year', count(songs.length, spoken ? 'part' : 'song'), longTime(songs.fold(0, (t, s) => t + s.durationMs))].join(' • ');
     final icon = widget.liked ? Icons.favorite_rounded : (widget.album != null ? Icons.album_rounded : Icons.queue_music_rounded);
     final discs = {for (final s in songs) s.discNo < 1 ? 1 : s.discNo}.length;
 
@@ -145,7 +146,7 @@ class _CollectionPageState extends State<CollectionPage> {
     final all = [for (final s in songs) s.key];
     final downloaded = songs.isNotEmpty && songs.every((s) => s.downloaded);
     final busy = songs.any((s) => store.downloading.contains(s.key));
-    final shuffle = IconButton(iconSize: 28, tooltip: 'Shuffle play', onPressed: songs.isEmpty ? null : () => store.playSongs(songs, shuffle: true, from: title), icon: const Icon(Icons.shuffle_rounded));
+    final shuffle = spoken ? const SizedBox.shrink() : IconButton(iconSize: 28, tooltip: 'Shuffle play', onPressed: songs.isEmpty ? null : () => store.playSongs(songs, shuffle: true, from: title), icon: const Icon(Icons.shuffle_rounded));
     final actions = Padding(
       padding: EdgeInsets.symmetric(horizontal: phone ? 8 : 24, vertical: phone ? 8 : 20),
       child: Row(
@@ -219,7 +220,7 @@ class _CollectionPageState extends State<CollectionPage> {
                         number: phone && widget.album == null ? null : (widget.album != null && s.trackNo > 0 ? s.trackNo : i + 1),
                         showCover: widget.album == null,
                         showAlbum: widget.album == null,
-                        onPlay: () => store.playSongs(songs, index: i, from: title),
+                        onPlay: () => s.spoken ? core.play(keys: all.toList(), index: i) : store.playSongs(songs, index: i, from: title),
                         menu: [
                           if (list != null && list.mine)
                             (Icons.remove_circle_outline, 'Remove from this playlist', () {
@@ -229,6 +230,17 @@ class _CollectionPageState extends State<CollectionPage> {
                             }),
                         ],
                       );
+                      if (s.spoken && s.chapters.isNotEmpty) {
+                        return Column(
+                          children: [
+                            if (songs.length > 1) row,
+                            ChapterList(s, onPlay: (ms) {
+                              store.playingFrom = title;
+                              core.play(keys: all.toList(), index: i, atMs: ms);
+                            }),
+                          ],
+                        );
+                      }
                       final disc = s.discNo < 1 ? 1 : s.discNo;
                       if (widget.album == null || discs < 2 || (i > 0 && (songs[i - 1].discNo < 1 ? 1 : songs[i - 1].discNo) == disc)) return row;
                       return Column(

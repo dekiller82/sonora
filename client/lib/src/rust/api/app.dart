@@ -156,6 +156,25 @@ void setShuffle({required bool on_}) =>
 void setRepeat({required RepeatMode mode}) =>
     RustLib.instance.api.crateApiAppSetRepeat(mode: mode);
 
+SoundView sound() => RustLib.instance.api.crateApiAppSound();
+
+Future<void> setSound({required SoundView sound}) =>
+    RustLib.instance.api.crateApiAppSetSound(sound: sound);
+
+/// Middle of each equaliser band in Hz.
+Int32List equalizerBands() => RustLib.instance.api.crateApiAppEqualizerBands();
+
+/// Stops the music after some minutes. Without minutes, the timer is turned off.
+void setSleep({int? minutes}) =>
+    RustLib.instance.api.crateApiAppSetSleep(minutes: minutes);
+
+/// Stops the music at the end of the chapter, or of the song when it has no chapters.
+void sleepAtEnd() => RustLib.instance.api.crateApiAppSleepAtEnd();
+
+/// Where each started audiobook file stopped, by song key.
+Future<Map<String, Progress>> progress() =>
+    RustLib.instance.api.crateApiAppProgress();
+
 Future<List<String>> soundDevices() =>
     RustLib.instance.api.crateApiAppSoundDevices();
 
@@ -177,6 +196,24 @@ Future<void> controlDevice({required String device, required String action}) =>
     );
 
 enum AppEvent { library_, servers, userData, downloads, devices }
+
+class ChapterView {
+  final int startMs;
+  final String title;
+
+  const ChapterView({required this.startMs, required this.title});
+
+  @override
+  int get hashCode => startMs.hashCode ^ title.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is ChapterView &&
+          runtimeType == other.runtimeType &&
+          startMs == other.startMs &&
+          title == other.title;
+}
 
 class DeviceView {
   final String id;
@@ -293,6 +330,13 @@ class PlayerView {
   final double volume;
   final int fileRate;
   final int outputRate;
+  final double speed;
+
+  /// The volume was changed to match other songs.
+  final bool levelled;
+
+  /// Time until the sleep timer stops the music, or -1 when it waits for the end of the song or chapter.
+  final int? sleepMs;
   final String? error;
 
   const PlayerView({
@@ -310,6 +354,9 @@ class PlayerView {
     required this.volume,
     required this.fileRate,
     required this.outputRate,
+    required this.speed,
+    required this.levelled,
+    this.sleepMs,
     this.error,
   });
 
@@ -329,6 +376,9 @@ class PlayerView {
       volume.hashCode ^
       fileRate.hashCode ^
       outputRate.hashCode ^
+      speed.hashCode ^
+      levelled.hashCode ^
+      sleepMs.hashCode ^
       error.hashCode;
 
   @override
@@ -350,6 +400,9 @@ class PlayerView {
           volume == other.volume &&
           fileRate == other.fileRate &&
           outputRate == other.outputRate &&
+          speed == other.speed &&
+          levelled == other.levelled &&
+          sleepMs == other.sleepMs &&
           error == other.error;
 }
 
@@ -390,6 +443,26 @@ class PlaylistInfo {
           owner == other.owner &&
           mine == other.mine &&
           songs == other.songs;
+}
+
+class Progress {
+  final int positionMs;
+
+  /// Seconds since 1970.
+  final int at;
+
+  const Progress({required this.positionMs, required this.at});
+
+  @override
+  int get hashCode => positionMs.hashCode ^ at.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is Progress &&
+          runtimeType == other.runtimeType &&
+          positionMs == other.positionMs &&
+          at == other.at;
 }
 
 class QueueItem {
@@ -498,6 +571,10 @@ class SongView {
   final int added;
   final bool downloaded;
 
+  /// Audiobooks and podcasts, which have speed, chapters and a saved position.
+  final bool spoken;
+  final List<ChapterView> chapters;
+
   const SongView({
     required this.key,
     required this.title,
@@ -520,6 +597,8 @@ class SongView {
     required this.servers,
     required this.added,
     required this.downloaded,
+    required this.spoken,
+    required this.chapters,
   });
 
   @override
@@ -544,7 +623,9 @@ class SongView {
       art.hashCode ^
       servers.hashCode ^
       added.hashCode ^
-      downloaded.hashCode;
+      downloaded.hashCode ^
+      spoken.hashCode ^
+      chapters.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -571,5 +652,43 @@ class SongView {
           art == other.art &&
           servers == other.servers &&
           added == other.added &&
-          downloaded == other.downloaded;
+          downloaded == other.downloaded &&
+          spoken == other.spoken &&
+          chapters == other.chapters;
+}
+
+/// How the sound is shaped.
+class SoundView {
+  /// Seconds that two songs overlap.
+  final double crossfade;
+
+  /// Loudness in LUFS that every song is brought to.
+  final double? level;
+
+  /// Equaliser gains in dB, for the bands from [`equalizer_bands`].
+  final Float64List bands;
+
+  /// Speed of audiobooks and podcasts.
+  final double speed;
+
+  const SoundView({
+    required this.crossfade,
+    this.level,
+    required this.bands,
+    required this.speed,
+  });
+
+  @override
+  int get hashCode =>
+      crossfade.hashCode ^ level.hashCode ^ bands.hashCode ^ speed.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is SoundView &&
+          runtimeType == other.runtimeType &&
+          crossfade == other.crossfade &&
+          level == other.level &&
+          bands == other.bands &&
+          speed == other.speed;
 }

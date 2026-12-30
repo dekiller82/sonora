@@ -11,6 +11,7 @@ axum = { version = "0.8.9", features = ["ws", "macros"] }
 bytes = "1.12.2"
 clap = { version = "4.6.10", features = ["derive"] }
 futures-util = "0.3.34"
+ebur128 = "0.1.11"
 hex = "0.4.3"
 hyper = "1.13.1"
 hyper-util = { version = "0.1.23", features = ["tokio", "server", "service", "http1"] }

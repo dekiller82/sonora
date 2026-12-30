@@ -33,6 +33,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   Map<String, Picture> dco_decode_Map_String_picture_None(dynamic raw);
 
   @protected
+  Map<String, Progress> dco_decode_Map_String_progress_None(dynamic raw);
+
+  @protected
   RustStreamSink<AppEvent> dco_decode_StreamSink_app_event_Sse(dynamic raw);
 
   @protected
@@ -48,6 +51,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   bool dco_decode_bool(dynamic raw);
 
   @protected
+  double dco_decode_box_autoadd_f_64(dynamic raw);
+
+  @protected
   int dco_decode_box_autoadd_i_32(dynamic raw);
 
   @protected
@@ -55,6 +61,15 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   SongView dco_decode_box_autoadd_song_view(dynamic raw);
+
+  @protected
+  SoundView dco_decode_box_autoadd_sound_view(dynamic raw);
+
+  @protected
+  int dco_decode_box_autoadd_u_32(dynamic raw);
+
+  @protected
+  ChapterView dco_decode_chapter_view(dynamic raw);
 
   @protected
   DeviceView dco_decode_device_view(dynamic raw);
@@ -75,10 +90,19 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<String> dco_decode_list_String(dynamic raw);
 
   @protected
+  List<ChapterView> dco_decode_list_chapter_view(dynamic raw);
+
+  @protected
   List<DeviceView> dco_decode_list_device_view(dynamic raw);
 
   @protected
   List<PlaylistInfo> dco_decode_list_playlist_info(dynamic raw);
+
+  @protected
+  Float64List dco_decode_list_prim_f_64_strict(dynamic raw);
+
+  @protected
+  Int32List dco_decode_list_prim_i_32_strict(dynamic raw);
 
   @protected
   Uint8List dco_decode_list_prim_u_8_strict(dynamic raw);
@@ -93,6 +117,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<(String, Picture)> dco_decode_list_record_string_picture(dynamic raw);
 
   @protected
+  List<(String, Progress)> dco_decode_list_record_string_progress(dynamic raw);
+
+  @protected
   List<ServerView> dco_decode_list_server_view(dynamic raw);
 
   @protected
@@ -102,10 +129,16 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   String? dco_decode_opt_String(dynamic raw);
 
   @protected
+  double? dco_decode_opt_box_autoadd_f_64(dynamic raw);
+
+  @protected
   int? dco_decode_opt_box_autoadd_i_32(dynamic raw);
 
   @protected
   SongView? dco_decode_opt_box_autoadd_song_view(dynamic raw);
+
+  @protected
+  int? dco_decode_opt_box_autoadd_u_32(dynamic raw);
 
   @protected
   List<String>? dco_decode_opt_list_String(dynamic raw);
@@ -120,6 +153,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   PlaylistInfo dco_decode_playlist_info(dynamic raw);
 
   @protected
+  Progress dco_decode_progress(dynamic raw);
+
+  @protected
   QueueItem dco_decode_queue_item(dynamic raw);
 
   @protected
@@ -127,6 +163,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   (String, Picture) dco_decode_record_string_picture(dynamic raw);
+
+  @protected
+  (String, Progress) dco_decode_record_string_progress(dynamic raw);
 
   @protected
   RepeatMode dco_decode_repeat_mode(dynamic raw);
@@ -139,6 +178,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   SongView dco_decode_song_view(dynamic raw);
+
+  @protected
+  SoundView dco_decode_sound_view(dynamic raw);
 
   @protected
   int dco_decode_u_32(dynamic raw);
@@ -163,6 +205,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  Map<String, Progress> sse_decode_Map_String_progress_None(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   RustStreamSink<AppEvent> sse_decode_StreamSink_app_event_Sse(
     SseDeserializer deserializer,
   );
@@ -182,6 +229,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   bool sse_decode_bool(SseDeserializer deserializer);
 
   @protected
+  double sse_decode_box_autoadd_f_64(SseDeserializer deserializer);
+
+  @protected
   int sse_decode_box_autoadd_i_32(SseDeserializer deserializer);
 
   @protected
@@ -191,6 +241,15 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   SongView sse_decode_box_autoadd_song_view(SseDeserializer deserializer);
+
+  @protected
+  SoundView sse_decode_box_autoadd_sound_view(SseDeserializer deserializer);
+
+  @protected
+  int sse_decode_box_autoadd_u_32(SseDeserializer deserializer);
+
+  @protected
+  ChapterView sse_decode_chapter_view(SseDeserializer deserializer);
 
   @protected
   DeviceView sse_decode_device_view(SseDeserializer deserializer);
@@ -211,12 +270,21 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<String> sse_decode_list_String(SseDeserializer deserializer);
 
   @protected
+  List<ChapterView> sse_decode_list_chapter_view(SseDeserializer deserializer);
+
+  @protected
   List<DeviceView> sse_decode_list_device_view(SseDeserializer deserializer);
 
   @protected
   List<PlaylistInfo> sse_decode_list_playlist_info(
     SseDeserializer deserializer,
   );
+
+  @protected
+  Float64List sse_decode_list_prim_f_64_strict(SseDeserializer deserializer);
+
+  @protected
+  Int32List sse_decode_list_prim_i_32_strict(SseDeserializer deserializer);
 
   @protected
   Uint8List sse_decode_list_prim_u_8_strict(SseDeserializer deserializer);
@@ -235,6 +303,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  List<(String, Progress)> sse_decode_list_record_string_progress(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   List<ServerView> sse_decode_list_server_view(SseDeserializer deserializer);
 
   @protected
@@ -244,10 +317,16 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   String? sse_decode_opt_String(SseDeserializer deserializer);
 
   @protected
+  double? sse_decode_opt_box_autoadd_f_64(SseDeserializer deserializer);
+
+  @protected
   int? sse_decode_opt_box_autoadd_i_32(SseDeserializer deserializer);
 
   @protected
   SongView? sse_decode_opt_box_autoadd_song_view(SseDeserializer deserializer);
+
+  @protected
+  int? sse_decode_opt_box_autoadd_u_32(SseDeserializer deserializer);
 
   @protected
   List<String>? sse_decode_opt_list_String(SseDeserializer deserializer);
@@ -260,6 +339,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   PlaylistInfo sse_decode_playlist_info(SseDeserializer deserializer);
+
+  @protected
+  Progress sse_decode_progress(SseDeserializer deserializer);
 
   @protected
   QueueItem sse_decode_queue_item(SseDeserializer deserializer);
@@ -275,6 +357,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  (String, Progress) sse_decode_record_string_progress(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   RepeatMode sse_decode_repeat_mode(SseDeserializer deserializer);
 
   @protected
@@ -285,6 +372,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   SongView sse_decode_song_view(SseDeserializer deserializer);
+
+  @protected
+  SoundView sse_decode_sound_view(SseDeserializer deserializer);
 
   @protected
   int sse_decode_u_32(SseDeserializer deserializer);
@@ -314,6 +404,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_Map_String_progress_None(
+    Map<String, Progress> self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_StreamSink_app_event_Sse(
     RustStreamSink<AppEvent> self,
     SseSerializer serializer,
@@ -335,6 +431,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_bool(bool self, SseSerializer serializer);
 
   @protected
+  void sse_encode_box_autoadd_f_64(double self, SseSerializer serializer);
+
+  @protected
   void sse_encode_box_autoadd_i_32(int self, SseSerializer serializer);
 
   @protected
@@ -348,6 +447,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
     SongView self,
     SseSerializer serializer,
   );
+
+  @protected
+  void sse_encode_box_autoadd_sound_view(
+    SoundView self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_u_32(int self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_chapter_view(ChapterView self, SseSerializer serializer);
 
   @protected
   void sse_encode_device_view(DeviceView self, SseSerializer serializer);
@@ -368,6 +479,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_list_String(List<String> self, SseSerializer serializer);
 
   @protected
+  void sse_encode_list_chapter_view(
+    List<ChapterView> self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_list_device_view(
     List<DeviceView> self,
     SseSerializer serializer,
@@ -376,6 +493,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_list_playlist_info(
     List<PlaylistInfo> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_prim_f_64_strict(
+    Float64List self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_prim_i_32_strict(
+    Int32List self,
     SseSerializer serializer,
   );
 
@@ -404,6 +533,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_list_record_string_progress(
+    List<(String, Progress)> self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_list_server_view(
     List<ServerView> self,
     SseSerializer serializer,
@@ -416,6 +551,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_opt_String(String? self, SseSerializer serializer);
 
   @protected
+  void sse_encode_opt_box_autoadd_f_64(double? self, SseSerializer serializer);
+
+  @protected
   void sse_encode_opt_box_autoadd_i_32(int? self, SseSerializer serializer);
 
   @protected
@@ -423,6 +561,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
     SongView? self,
     SseSerializer serializer,
   );
+
+  @protected
+  void sse_encode_opt_box_autoadd_u_32(int? self, SseSerializer serializer);
 
   @protected
   void sse_encode_opt_list_String(List<String>? self, SseSerializer serializer);
@@ -435,6 +576,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_playlist_info(PlaylistInfo self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_progress(Progress self, SseSerializer serializer);
 
   @protected
   void sse_encode_queue_item(QueueItem self, SseSerializer serializer);
@@ -452,6 +596,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_record_string_progress(
+    (String, Progress) self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_repeat_mode(RepeatMode self, SseSerializer serializer);
 
   @protected
@@ -462,6 +612,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_song_view(SongView self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_sound_view(SoundView self, SseSerializer serializer);
 
   @protected
   void sse_encode_u_32(int self, SseSerializer serializer);

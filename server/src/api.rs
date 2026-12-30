@@ -295,7 +295,8 @@ fn track_json(r: &Row) -> rusqlite::Result<Value> {
         "sampleRate": r.get::<_, i64>(12)?, "bitDepth": r.get::<_, i64>(13)?, "channels": r.get::<_, i64>(14)?,
         "bitrate": r.get::<_, i64>(15)?, "lossless": r.get::<_, bool>(16)?, "gain": r.get::<_, Option<f64>>(17)?,
         "albumGain": r.get::<_, Option<f64>>(18)?, "art": r.get::<_, String>(19)?, "added": r.get::<_, i64>(20)?,
-        "size": r.get::<_, i64>(21)?, "ext": ext_of(&r.get::<_, String>(22)?),
+        "size": r.get::<_, i64>(21)?, "ext": ext_of(&r.get::<_, String>(22)?), "peak": r.get::<_, Option<f64>>(23)?,
+        "chapters": serde_json::from_str::<Value>(&r.get::<_, String>(24)?).unwrap_or_default(),
     }))
 }
 
@@ -320,7 +321,7 @@ async fn library(State(app): S, u: User, Query(q): Query<Since>) -> Res {
         let tracks = c
             .prepare(&format!(
                 "SELECT id,library_id,title,artist,album,album_artist,track_no,disc_no,year,genre,duration_ms,codec,sample_rate,bit_depth,
-                 channels,bitrate,lossless,gain,album_gain,art,added,size,relpath FROM tracks t WHERE rev>?2 AND missing=0 AND {VISIBLE}"
+                 channels,bitrate,lossless,gain,album_gain,art,added,size,relpath,peak,chapters FROM tracks t WHERE rev>?2 AND missing=0 AND {VISIBLE}"
             ))?
             .query_map(params![u.id, since], track_json)?
             .collect::<rusqlite::Result<Vec<_>>>()?;

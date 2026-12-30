@@ -462,7 +462,7 @@ mod tests {
             c.execute("INSERT INTO libraries VALUES(1,'Music',?,'music')", [dir.to_string_lossy()]).unwrap();
             for (id, title, album, genre) in [("t1", "Wire", "Copper", ""), ("t2", "Static", "Copper", "Folk"), ("t3", "Other", "Unheard", "")] {
                 c.execute(
-                    "INSERT INTO tracks VALUES(?1,1,?1,1,1,?2,'Mira Voss',?3,'Mira Voss',1,1,0,?4,40000,'flac',44100,16,2,0,1,NULL,NULL,'',0,0,1)",
+                    "INSERT INTO tracks VALUES(?1,1,?1,1,1,?2,'Mira Voss',?3,'Mira Voss',1,1,0,?4,40000,'flac',44100,16,2,0,1,NULL,NULL,NULL,'[]','',0,0,1)",
                     params![id, title, album, genre],
                 )
                 .unwrap();

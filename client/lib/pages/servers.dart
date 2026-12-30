@@ -4,6 +4,7 @@ import '../src/rust/api/app.dart' as core;
 import '../state.dart';
 import '../theme.dart';
 import '../widgets/common.dart';
+import 'sound.dart';
 import 'stats.dart';
 
 class ServersPage extends StatefulWidget {
@@ -57,6 +58,7 @@ class _ServersPageState extends State<ServersPage> {
                 ),
               ),
             ),
+            const SoundSettings(),
             const _Heading('You'),
             ListTile(leading: const Icon(Icons.insights_rounded), title: const Text('Listening stats'), onTap: () => openPage(const StatsPage())),
             ListTile(leading: const Icon(Icons.info_outline_rounded), title: const Text('Licences'), onTap: () => showLicensePage(context: context, applicationName: 'Sonora', useRootNavigator: true)),

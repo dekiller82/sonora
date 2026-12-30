@@ -1,6 +1,6 @@
 use crate::library::{self, Filter, Song, Source};
 use crate::output::open_device;
-use crate::player::{Listened, Player};
+use crate::player::{Listened, Player, Sleep, Sound};
 use crate::server::{self, Config, Play, Server};
 use crate::source::HttpSource;
 use crate::{now_ms, random_id, write_atomic};
@@ -52,6 +52,8 @@ pub struct PlaylistView {
 struct Settings {
     device_id: String,
     output: Option<String>,
+    #[serde(default)]
+    sound: Sound,
 }
 
 #[derive(Default)]
@@ -152,6 +154,7 @@ impl Sonora {
                 }
             }),
         );
+        player.set_sound(app.settings.lock().unwrap().sound.clone());
         let _ = app.player.set(player);
         for c in configs {
             app.connect(Arc::new(Server::new(c, app.http.clone(), &app.dir, None)));
@@ -559,6 +562,29 @@ impl Sonora {
         if best.1 > song.track().duration_ms - 10_000 { 0 } else { best.1 }
     }
 
+    /// Position in milliseconds, and when it was saved, for every started audiobook file.
+    pub fn progress(&self) -> HashMap<String, (i64, i64)> {
+        let mut out: HashMap<String, (i64, i64)> = HashMap::new();
+        for s in self.servers() {
+            for p in &s.user.read().unwrap().progress {
+                if let Some(song) = self.song_by_id(&s.config.id, &p.track) {
+                    let e = out.entry(song.key.clone()).or_default();
+                    if p.at > e.1 {
+                        *e = (p.position_ms, p.at);
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// Stops at the end of the chapter, or of the song when it has no chapters.
+    pub fn sleep_at_end(&self) {
+        let s = self.player().state().borrow().clone();
+        let next = s.current.as_ref().and_then(|i| i.song.track().chapters.iter().map(|c| c.start_ms).find(|c| *c > s.position_ms + 500));
+        self.player().set_sleep(Some(next.map_or(Sleep::EndOfTrack, Sleep::Position)));
+    }
+
     async fn save_position(&self, song: &Song, ms: i64) {
         for c in song.sources.iter().filter(|c| c.audiobook) {
             let Ok(s) = self.server(&c.server) else { continue };
@@ -594,6 +620,16 @@ impl Sonora {
             write_atomic(&self.dir.join("settings.json"), &serde_json::to_vec(&*s)?)?;
         }
         self.player().output_changed();
+        Ok(())
+    }
+
+    pub fn set_sound(&self, sound: Sound) -> Result<()> {
+        {
+            let mut s = self.settings.lock().unwrap();
+            s.sound = sound.clone();
+            write_atomic(&self.dir.join("settings.json"), &serde_json::to_vec(&*s)?)?;
+        }
+        self.player().set_sound(sound);
         Ok(())
     }
 
@@ -769,6 +805,7 @@ async fn report_state(app: Weak<Sonora>) {
             && !s.loading && (now - saved_at > 15_000 || (changed && !s.playing)) {
                 saved_at = now;
                 app.save_position(&i.song, s.position_ms).await;
+                app.emit(Event::UserData);
             }
     }
 }
