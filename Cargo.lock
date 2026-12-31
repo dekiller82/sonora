@@ -3344,6 +3344,7 @@ dependencies = [
  "rand 0.10.5",
  "reqwest",
  "ringbuf",
+ "rusqlite",
  "rustls",
  "serde",
  "serde_json",

@@ -79,6 +79,7 @@ pub fn router(app: Arc<App>) -> Router {
         .merge(update::routes())
         .merge(invite::routes())
         .merge(podcasts::routes())
+        .merge(crate::unused::routes())
         .layer(CompressionLayer::new().compress_when(
             // Sound is compressed already, and apps need to know the size of what they download.
             DefaultPredicate::new().and(NotForContentType::const_new("audio/")).and(NotForContentType::const_new("video/")),
@@ -839,6 +840,8 @@ async fn device_link(app: Arc<App>, u: User, mut ws: WebSocket) {
             },
             _ = ping.tick() => {
                 if !std::mem::take(&mut alive) || ws.send(Message::Ping(Default::default())).await.is_err() { break }
+                // A device can stay connected for months without asking for anything.
+                let _ = crate::unused::used(&app.db.lock(), &u.token_hash);
             }
         }
     }

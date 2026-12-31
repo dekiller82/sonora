@@ -98,6 +98,19 @@ async fn add_library(app: &Sonora, h: &Host) {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_connected_device_counts_as_used() {
+    let h = host("used", &[]).await;
+    let (app, _d) = app("desktop");
+    sign_in(&app, &h.base, "eren", "correct horse").await.unwrap();
+    until("the link", async || app.servers()[0].problem.read().unwrap().is_empty()).await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let db = rusqlite::Connection::open(h.dir.join("data/sonora.db")).unwrap();
+    db.execute("UPDATE sessions SET seen=1", []).unwrap();
+    // The app asks for nothing, and only its link stays open.
+    until("the note that it is in use", async || db.query_row("SELECT seen>1 FROM sessions", [], |r| r.get::<_, bool>(0)).unwrap()).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn two_servers_become_one_library() {
     // Both servers have a.flac at the same place in the tags, and each has something of its own.
     let one = host("one", &[("a.flac", "Band/Album/01 First.flac"), ("b.flac", "Band/Album/02 Second.flac")]).await;

@@ -85,7 +85,7 @@ function signIn(info) {
 async function signOut() { try { await api("POST", "/logout") } catch {} delete localStorage.token; token = null; start(); }
 
 function dashboard() {
-  const title = el("h1"), stats = el("div", {class: "stats"}), apps = el("div", {style: "margin-top: 16px"}), scan = el("div"), libs = el("div"), users = el("div"), pods = el("div"), lookup = el("div"), update = el("div"), away = el("div");
+  const title = el("h1"), stats = el("div", {class: "stats"}), apps = el("div", {style: "margin-top: 16px"}), scan = el("div"), libs = el("div"), users = el("div"), pods = el("div"), lookup = el("div"), update = el("div"), away = el("div"), unused = el("div");
   app.replaceChildren(
     el("header", {}, title, el("button", {class: "quiet", onclick: rename}, "Rename"), el("button", {class: "quiet", onclick: signOut}, "Sign out")),
     el("section", {}, stats, apps),
@@ -93,6 +93,7 @@ function dashboard() {
     el("section", {}, el("h2", {}, "Libraries"), el("p", {}, "New and changed files are picked up on their own."), libs, scan,
       el("div", {class: "end"}, el("button", {class: "quiet", onclick: () => api("POST", "/admin/scan").then(status)}, "Scan now"), el("button", {onclick: addLibrary}, "Add library"))),
     el("section", {}, el("h2", {}, "Users"), users, el("div", {class: "end"}, el("button", {onclick: () => editUser()}, "Add user"))),
+    el("section", {}, el("h2", {}, "Unused devices"), unused),
     el("section", {}, el("h2", {}, "Artwork, details and lyrics"), el("p", {}, "Finds missing covers, artist pictures, years, genres and lyrics at MusicBrainz, the Cover Art Archive, Wikimedia and LRCLIB. They receive the names of your albums, artists and songs. Your files are never changed."), lookup),
     el("section", {}, el("h2", {}, "Podcasts"), el("p", {}, "People follow podcasts in the Sonora app. This server checks the feeds and keeps each episode for a while after it was last played."), pods),
     el("section", {}, el("h2", {}, "Updates"), update));
@@ -215,6 +216,35 @@ function dashboard() {
       check("homeNetwork", "Allow feeds from this computer and the home network")],
       async v => { await api("PUT", "/admin/podcasts", {refreshMinutes: +v.refreshMinutes, keepDays: +v.keepDays, directory: !!v.directory, homeNetwork: !!v.homeNetwork}); await loadPods(); }));
   }
+  const ages = [[0, "Never"], [30, "After 30 days"], [90, "After 90 days"], [180, "After 180 days"], [365, "After one year"]];
+  async function loadUnused() {
+    const {days} = await api("GET", "/admin/unused");
+    unused.replaceChildren(el("p", {}, days ? `Devices that nobody used for ${days} days are signed out.` : "Off. Devices stay signed in until someone removes them."),
+      el("div", {class: "end"}, el("button", {class: "quiet", onclick: () => editUnused(days)}, "Change")));
+  }
+  function editUnused(now) {
+    open("Sign out unused devices", () => {
+      const pick = el("select", {name: "days"}, (ages.some(a => a[0] === now) ? ages : [...ages, [now, `After ${now} days`]]).map(([v, t]) => el("option", {value: v, selected: v === now}, t)));
+      const list = el("div", {role: "status"}); let shown = null;
+      const look = async () => {
+        shown = null; const days = +pick.value; list.replaceChildren();
+        let r; try { r = await api("GET", "/admin/unused?days=" + days) } catch (x) { return list.replaceChildren(el("p", {class: "err"}, x.message)) }
+        if (days !== +pick.value) return; // another choice was made meanwhile
+        shown = r.devices.map(d => d.id);
+        list.replaceChildren(...(!days ? [] : !shown.length ? [el("p", {}, "No device is signed out now.")] : [
+          el("p", {}, `Saving signs out ${shown.length === 1 ? "this device" : `these ${shown.length} devices`} now:`),
+          el("div", {class: "folders"}, r.devices.map(d => el("div", {class: "row", style: "margin:0 10px"}, el("div", {}, d.name || "Unnamed device", el("small", {}, `${d.user}, last used ${new Date(d.seen).toLocaleDateString()}${d.recovery ? ". Its recovery code stops working" : ""}`)))))]));
+      };
+      pick.onchange = look; look();
+      return [el("p", {}, "A device counts as used whenever it reaches this server. One that only plays downloads offline counts as unused."),
+        el("p", {}, "A device that is signed out no longer shows this server's songs, including downloaded ones, until it signs in again with a QR code, or with a password at home. A recovery code made on it stops working. Other devices stay signed in."),
+        form("Save", [el("label", {}, "Sign out unused devices", pick), list], async () => {
+          if (!shown) throw Error("Wait until the list of devices is shown.");
+          try { await api("PUT", "/admin/unused", {days: +pick.value, devices: shown}) } catch (x) { await look(); throw x }
+          dlg.close(); loadUnused(); loadUsers();
+        })];
+    });
+  }
   function editUser(u) {
     open(u ? "Edit " + u.name : "Add user", () => {
       const box = (name, label, on, value) => el("label", {class: "check"}, el("input", {type: "checkbox", name, checked: !!on, value: value ?? "on"}), label);
@@ -238,7 +268,7 @@ function dashboard() {
         async v => { await api("POST", "/admin/libraries", v); dlg.close(); status(); loadLibs(); });
     });
   }
-  status(); loadUsers(); loadPods(); updates(); timer = setInterval(() => { if (!document.hidden) { status().catch(() => {}); updates().catch(() => {}); } }, 2000);
+  status(); loadUsers(); loadUnused(); loadPods(); updates(); timer = setInterval(() => { if (!document.hidden) { status().catch(() => {}); updates().catch(() => {}); } }, 2000);
 }
 start().catch(e => app.replaceChildren(el("p", {class: "err"}, e.message)));
 </script>

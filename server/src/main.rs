@@ -10,6 +10,7 @@ mod network;
 mod podcasts;
 mod scan;
 mod small;
+mod unused;
 mod update;
 
 use anyhow::{Context, Result};
@@ -152,6 +153,7 @@ async fn serve() -> Result<bool> {
     std::thread::Builder::new().name("scanner".into()).spawn(move || scan::run(scanner, scan_rx))?;
     tokio::spawn(lookup::run(app.clone()));
     tokio::spawn(podcasts::run(app.clone()));
+    tokio::spawn(unused::run(app.clone()));
     if elsewhere {
         tokio::spawn(network::answer(app.clone()));
     }
