@@ -13,11 +13,13 @@ use reqwest::Method;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sonora_media::Decoder;
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::Ordering::SeqCst;
 use std::sync::{Arc, Mutex, RwLock, Weak};
 use std::time::Duration;
-use tokio::sync::{Notify, broadcast};
+use tokio::sync::{Notify, broadcast, watch};
 use tokio::task::JoinHandle;
 use tokio_tungstenite::tungstenite::{self, Message, client::IntoClientRequest};
 
@@ -107,6 +109,21 @@ struct Link {
     devices: Arc<Mutex<Vec<Device>>>,
 }
 
+/// How long a server may be gone before its songs are hidden, so that a short drop does not change the lists.
+const GRACE: Duration = Duration::from_secs(15);
+
+/// The server does not know this device's sign-in any more: the account or the device was removed, or the password changed.
+#[derive(Debug)]
+struct SignedOut;
+
+impl std::fmt::Display for SignedOut {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str(server::SIGN_IN)
+    }
+}
+
+impl std::error::Error for SignedOut {}
+
 pub struct Sonora {
     pub podcasts: podcasts::Store,
     pub(crate) dir: PathBuf,
@@ -117,6 +134,10 @@ pub struct Sonora {
     merged: RwLock<Arc<Merged>>,
     heard: RwLock<HashMap<String, Heard>>,
     downloads: RwLock<HashSet<(String, String)>>,
+    /// Servers that cannot be reached, whose songs are hidden. Kept on disk, so that the app does not open with songs that vanish.
+    away: RwLock<HashSet<String>>,
+    /// Counts up to make every connection that is down try again at once.
+    retry: watch::Sender<u64>,
     wanted: Mutex<Vec<(Source, String)>>,
     download_ready: Notify,
     events: broadcast::Sender<Event>,
@@ -124,8 +145,6 @@ pub struct Sonora {
     pub(crate) home: Home,
     pub(crate) rt: tokio::runtime::Handle,
     metered: std::sync::atomic::AtomicBool,
-    /// Goes up when this device changed networks.
-    network: tokio::sync::watch::Sender<u64>,
     /// Songs that were opened as a small copy.
     small: Mutex<HashMap<String, u32>>,
 }
@@ -168,13 +187,14 @@ impl Sonora {
             merged: Default::default(),
             heard: Default::default(),
             downloads: RwLock::new(downloads),
+            away: RwLock::new(read("away.json").and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()),
+            retry: watch::channel(0).0,
             wanted: Default::default(),
             download_ready: Notify::new(),
             events: broadcast::channel(64).0,
             player: Default::default(),
             home: Default::default(),
             metered: Default::default(),
-            network: tokio::sync::watch::channel(0).0,
             small: Default::default(),
             rt: tokio::runtime::Handle::current(),
         });
@@ -203,7 +223,7 @@ impl Sonora {
         tokio::spawn(crate::way::watch_network(move || {
             let Some(app) = me.upgrade() else { return };
             app.servers().iter().for_each(|s| s.network_changed());
-            app.network.send_modify(|n| *n += 1);
+            app.reconnect();
         }));
         tokio::spawn(download_loop(Arc::downgrade(&app)));
         tokio::spawn(report_state(Arc::downgrade(&app)));
@@ -328,6 +348,7 @@ impl Sonora {
         self.unlink(&config.id); // signing in again replaces the old entry
         let _ = std::fs::remove_file(self.dir.join("servers").join(&config.id).join("address.json"));
         let s = Arc::new(Server::new(config, &self.dir, self.away() == Some(true))?);
+        let old = s.library.read().unwrap().clone();
         if away {
             s.user.write().unwrap().away = true;
             s.allow_away(self.away() == Some(true));
@@ -337,9 +358,9 @@ impl Sonora {
             s.sync().await?;
         }
         s.allow_away(self.away() == Some(true));
-        self.connect(s);
+        self.connect(s.clone());
         self.save_servers()?;
-        self.rebuild();
+        self.changed(&s, &old);
         self.emit(Event::Servers);
         Ok(())
     }
@@ -360,7 +381,9 @@ impl Sonora {
         self.wanted.lock().unwrap().retain(|(w, _)| w.server != id);
         self.downloads.write().unwrap().retain(|(server, _)| server != id);
         let _ = std::fs::remove_dir_all(self.dir.join("downloads").join(id));
+        self.change_away(|a| a.remove(id));
         self.rebuild();
+        self.tidy_queue();
         self.emit(Event::Servers);
         let _ = tokio::time::timeout(Duration::from_secs(5), s.request(Method::POST, "/logout", None)).await;
         Ok(())
@@ -371,6 +394,92 @@ impl Sonora {
         let devices = Arc::new(Mutex::new(vec![]));
         let task = self.rt.spawn(link_loop(Arc::downgrade(self), server.clone(), devices.clone(), rx));
         self.links.write().unwrap().push(Link { server, task, outgoing, devices });
+    }
+
+    // ---- Which servers can be reached ----
+
+    /// Tries the servers that are gone again now, for example when the app comes to the front.
+    pub fn reconnect(&self) {
+        self.retry.send_modify(|n| *n += 1);
+    }
+
+    /// Whether the songs of this server are hidden, because it cannot be reached.
+    pub fn is_away(&self, server: &str) -> bool {
+        self.away.read().unwrap().contains(server)
+    }
+
+    /// Whether a song can be played now, from a server or from a download.
+    pub fn is_available(&self, song: &Song) -> bool {
+        let (away, downloads) = (self.away.read().unwrap(), self.downloads.read().unwrap());
+        song.sources.iter().any(|c| library::available(c, &away, &downloads))
+    }
+
+    fn change_away(&self, change: impl FnOnce(&mut HashSet<String>) -> bool) {
+        {
+            let mut away = self.away.write().unwrap();
+            if !change(&mut away) {
+                return;
+            }
+            if let Err(e) = serde_json::to_vec(&*away).map_err(anyhow::Error::from).and_then(|b| Ok(write_atomic(&self.dir.join("away.json"), &b)?)) {
+                tracing::warn!("cannot save which servers are away: {e:#}");
+            }
+        }
+        self.emit(Event::Servers);
+        self.emit(Event::Library);
+        self.podcasts.changed();
+    }
+
+    /// Hides the songs of a server, unless its connection comes up within a short time.
+    fn hide_later(self: &Arc<Self>, s: &Arc<Server>) {
+        let (app, s, ups) = (Arc::downgrade(self), s.clone(), s.ups.load(SeqCst));
+        // A sign-in from before encryption never connects.
+        let wait = if s.config.pin.is_some() { GRACE } else { Duration::ZERO };
+        self.rt.spawn(async move {
+            tokio::time::sleep(wait).await;
+            let Some(app) = app.upgrade() else { return };
+            // The server may have been removed or signed in to again.
+            if app.server(&s.config.id).is_ok_and(|now| Arc::ptr_eq(&now, &s)) {
+                app.change_away(|a| s.ups.load(SeqCst) == ups && a.insert(s.config.id.clone()));
+            }
+        });
+    }
+
+    /// Shows a server's new library in place of `old`. Deletes the downloads from libraries that this person lost access to.
+    fn changed(&self, s: &Server, old: &server::Library) {
+        let open: HashSet<i64> = s.library.read().unwrap().libraries.iter().map(|l| l.id).collect();
+        let lost: Vec<_> = old.tracks.values().filter(|t| !open.contains(&t.library)).collect();
+        self.rebuild();
+        if !lost.is_empty() {
+            let id = &s.config.id;
+            let ids: HashSet<&str> = lost.iter().map(|t| t.id.as_str()).collect();
+            self.wanted.lock().unwrap().retain(|(c, _)| c.server != *id || !ids.contains(c.track.id.as_str()));
+            self.downloads.write().unwrap().retain(|(server, track)| server != id || !ids.contains(track.as_str()));
+            for t in lost {
+                let _ = std::fs::remove_file(self.dir.join("downloads").join(id).join(format!("{}.{}", t.id, t.ext)));
+            }
+            self.tidy_queue();
+        }
+    }
+
+    /// Forgets what a server has, after it signed this device out. Downloads stay on the disk but are not
+    /// listed, so a new password does not mean downloading everything again.
+    fn signed_out(&self, s: &Server) {
+        if !s.clear() {
+            return;
+        }
+        self.wanted.lock().unwrap().retain(|(c, _)| c.server != s.config.id);
+        self.podcasts.forget(&s.config.id);
+        self.rebuild();
+        self.tidy_queue();
+        self.emit(Event::UserData);
+    }
+
+    /// Takes songs out of the queue that are on none of the servers any more.
+    fn tidy_queue(&self) {
+        self.player().retain(|s| s.sources.iter().any(|c| self.song_by_id(&c.server, &c.track.id).is_some()));
+        if self.player().queue().is_empty() {
+            let _ = std::fs::remove_file(self.dir.join("queue.json"));
+        }
     }
 
     // ---- Library ----
@@ -411,7 +520,18 @@ impl Sonora {
     }
 
     pub fn songs(&self, f: &Filter) -> Vec<Song> {
-        library::filter(&self.all().songs, f, &self.liked(), &self.downloads.read().unwrap())
+        let away = self.away.read().unwrap().clone();
+        library::filter(&self.all().songs, f, &self.liked(), &self.downloads.read().unwrap(), &away)
+    }
+
+    /// The songs that can be played now.
+    fn available<'a>(&self, all: &'a [Song]) -> Cow<'a, [Song]> {
+        let away = self.away.read().unwrap();
+        if away.is_empty() {
+            return all.into();
+        }
+        let downloads = self.downloads.read().unwrap();
+        all.iter().filter(|s| s.sources.iter().any(|c| library::available(c, &away, &downloads))).cloned().collect()
     }
 
     /// Keys of liked songs. A like on any server counts.
@@ -571,14 +691,14 @@ impl Sonora {
     /// Playlists made from the listener's own history.
     pub async fn mixes(&self) -> Vec<Mix> {
         self.fetch_heard().await;
-        mixes::mixes(&self.all().songs, &self.heard.read().unwrap(), &self.liked(), now_ms())
+        mixes::mixes(&self.available(&self.all().songs), &self.heard.read().unwrap(), &self.liked(), now_ms())
     }
 
     /// Songs like the given ones, new each time.
     pub fn similar(&self, keys: &[String], n: usize) -> Vec<String> {
         let all = self.all();
         let seeds: Vec<&Song> = keys.iter().filter_map(|k| Some(&all.songs[*all.by_key.get(k)?])).collect();
-        mixes::similar(&all.songs, &seeds, &self.heard.read().unwrap(), n, &mut rand::make_rng())
+        mixes::similar(&self.available(&all.songs), &seeds, &self.heard.read().unwrap(), n, &mut rand::make_rng())
     }
 
     pub fn autoplay(&self) -> bool {
@@ -728,7 +848,9 @@ impl Sonora {
     /// Artist key, server and picture.
     pub fn artist_pictures(&self) -> HashMap<String, (String, String)> {
         let mut out = HashMap::new();
-        for s in self.servers() {
+        let mut servers = self.servers();
+        servers.sort_by_key(|s| self.is_away(&s.config.id));
+        for s in servers {
             for a in &s.library.read().unwrap().artists {
                 out.entry(library::artist_key(&a.name)).or_insert_with(|| (s.config.id.clone(), a.art.clone()));
             }
@@ -793,6 +915,10 @@ impl Sonora {
         song.sources.iter().any(|c| d.contains(&(c.server.clone(), c.track.id.clone())))
     }
 
+    pub(crate) fn downloaded_episodes(&self) -> HashSet<String> {
+        self.downloads.read().unwrap().iter().filter(|(_, id)| podcasts::is_episode(id)).map(|(_, id)| id.clone()).collect()
+    }
+
     /// Songs still waiting to be downloaded.
     pub fn downloading(&self) -> Vec<String> {
         self.wanted.lock().unwrap().iter().map(|(_, k)| k.clone()).collect()
@@ -803,7 +929,9 @@ impl Sonora {
             let mut w = self.wanted.lock().unwrap();
             for song in keys.iter().filter_map(|k| self.song(k)) {
                 if !self.is_downloaded(&song) && !w.iter().any(|(_, k)| *k == song.key) {
-                    w.push((song.sources[0].clone(), song.key.clone()));
+                    // The best copy that can be fetched now, or else the best one.
+                    let c = song.sources.iter().find(|c| !self.is_away(&c.server)).unwrap_or(&song.sources[0]);
+                    w.push((c.clone(), song.key.clone()));
                 }
             }
         }
@@ -906,14 +1034,14 @@ impl Sonora {
         }
     }
 
-    /// Plays songs by key. Audiobooks continue where they stopped when `at_ms` is not given.
+    /// Plays songs by key, without those that cannot be played now. Audiobooks continue where they stopped when `at_ms` is not given.
     pub fn play(&self, keys: &[String], index: usize, at_ms: Option<i64>) {
-        let start = keys.get(index).cloned();
-        let songs: Vec<_> = keys.iter().filter_map(|k| self.song(k)).collect();
-        let index = songs.iter().take(index + 1).rposition(|s| Some(&s.key) == start.as_ref()).unwrap_or(0);
-        if let Some(s) = songs.get(index) {
-            let at = at_ms.unwrap_or_else(|| self.saved_position(s));
-            self.player().play(songs, index, at);
+        let songs: Vec<_> = keys.iter().enumerate().filter_map(|(i, k)| Some((i, self.song(k).filter(|s| self.is_available(s))?))).collect();
+        // The next song starts when the chosen one cannot.
+        let first = songs.iter().position(|(i, _)| *i >= index).unwrap_or(0);
+        if let Some((i, s)) = songs.get(first) {
+            let at = at_ms.filter(|_| *i == index).unwrap_or_else(|| self.saved_position(s));
+            self.player().play(songs.into_iter().map(|(_, s)| s).collect(), first, at);
         }
     }
 
@@ -998,18 +1126,33 @@ impl Sonora {
 /// Keeps a live connection to one server: fetches changes and passes messages between devices.
 async fn link_loop(app: Weak<Sonora>, s: Arc<Server>, devices: Arc<Mutex<Vec<Device>>>, mut rx: tokio::sync::mpsc::Receiver<Value>) {
     let mut wait = Duration::from_secs(1);
-    let Some(mut network) = app.upgrade().map(|a| a.network.subscribe()) else { return };
+    let Some(mut retry) = app.upgrade().map(|a| {
+        a.hide_later(&s);
+        a.retry.subscribe()
+    }) else { return };
+    let mut ups = 0;
     loop {
+        retry.borrow_and_update();
         let r = link(&app, &s, &devices, &mut rx, &mut wait).await;
         let Some(app) = app.upgrade() else { return };
+        let signed_out = r.as_ref().is_err_and(|e| e.is::<SignedOut>());
         *s.problem.write().unwrap() = r.err().map_or_else(|| "The connection was lost.".into(), |e| s.explain(e).to_string());
         devices.lock().unwrap().clear();
+        if signed_out {
+            app.signed_out(&s);
+        }
+        let now = s.ups.load(SeqCst);
+        if now != ups {
+            ups = now;
+            app.hide_later(&s);
+        }
         app.emit(Event::Servers);
         app.emit(Event::Devices);
         drop(app);
         tokio::select! {
             _ = tokio::time::sleep(wait) => {}
-            _ = network.changed() => {
+            r = retry.changed() => {
+                if r.is_err() { return }
                 wait = Duration::from_secs(1);
                 continue;
             }
@@ -1020,13 +1163,14 @@ async fn link_loop(app: Weak<Sonora>, s: Arc<Server>, devices: Arc<Mutex<Vec<Dev
 
 async fn sync(app: &Weak<Sonora>, s: &Server) -> Result<()> {
     let before = s.user.read().unwrap().away;
-    let changed = s.sync().await?;
     if let Some(app) = app.upgrade() {
+        let old = s.library.read().unwrap().clone();
+        let changed = s.sync().await?;
         if s.user.read().unwrap().away != before {
             s.allow_away(app.away() == Some(true));
         }
         if changed {
-            app.rebuild();
+            app.changed(s, &old);
         }
         app.sync_podcasts(s).await;
         app.emit(Event::UserData);
@@ -1047,8 +1191,10 @@ async fn link(
     let url = format!("{}/api/v1/connect", s.base()).replacen("https", "wss", 1);
     let mut req = url.into_client_request()?;
     req.headers_mut().insert("authorization", format!("Bearer {}", s.config.token).parse()?);
-    let (mut ws, _) = tokio_tungstenite::connect_async_tls_with_config(req, None, false, Some(tokio_tungstenite::Connector::Rustls(s.tls.clone()))).await.map_err(|e| match e {
-        tungstenite::Error::Http(r) if r.status() == 401 => anyhow!(server::SIGN_IN),
+    let connecting = tokio_tungstenite::connect_async_tls_with_config(req, None, false, Some(tokio_tungstenite::Connector::Rustls(s.tls.clone())));
+    let (mut ws, _) = tokio::time::timeout(Duration::from_secs(15), connecting).await.map_err(|_| anyhow!("The server cannot be reached."))?.map_err(|e| match e {
+        // Only the real server can say this, because its key was checked.
+        tungstenite::Error::Http(r) if r.status() == 401 => SignedOut.into(),
         e => server::unreachable(e),
     })?;
     let me = {
@@ -1062,14 +1208,16 @@ async fn link(
     // After the link is up, so that no change can slip in between.
     sync(app, s).await?;
     s.problem.write().unwrap().clear();
+    s.ups.fetch_add(1, SeqCst);
     if let Some(app) = app.upgrade() {
+        app.change_away(|a| a.remove(&s.config.id));
         app.emit(Event::Servers);
     }
     *wait = Duration::from_secs(1);
     loop {
         tokio::select! {
             // The server pings every 25 seconds, so a longer silence means the connection is dead.
-            m = tokio::time::timeout(Duration::from_secs(60), ws.next()) => {
+            m = tokio::time::timeout(Duration::from_secs(40), ws.next()) => {
                 let Some(m) = m.context("The connection was lost.")? else { return Ok(()) };
                 let Message::Text(t) = m? else { continue };
                 let v: Value = serde_json::from_str(&t)?;

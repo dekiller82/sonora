@@ -68,6 +68,8 @@ class _CollectionPageState extends State<CollectionPage> {
       kind = 'Playlist';
       by = list?.owner ?? '';
     }
+    // Songs of a server that cannot be reached stay in the list, greyed out.
+    final can = [for (final s in songs) if (s.available) s];
     final cover = songs.where((s) => s.art.isNotEmpty).firstOrNull?.picture;
     final phone = isPhone(context), spoken = songs.firstOrNull?.spoken ?? false;
     final year = songs.fold(0, (m, s) => s.year > m ? s.year : m);
@@ -145,14 +147,14 @@ class _CollectionPageState extends State<CollectionPage> {
         final here = p?.song != null && store.playingFrom == title && songs.any((s) => s.key == p!.song!.key);
         return PlayButton(
           playing: here && p!.playing,
-          onTap: songs.isEmpty ? null : () => here ? core.setPlaying(on_: !p!.playing) : store.playSongs(songs, from: title),
+          onTap: can.isEmpty ? null : () => here ? core.setPlaying(on_: !p!.playing) : store.playSongs(songs, from: title),
         );
       },
     );
     final all = [for (final s in songs) s.key];
-    final downloaded = songs.isNotEmpty && songs.every((s) => s.downloaded);
+    final downloaded = can.isNotEmpty && can.every((s) => s.downloaded);
     final busy = songs.any((s) => store.downloading.contains(s.key));
-    final shuffle = spoken ? const SizedBox.shrink() : IconButton(iconSize: 28, tooltip: 'Shuffle play', onPressed: songs.isEmpty ? null : () => store.playSongs(songs, shuffle: true, from: title), icon: const Icon(Icons.shuffle_rounded));
+    final shuffle = spoken ? const SizedBox.shrink() : IconButton(iconSize: 28, tooltip: 'Shuffle play', onPressed: can.isEmpty ? null : () => store.playSongs(can, shuffle: true, from: title), icon: const Icon(Icons.shuffle_rounded));
     final actions = Padding(
       padding: EdgeInsets.symmetric(horizontal: phone ? 8 : 24, vertical: phone ? 8 : 20),
       child: Row(
@@ -161,7 +163,7 @@ class _CollectionPageState extends State<CollectionPage> {
           IconButton(
             iconSize: 28,
             tooltip: downloaded ? 'Remove download' : (busy ? 'Stop downloading' : 'Download'),
-            onPressed: songs.isEmpty ? null : () => downloaded || busy ? core.removeDownloads(keys: all) : core.download(keys: all),
+            onPressed: can.isEmpty && !busy ? null : () => downloaded || busy ? core.removeDownloads(keys: all) : core.download(keys: [for (final s in can) s.key]),
             icon: busy
                 ? const SizedBox.square(dimension: 24, child: CircularProgressIndicator(strokeWidth: 2))
                 : Icon(downloaded ? Icons.arrow_circle_down_rounded : Icons.arrow_circle_down_outlined, color: downloaded ? C.accent : C.dim),

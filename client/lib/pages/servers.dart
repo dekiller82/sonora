@@ -38,7 +38,7 @@ class _ServersPageState extends State<ServersPage> {
               ListTile(
                 leading: Icon(s.problem.isEmpty ? Icons.cloud_done_rounded : Icons.cloud_off_rounded, color: s.problem.isEmpty ? C.accent : C.dim),
                 title: Text(s.name),
-                subtitle: Text('${s.problem.isEmpty ? count(s.tracks, 'track') : s.problem} • ${s.username}\n${s.away ? 'Connected from elsewhere' : s.address}', maxLines: 3, overflow: TextOverflow.ellipsis, style: const TextStyle(color: C.dim)),
+                subtitle: Text('${s.problem.isEmpty ? count(s.tracks, 'track') : s.problem} • ${s.username}\n${s.elsewhere ? 'Connected from elsewhere' : s.address}', maxLines: 3, overflow: TextOverflow.ellipsis, style: const TextStyle(color: C.dim)),
                 isThreeLine: true,
                 trailing: PopupMenuButton<void Function()>(
                   tooltip: 'Options for ${s.name}',

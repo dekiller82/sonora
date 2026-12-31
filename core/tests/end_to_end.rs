@@ -75,7 +75,7 @@ async fn reqwest_get(base: &str) -> bool {
 async fn until(what: &str, mut ok: impl AsyncFnMut() -> bool) {
     let t = Instant::now();
     while !ok().await {
-        assert!(t.elapsed() < Duration::from_secs(20), "timed out waiting for {what}");
+        assert!(t.elapsed() < Duration::from_secs(30), "timed out waiting for {what}");
         tokio::time::sleep(Duration::from_millis(30)).await;
     }
 }
@@ -186,21 +186,83 @@ async fn devices_see_each_other_and_take_commands() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn library_survives_restarts_and_comes_back_online() {
-    let mut h = host("restart", &[("a.flac", "Band/Album/01 First.flac")]).await;
+    let mut h = host("restart", &[("a.flac", "Band/Album/01 First.flac"), ("b.flac", "Band/Album/02 Second.flac")]).await;
     let (app, dir) = app("laptop");
     sign_in(&app, &h.base, "eren", "correct horse").await.unwrap();
     add_library(&app, &h).await;
-    until("the library", async || app.songs(&Filter::default()).len() == 1).await;
+    until("the library", async || app.songs(&Filter::default()).len() == 2).await;
+    let keys: Vec<_> = app.songs(&Filter::default()).iter().map(|s| s.key.clone()).collect();
+    app.create_playlist("Both", &keys).await.unwrap();
+    app.download(&keys[1..]);
+    until("the download", async || app.downloading().is_empty()).await;
     h.proc.kill().unwrap();
     h.proc.wait().unwrap();
     until("offline", async || !app.servers()[0].problem.read().unwrap().is_empty()).await;
+    // A short drop changes nothing. Then only the download is left, and the playlist still knows both.
+    let shown = |a: &Sonora| a.songs(&Filter::default()).iter().map(|s| s.key.clone()).collect::<Vec<_>>();
+    assert_eq!(shown(&app), keys);
+    until("the song to be hidden", async || shown(&app) == keys[1..]).await;
+    assert_eq!(app.songs(&Filter { unavailable: true, ..Default::default() }).len(), 2);
+    assert_eq!(app.playlists()[0].songs.iter().map(|s| app.is_available(s)).collect::<Vec<_>>(), [false, true]);
+    app.play(&keys, 0, None);
+    assert_eq!(app.player().queue().iter().map(|i| i.song.key.clone()).collect::<Vec<_>>(), keys[1..]);
+    drop(app);
+
+    // The app does not open with songs that vanish a moment later.
     let again = Sonora::open(&dir, "laptop", "desktop").unwrap();
-    assert_eq!(again.songs(&Filter::default()).len(), 1);
-    h.proc = spawn(&h.dir, h.port);
+    assert_eq!(shown(&again), keys[1..]);
     let mut events = again.events();
-    until("online again", async || again.servers()[0].problem.read().unwrap().is_empty()).await;
+    h.proc = spawn(&h.dir, h.port);
+    until("the server to start", async || reqwest_get(&h.base).await).await;
+    again.reconnect();
+    until("online again", async || again.servers()[0].problem.read().unwrap().is_empty() && shown(&again) == keys).await;
     assert!(std::iter::from_fn(|| events.try_recv().ok()).any(|e| e == Event::Servers));
     let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn lost_access_clears_the_device() {
+    let h = host("access", &[("a.flac", "Band/Album/01 First.flac")]).await;
+    let ((owner, d1), (friend, d2)) = (app("owner"), app("friend"));
+    sign_in(&owner, &h.base, "eren", "correct horse").await.unwrap();
+    add_library(&owner, &h).await;
+    let admin = async |method: &str, path: &str, body| owner.servers()[0].request(method.parse().unwrap(), path, body).await.unwrap();
+    admin("POST", "/admin/users", Some(json!({"name": "sam", "password": "correct horse", "allLibraries": true}))).await;
+    let users: serde_json::Value = admin("GET", "/admin/users", None).await.json().await.unwrap();
+    let sam = format!("/admin/users/{}", users.as_array().unwrap().iter().find(|u| u["name"] == "sam").unwrap()["id"]);
+    sign_in(&friend, &h.base, "sam", "correct horse").await.unwrap();
+    let everything = || friend.songs(&Filter { unavailable: true, ..Default::default() });
+    let folder = d2.join("downloads").join(&friend.servers()[0].config.id);
+    let files = || std::fs::read_dir(&folder).map_or(0, |d| d.count());
+    let get = async || {
+        until("the library", async || everything().len() == 1).await;
+        let keys = [everything()[0].key.clone()];
+        friend.download(&keys);
+        until("the download", async || friend.downloading().is_empty() && files() == 1).await;
+        friend.play(&keys, 0, None);
+        until("the queue", async || friend.player().state().borrow().current.is_some()).await;
+    };
+    let nothing = async || {
+        until("the songs to go", async || everything().is_empty()).await;
+        until("the player to forget", async || friend.player().queue().is_empty() && friend.player().state().borrow().current.is_none()).await;
+    };
+
+    // Without the library, its songs and their downloads go.
+    get().await;
+    admin("PUT", &sam, Some(json!({"allLibraries": false, "libraries": []}))).await;
+    nothing().await;
+    assert_eq!(files(), 0);
+
+    // Without the account, the saved lists go too.
+    admin("PUT", &sam, Some(json!({"allLibraries": true}))).await;
+    get().await;
+    admin("DELETE", &sam, None).await;
+    nothing().await;
+    assert!(friend.servers()[0].problem.read().unwrap().contains("sign in"));
+    let left: Vec<_> = std::fs::read_dir(d2.join("servers").join(&friend.servers()[0].config.id)).unwrap().map(|f| f.unwrap().file_name().into_string().unwrap()).filter(|f| f != "plays.json").collect();
+    assert!(left.is_empty(), "{left:?}");
+    drop((owner, friend));
+    let _ = (std::fs::remove_dir_all(d1), std::fs::remove_dir_all(d2));
 }
 
 /// The server gets another address while the app is running, as when a router hands out a new one.

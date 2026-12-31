@@ -124,6 +124,16 @@ impl Engine {
         }
     }
 
+    /// Stops the speaker, because nothing is left to play.
+    pub(super) fn cast_clear(&mut self) {
+        let Some(c) = &mut self.cast else { return };
+        if c.loaded.is_some() {
+            c.remote.set_next(None);
+            c.remote.set_playing(false);
+        }
+        (c.loaded, c.next, c.from_ms, c.starting, c.playing) = (None, None, 0, false, false);
+    }
+
     pub(super) fn cast_seek(&mut self, ms: i64) {
         let Some(c) = &mut self.cast else { return };
         if c.loaded.is_some() {

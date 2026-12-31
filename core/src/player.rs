@@ -161,6 +161,8 @@ enum Cmd {
     Sleep(Option<Sleep>),
     Remote(Option<Box<dyn Remote>>),
     RemoteVolume(f32),
+    /// Stops and shows nothing, because the queue is empty.
+    Clear,
     Wake,
     Quit,
 }
@@ -269,6 +271,29 @@ impl Player {
             q.rev += 1;
         }
         let _ = self.tx.send(Cmd::Wake);
+    }
+
+    /// Takes out the songs that `keep` refuses, also the current one. Then the next song that stays goes on.
+    pub fn retain(&self, keep: impl Fn(&Song) -> bool) {
+        let next = {
+            let mut q = lock(&self.queue);
+            let stays: Vec<bool> = q.items.iter().map(|i| keep(&i.song)).collect();
+            if stays.iter().all(|s| *s) {
+                return;
+            }
+            let current_stays = stays[q.index];
+            let before = stays[..q.index].iter().filter(|s| **s).count();
+            let mut s = stays.into_iter();
+            q.items.retain(|_| s.next().unwrap_or(true));
+            q.index = before.min(q.items.len().saturating_sub(1));
+            q.rev += 1;
+            if current_stays { None } else { Some(q.items.get(q.index).map(|i| i.uid)) }
+        };
+        match next {
+            None => drop(self.tx.send(Cmd::Wake)),
+            Some(Some(uid)) => self.load(uid, 0),
+            Some(None) => self.interrupt(Cmd::Clear),
+        }
     }
 
     pub fn move_to(&self, uid: u64, to: usize) {
@@ -537,6 +562,16 @@ impl Engine {
                     }
             }
             Cmd::Sleep(s) => self.sleep = s,
+            Cmd::Clear => {
+                self.count_listening();
+                self.finish_listening();
+                self.shared.paused.store(true, Relaxed);
+                self.cast_clear();
+                self.flush();
+                self.tail.clear();
+                self.segments.clear();
+                (self.current, self.next, self.resume, self.error) = (None, None, None, None);
+            }
             Cmd::Wake => {
                 // Playing again after the end of the queue starts the current song over.
                 if self.current.is_none() && !self.shared.paused.load(Relaxed) {

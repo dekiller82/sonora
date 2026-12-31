@@ -133,10 +133,18 @@ pub struct Filter {
     pub liked_only: bool,
     pub genre: Option<String>,
     pub audiobooks: bool,
+    /// Also gives songs that cannot be played now, for playlists that show them greyed out.
+    pub unavailable: bool,
+}
+
+/// Whether a copy can be played now. `away` has the servers that cannot be reached.
+pub fn available(c: &Source, away: &HashSet<String>, downloaded: &HashSet<(String, String)>) -> bool {
+    !away.contains(&c.server) || downloaded.contains(&(c.server.clone(), c.track.id.clone()))
 }
 
 /// Applies filters. When servers are chosen, each song keeps only its copies on those servers.
-pub fn filter(songs: &[Song], f: &Filter, liked: &HashSet<String>, downloaded: &HashSet<(String, String)>) -> Vec<Song> {
+/// Copies that cannot be played now are left out.
+pub fn filter(songs: &[Song], f: &Filter, liked: &HashSet<String>, downloaded: &HashSet<(String, String)>, away: &HashSet<String>) -> Vec<Song> {
     let words: Vec<String> = norm(&f.text).split(' ').filter(|w| !w.is_empty()).map(str::to_owned).collect();
     songs
         .iter()
@@ -144,7 +152,7 @@ pub fn filter(songs: &[Song], f: &Filter, liked: &HashSet<String>, downloaded: &
             if f.liked_only && !liked.contains(&s.key) {
                 return None;
             }
-            let sources: Vec<Source> = s
+            let mut sources: Vec<Source> = s
                 .sources
                 .iter()
                 .filter(|c| {
@@ -155,6 +163,12 @@ pub fn filter(songs: &[Song], f: &Filter, liked: &HashSet<String>, downloaded: &
                 })
                 .cloned()
                 .collect();
+            if !away.is_empty() {
+                let can = |c: &Source| available(c, away, downloaded);
+                if !f.unavailable || sources.iter().any(can) {
+                    sources.retain(can);
+                }
+            }
             let t = &sources.first()?.track;
             if f.genre.as_ref().is_some_and(|g| !t.genre.eq_ignore_ascii_case(g)) {
                 return None;
@@ -214,12 +228,25 @@ mod tests {
     fn filters_pick_the_copy_from_the_chosen_server() {
         let all = merge([src("a", "Wire", 40000, false, 0), src("b", "Wire", 40000, true, 24)]);
         let none = (HashSet::new(), HashSet::new());
-        let only_a = filter(&all, &Filter { servers: vec!["a".into()], ..Default::default() }, &none.0, &none.1);
+        let only_a = filter(&all, &Filter { servers: vec!["a".into()], ..Default::default() }, &none.0, &none.1, &none.0);
         assert_eq!(only_a[0].sources[0].server, "a");
         let f = Filter { servers: vec!["a".into()], lossless_only: true, ..Default::default() };
-        assert!(filter(&all, &f, &none.0, &none.1).is_empty());
-        assert_eq!(filter(&all, &Filter { text: "voss wir".into(), ..Default::default() }, &none.0, &none.1).len(), 1);
-        assert!(filter(&all, &Filter { text: "voss zzz".into(), ..Default::default() }, &none.0, &none.1).is_empty());
+        assert!(filter(&all, &f, &none.0, &none.1, &none.0).is_empty());
+        assert_eq!(filter(&all, &Filter { text: "voss wir".into(), ..Default::default() }, &none.0, &none.1, &none.0).len(), 1);
+        assert!(filter(&all, &Filter { text: "voss zzz".into(), ..Default::default() }, &none.0, &none.1, &none.0).is_empty());
+    }
+
+    #[test]
+    fn songs_of_an_unreachable_server_are_left_out() {
+        let all = merge([src("a", "Wire", 40000, false, 0), src("b", "Wire", 40000, true, 24), src("b", "Glass", 40000, true, 24), src("b", "Kept", 40000, true, 24)]);
+        let (liked, away) = (HashSet::new(), HashSet::from(["b".to_owned()]));
+        let kept = all.iter().find(|s| s.track().title == "Kept").unwrap().track().id.clone();
+        let downloaded = HashSet::from([("b".to_owned(), kept)]);
+        let get = |f: Filter| filter(&all, &f, &liked, &downloaded, &away).iter().map(|s| (s.track().title.clone(), s.sources[0].server.clone())).collect::<Vec<_>>();
+        let is = |title: &str, server: &str| (title.to_owned(), server.to_owned());
+        assert_eq!(get(Filter::default()), [is("Kept", "b"), is("Wire", "a")], "the download and the copy that is left");
+        assert_eq!(get(Filter { unavailable: true, ..Default::default() }), [is("Glass", "b"), is("Kept", "b"), is("Wire", "a")]);
+        assert!(get(Filter { servers: vec!["b".into()], text: "glass".into(), ..Default::default() }).is_empty());
     }
 
     #[test]
