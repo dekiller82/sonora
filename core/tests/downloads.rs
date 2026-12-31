@@ -2,6 +2,7 @@
 
 use serde_json::json;
 use sonora_core::Sonora;
+use sonora_core::downloads::{Kept, LIKED};
 use sonora_core::library::Filter;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -19,6 +20,7 @@ struct Host {
     dir: PathBuf,
     line: Arc<Line>,
     address: String,
+    port: u16,
 }
 
 impl Drop for Host {
@@ -78,13 +80,7 @@ async fn until(what: &str, mut ok: impl AsyncFnMut() -> bool) {
     }
 }
 
-async fn host(songs: &[&str]) -> Host {
-    let dir = std::env::temp_dir().join(format!("sonora-downloads-{}", sonora_core::random_id()));
-    std::fs::create_dir_all(dir.join("music")).unwrap();
-    for (i, s) in songs.iter().enumerate() {
-        song(&dir.join("music").join(s), i as u32 + 1);
-    }
-    let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+async fn spawn(dir: &Path, port: u16) -> Child {
     let mut exe = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../target/debug/sonora-server");
     exe.set_extension(std::env::consts::EXE_EXTENSION);
     let proc = Command::new(exe)
@@ -93,11 +89,28 @@ async fn host(songs: &[&str]) -> Host {
         .spawn()
         .expect("build the server first: cargo build -p sonora-server");
     until("the server to start", async || TcpStream::connect(("127.0.0.1", port)).await.is_ok()).await;
+    proc
+}
+
+impl Host {
+    async fn restart(&mut self) {
+        self.proc = spawn(&self.dir, self.port).await;
+    }
+}
+
+async fn host(songs: &[&str]) -> Host {
+    let dir = std::env::temp_dir().join(format!("sonora-downloads-{}", sonora_core::random_id()));
+    std::fs::create_dir_all(dir.join("music")).unwrap();
+    for (i, s) in songs.iter().enumerate() {
+        song(&dir.join("music").join(s), i as u32 + 1);
+    }
+    let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let proc = spawn(&dir, port).await;
     let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = l.local_addr().unwrap().to_string();
     let line = Arc::new(Line { left: AtomicU64::new(u64::MAX / 2), used: AtomicU64::new(0) });
     tokio::spawn(carry(line.clone(), l, port));
-    Host { proc, dir, line, address }
+    Host { proc, dir, line, address, port }
 }
 
 /// An app that can be closed in the middle of its work, as a phone does.
@@ -121,20 +134,20 @@ impl App {
         self.rt.shutdown_background();
     }
 
+    async fn sign_in_only(&self, h: &Host) {
+        let (app, address) = (self.app.clone(), h.address.clone());
+        let work = async move {
+            let i = app.server_info(&address).await.unwrap();
+            app.add_server(&address, &i.pin, "eren", "correct horse").await.unwrap();
+        };
+        self.rt.spawn(work).await.unwrap();
+        until("the first sync", async || self.app.servers()[0].problem.read().unwrap().is_empty()).await;
+    }
+
     async fn sign_in(&self, h: &Host, songs: usize) -> Vec<String> {
-        let (app, address, music) = (self.app.clone(), h.address.clone(), h.dir.join("music"));
-        self.rt
-            .spawn(async move {
-                let i = app.server_info(&address).await.unwrap();
-                app.add_server(&address, &i.pin, "eren", "correct horse").await.unwrap();
-                while !app.servers()[0].problem.read().unwrap().is_empty() {
-                    tokio::time::sleep(Duration::from_millis(20)).await;
-                }
-                let body = json!({"name": "Music", "kind": "music", "path": music});
-                app.servers()[0].request("POST".parse().unwrap(), "/admin/libraries", Some(body)).await.unwrap();
-            })
-            .await
-            .unwrap();
+        self.sign_in_only(h).await;
+        let (app, body) = (self.app.clone(), json!({"name": "Music", "kind": "music", "path": h.dir.join("music")}));
+        self.rt.spawn(async move { app.servers()[0].request("POST".parse().unwrap(), "/admin/libraries", Some(body)).await.unwrap() }).await.unwrap();
         until("the library", async || self.keys().len() == songs).await;
         self.keys()
     }
@@ -235,5 +248,79 @@ async fn phones_download_over_mobile_data_only_when_allowed() {
     a.app.remove_downloads(&keys);
     until("the part to go", async || files(&dir, "part").is_empty()).await;
     assert!(a.app.downloading().is_empty());
+    a.close();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn playlists_stay_downloaded() {
+    let mut h = host(&["1 one.wav", "2 two.wav", "3 three.wav"]).await;
+    let dir = h.dir.join("app");
+    let a = App::open(&dir, "desktop");
+    let mut keys = a.sign_in(&h, 3).await;
+    keys.sort_by_key(|k| a.app.song(k).unwrap().track().track_no);
+    let server = a.app.servers()[0].config.id.clone();
+    // Requests go through the app's own runtime.
+    let make = async |name: &'static str, songs: Vec<String>| {
+        let app = a.app.clone();
+        a.rt.spawn(async move { app.create_playlist(name, &songs).await }).await.unwrap().unwrap();
+        a.app.playlists().into_iter().find(|p| p.name == name).unwrap().id
+    };
+    let fill = async |id: &str, songs: Vec<String>| {
+        let (app, server, id) = (a.app.clone(), server.clone(), id.to_owned());
+        a.rt.spawn(async move { app.save_playlist(&server, &id, None, Some(songs), None).await }).await.unwrap().unwrap();
+    };
+    let like = async |key: &str, on: bool| {
+        let (app, key) = (a.app.clone(), key.to_owned());
+        a.rt.spawn(async move { app.set_liked(&key, on).await }).await.unwrap().unwrap();
+    };
+    let have = |a: &App| keys.iter().map(|k| a.app.is_downloaded(&a.app.song(k).unwrap())).collect::<Vec<_>>();
+    let settled = async |want: [bool; 3]| until(&format!("{want:?}"), async || have(&a) == want && a.app.downloading().is_empty()).await;
+    let keep = |id: &str| a.app.keep(Kept { server: if id == LIKED { String::new() } else { server.clone() }, id: id.into() });
+
+    // The first song was also chosen by hand, and the second is on two lists.
+    let long = make("Long", keys[..2].to_vec()).await;
+    let short = make("Short", vec![keys[1].clone()]).await;
+    a.app.download(&keys[..1]);
+    settled([true, false, false]).await;
+    keep(&long);
+    keep(&short);
+    settled([true, true, false]).await;
+    // A new song comes, and those that left stay for their other reasons.
+    fill(&long, vec![keys[2].clone()]).await;
+    settled([true, true, true]).await;
+    a.app.stop_keeping(&server, &short);
+    settled([true, false, true]).await;
+    assert_eq!(a.app.remove_downloads(&keys), 1, "the last one is still on a list");
+    settled([false, false, true]).await;
+
+    // Liked songs work the same way.
+    keep(LIKED);
+    like(&keys[1], true).await;
+    settled([false, true, true]).await;
+    like(&keys[1], false).await;
+    settled([false, false, true]).await;
+
+    a.close();
+
+    // Without the server everything stays.
+    let _ = h.proc.kill();
+    let _ = h.proc.wait();
+    let a = App::open(&dir, "desktop");
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(have(&a), [false, false, true]);
+    assert_eq!(a.app.kept().len(), 2);
+    a.close();
+
+    // The list is deleted while this app is closed.
+    h.restart().await;
+    let b = App::open(&h.dir.join("other"), "desktop");
+    b.sign_in_only(&h).await;
+    until("the playlist", async || b.app.playlists().iter().any(|p| p.id == long)).await;
+    let (app, s, id) = (b.app.clone(), server.clone(), long.clone());
+    b.rt.spawn(async move { app.delete_playlist(&s, &id).await }).await.unwrap().unwrap();
+    b.close();
+    let a = App::open(&dir, "desktop");
+    until("the song to go", async || have(&a) == [false; 3] && a.app.kept().len() == 1).await;
+    assert!(files(&dir, "wav").is_empty());
     a.close();
 }

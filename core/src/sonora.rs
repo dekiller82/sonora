@@ -268,9 +268,9 @@ impl Sonora {
 
     pub(crate) fn emit(&self, e: Event) {
         let _ = self.events.send(e);
-        // A server came back, or a waiting song changed.
-        if matches!(e, Event::Library | Event::Servers) {
-            self.queue.poke();
+        // A server came back, or a song or playlist changed.
+        if matches!(e, Event::Library | Event::Servers | Event::UserData) {
+            self.queue.look_again();
         }
     }
 
@@ -388,7 +388,7 @@ impl Sonora {
         let Some(s) = self.unlink(id) else { return Ok(()) };
         self.save_servers()?;
         s.forget();
-        self.queue.retain(|server, _| server != id);
+        self.queue.forget(id);
         self.downloads.write().unwrap().retain(|(server, _)| server != id);
         let _ = std::fs::remove_dir_all(self.dir.join("downloads").join(id));
         self.change_away(|a| a.remove(id));
@@ -463,11 +463,8 @@ impl Sonora {
             let id = &s.config.id;
             let ids: HashSet<&str> = lost.iter().map(|t| t.id.as_str()).collect();
             self.queue.retain(|server, track| server != id || !ids.contains(track));
-            self.downloads.write().unwrap().retain(|(server, track)| server != id || !ids.contains(track.as_str()));
             for t in lost {
-                let path = self.dir.join("downloads").join(id).join(format!("{}.{}", t.id, t.ext));
-                let _ = std::fs::remove_file(path.with_extension("part"));
-                let _ = std::fs::remove_file(path);
+                self.delete_download(id, t);
             }
             self.tidy_queue();
         }
@@ -899,7 +896,7 @@ impl Sonora {
     }
 
     pub(crate) fn download_path(&self, c: &Source) -> PathBuf {
-        self.dir.join("downloads").join(&c.server).join(format!("{}.{}", c.track.id, c.track.ext))
+        self.track_path(&c.server, &c.track)
     }
 
     fn open_song(&self, song: &Song, cancel: Arc<std::sync::atomic::AtomicUsize>) -> Result<Decoder> {

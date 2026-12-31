@@ -87,6 +87,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   int dco_decode_box_autoadd_i_32(dynamic raw);
 
   @protected
+  KeptPlaylist dco_decode_box_autoadd_kept_playlist(dynamic raw);
+
+  @protected
   LibraryFilter dco_decode_box_autoadd_library_filter(dynamic raw);
 
   @protected
@@ -141,6 +144,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   Invitation dco_decode_invitation(dynamic raw);
 
   @protected
+  KeptPlaylist dco_decode_kept_playlist(dynamic raw);
+
+  @protected
   LibraryFilter dco_decode_library_filter(dynamic raw);
 
   @protected
@@ -160,6 +166,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<FoundShow> dco_decode_list_found_show(dynamic raw);
+
+  @protected
+  List<KeptPlaylist> dco_decode_list_kept_playlist(dynamic raw);
 
   @protected
   List<MixView> dco_decode_list_mix_view(dynamic raw);
@@ -363,6 +372,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   int sse_decode_box_autoadd_i_32(SseDeserializer deserializer);
 
   @protected
+  KeptPlaylist sse_decode_box_autoadd_kept_playlist(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   LibraryFilter sse_decode_box_autoadd_library_filter(
     SseDeserializer deserializer,
   );
@@ -421,6 +435,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   Invitation sse_decode_invitation(SseDeserializer deserializer);
 
   @protected
+  KeptPlaylist sse_decode_kept_playlist(SseDeserializer deserializer);
+
+  @protected
   LibraryFilter sse_decode_library_filter(SseDeserializer deserializer);
 
   @protected
@@ -440,6 +457,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<FoundShow> sse_decode_list_found_show(SseDeserializer deserializer);
+
+  @protected
+  List<KeptPlaylist> sse_decode_list_kept_playlist(
+    SseDeserializer deserializer,
+  );
 
   @protected
   List<MixView> sse_decode_list_mix_view(SseDeserializer deserializer);
@@ -671,6 +693,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_box_autoadd_i_32(int self, SseSerializer serializer);
 
   @protected
+  void sse_encode_box_autoadd_kept_playlist(
+    KeptPlaylist self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_box_autoadd_library_filter(
     LibraryFilter self,
     SseSerializer serializer,
@@ -740,6 +768,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_invitation(Invitation self, SseSerializer serializer);
 
   @protected
+  void sse_encode_kept_playlist(KeptPlaylist self, SseSerializer serializer);
+
+  @protected
   void sse_encode_library_filter(LibraryFilter self, SseSerializer serializer);
 
   @protected
@@ -772,6 +803,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_list_found_show(
     List<FoundShow> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_kept_playlist(
+    List<KeptPlaylist> self,
     SseSerializer serializer,
   );
 

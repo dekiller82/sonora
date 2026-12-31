@@ -91,7 +91,8 @@ Lossless, gapless, and with the shape of every song in the seek bar.
 
 ### In your pocket
 
-Download albums, playlists and episodes, and they play without a connection. 🆕 Their covers, waveforms and lyrics come
+Download albums, playlists and episodes, and they play without a connection. 🆕 A downloaded playlist follows its
+changes. 🆕 Their covers, waveforms and lyrics come
 along. 🆕 Downloads go on where they stopped after a restart, and wait for Wi-Fi unless you allow mobile data. Android has controls on the lock screen, and Android Auto (not tried in a car yet).
 
 <div align="center">

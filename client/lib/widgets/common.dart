@@ -50,6 +50,11 @@ Future<void> download(List<String> keys) async {
   if (downloadsWait()) say('Downloads start on Wi-Fi. Settings can allow mobile data.');
 }
 
+Future<void> removeDownloads(List<String> keys) async {
+  final stay = await core.removeDownloads(keys: keys);
+  if (stay > 0) say('${count(stay, 'song')} ${stay == 1 ? 'stays' : 'stay'} on this device for a downloaded playlist');
+}
+
 /// Runs something that can fail and shows why when it does.
 Future<bool> attempt(Future<void> Function() run, {String? done}) async {
   try {
@@ -292,7 +297,7 @@ void songMenu(BuildContext context, List<SongView> songs, {Offset? at, List<(Ico
             ? (Icons.check_circle, 'Remove from ${isEpisode(one) ? 'Your Episodes' : 'Liked Songs'}', () => attempt(() => store.toggleLike(one)))
             : (Icons.add_circle_outline, 'Add to ${isEpisode(one) ? 'Your Episodes' : 'Liked Songs'}', () => attempt(() => store.toggleLike(one))),
       if (down)
-        (Icons.delete_outline_rounded, 'Remove download', () => core.removeDownloads(keys: keys))
+        (Icons.delete_outline_rounded, 'Remove download', () => removeDownloads(keys))
       else
         (Icons.arrow_circle_down_rounded, 'Download', () => download(keys)),
       if (one == null || !one.spoken) (Icons.radio_rounded, 'Start radio', () => openRadio(one?.title ?? songs.first.album, songs)),

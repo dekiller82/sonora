@@ -9,6 +9,7 @@ import 'media_session.dart' show setSpeakerLock;
 import 'src/rust/api/app.dart' as core;
 import 'src/rust/api/app.dart';
 import 'src/rust/api/downloads.dart' as keep;
+import 'src/rust/api/downloads.dart' show KeptPlaylist;
 
 class Album {
   Album(this.key, this.songs);
@@ -55,6 +56,10 @@ class Store extends ChangeNotifier {
 
   /// Downloads are left, and they wait for Wi-Fi.
   bool downloadsWait = false;
+
+  /// Playlists that stay downloaded.
+  List<KeptPlaylist> kept = [];
+  KeptPlaylist? keeps(String server, String id) => kept.where((k) => k.server == server && k.id == id).firstOrNull;
   Map<String, SongView> byKey = {};
   Map<String, Album> albumByKey = {};
 
@@ -180,6 +185,7 @@ class Store extends ChangeNotifier {
 
   Future<void> _reloadUserData() async {
     playlists = await core.playlists();
+    kept = keep.keptPlaylists();
     progress = await core.progress();
     liked = {for (final e in (await core.liked()).entries) e.key: e.value.toInt()};
     notifyListeners();

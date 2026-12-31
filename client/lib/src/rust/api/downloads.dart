@@ -16,3 +16,33 @@ void setMobileDownloads({required bool on_}) =>
 
 /// Whether downloads are left that wait for a connection that does not count data.
 bool downloadsWait() => RustLib.instance.api.crateApiDownloadsDownloadsWait();
+
+List<KeptPlaylist> keptPlaylists() =>
+    RustLib.instance.api.crateApiDownloadsKeptPlaylists();
+
+Future<void> keepPlaylist({required KeptPlaylist playlist}) =>
+    RustLib.instance.api.crateApiDownloadsKeepPlaylist(playlist: playlist);
+
+/// Deletes the songs again that nothing else needs.
+Future<void> stopKeeping({required String server, required String id}) =>
+    RustLib.instance.api.crateApiDownloadsStopKeeping(server: server, id: id);
+
+/// A playlist that stays downloaded: new songs come by themselves, and songs that leave it go away.
+class KeptPlaylist {
+  /// Empty for the liked songs, which have the id `liked`.
+  final String server;
+  final String id;
+
+  const KeptPlaylist({required this.server, required this.id});
+
+  @override
+  int get hashCode => server.hashCode ^ id.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is KeptPlaylist &&
+          runtimeType == other.runtimeType &&
+          server == other.server &&
+          id == other.id;
+}
