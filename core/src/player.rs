@@ -665,7 +665,7 @@ impl Engine {
 
     fn failed(&mut self, item: Item, e: anyhow::Error) {
         tracing::warn!("cannot play {}: {e:#}", item.song.key);
-        self.error = Some(format!("“{}” could not be played.", item.song.track().title));
+        self.error = Some(format!("“{}” could not be played: {}.", item.song.track().title, e.root_cause().to_string().trim_end_matches('.')));
         self.failures += 1;
         let next = lock(&self.queue).after(item.uid).filter(|n| n.uid != item.uid);
         match next {
