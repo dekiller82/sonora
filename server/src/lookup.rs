@@ -19,6 +19,10 @@ const RETRY_AFTER_MS: i64 = 30 * 86_400_000;
 const MAX_DOWNLOAD: usize = 25 << 20;
 /// After this many failures in a row, a site gets no more requests until the next pass.
 const GIVE_UP_AFTER: u32 = 3;
+/// How often to ask a busy site. MusicBrainz can turn away four of five requests for hours, whoever asks.
+const TRIES: u32 = 15;
+/// Someone is waiting for lyrics.
+const TRIES_FOR_LYRICS: u32 = 3;
 /// How long to wait after the first, second and every later pass with failures.
 const RETRIES: [(u64, &str); 3] = [(900, "15 minutes"), (3600, "an hour"), (86_400, "a day")];
 
@@ -107,7 +111,7 @@ impl Lookup {
     /// `None` means that the site does not have it. An error means that it is worth asking again later.
     async fn get(&self, site: &'static str, url: Url) -> Result<Option<Vec<u8>>> {
         self.check(site)?;
-        self.note(site, self.fetch(url).await)
+        self.note(site, self.fetch(url, if site == LRCLIB { TRIES_FOR_LYRICS } else { TRIES }).await)
     }
 
     async fn json(&self, site: &'static str, url: Url) -> Result<Option<Value>> {
@@ -146,17 +150,20 @@ impl Lookup {
         }
     }
 
-    async fn fetch(&self, url: Url) -> Result<Option<Vec<u8>>, String> {
-        for wait in [2, 5, 0] {
+    async fn fetch(&self, url: Url, tries: u32) -> Result<Option<Vec<u8>>, String> {
+        let mut n = 0;
+        loop {
+            n += 1;
             let mut r = self.http.get(url.clone()).send().await.map_err(in_words)?;
             match r.status() {
                 StatusCode::NOT_FOUND | StatusCode::BAD_REQUEST => return Ok(None),
-                StatusCode::SERVICE_UNAVAILABLE | StatusCode::TOO_MANY_REQUESTS if wait > 0 => {
-                    let asked = r.headers().get("retry-after").and_then(|v| v.to_str().ok()?.parse().ok());
-                    tokio::time::sleep(Duration::from_secs(asked.unwrap_or(wait).min(30))).await;
+                StatusCode::SERVICE_UNAVAILABLE | StatusCode::TOO_MANY_REQUESTS if n < tries => {
+                    let asked = r.headers().get("retry-after").and_then(|v| v.to_str().ok()?.parse().ok()).unwrap_or(0);
+                    let own = self.sites.pause * if n < 6 { 2 } else { 5 };
+                    tokio::time::sleep(own.max(Duration::from_secs(asked.min(30)))).await;
                     continue;
                 }
-                s @ (StatusCode::SERVICE_UNAVAILABLE | StatusCode::TOO_MANY_REQUESTS) => return Err(format!("is too busy or limits requests (error {})", s.as_u16())),
+                s @ (StatusCode::SERVICE_UNAVAILABLE | StatusCode::TOO_MANY_REQUESTS) => return Err(format!("is overloaded or limits requests (error {})", s.as_u16())),
                 s @ (StatusCode::FORBIDDEN | StatusCode::UNAUTHORIZED) => return Err(format!("refused the request (error {})", s.as_u16())),
                 s if !s.is_success() => return Err(format!("answered with error {}", s.as_u16())),
                 _ => {}
@@ -170,7 +177,6 @@ impl Lookup {
             }
             return Ok(Some(body));
         }
-        unreachable!("the last try always returns")
     }
 
     async fn musicbrainz(&self, path: &str, query: &[(&str, &str)]) -> Result<Option<Value>> {
@@ -601,6 +607,20 @@ mod tests {
         assert_eq!(lyrics(&app, "t1").await.unwrap(), "[00:01.00]la");
         assert_eq!(lyrics(&app, "t2").await.unwrap(), "");
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_busy_site_is_asked_again() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static ASKED: AtomicUsize = AtomicUsize::new(0);
+        // Turns away nine of ten requests.
+        let r = Router::new().route("/x", get(|| async { if ASKED.fetch_add(1, Ordering::Relaxed) % 10 == 9 { Ok("ok") } else { Err(Code::SERVICE_UNAVAILABLE) } }));
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = Url::parse(&format!("http://{}/x", l.local_addr().unwrap())).unwrap();
+        tokio::spawn(async move { axum::serve(l, r).await });
+        let lookup = Lookup::new(Sites { pause: Duration::from_millis(1), ..Default::default() }).unwrap();
+        assert_eq!(lookup.get(MUSICBRAINZ, url.clone()).await.unwrap().unwrap(), b"ok");
+        assert_eq!(lookup.get(LRCLIB, url).await.unwrap_err().to_string(), "LRCLIB is overloaded or limits requests (error 503).");
     }
 
     #[tokio::test]
