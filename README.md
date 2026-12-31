@@ -102,7 +102,8 @@ Lossless, gapless, and with the shape of every song in the seek bar.
 
 Download albums, playlists and episodes, and they play without a connection. 🆕 A downloaded playlist follows its
 changes. 🆕 Their covers, waveforms and lyrics come
-along. 🆕 Downloads go on where they stopped after a restart, and wait for Wi-Fi unless you allow mobile data. Android has controls on the lock screen, and Android Auto (not tried in a car yet).
+along. 🆕 Downloads go on where they stopped after a restart, and wait for Wi-Fi unless you allow mobile data. 🆕 Save songs, albums and
+playlists as normal files, byte for byte the originals, when the administrator allows it. Android has controls on the lock screen, and Android Auto (not tried in a car yet).
 
 <div align="center">
 <img src="docs/images/phone.webp" alt="Sonora in its phone layout: home, player, lyrics and an album">

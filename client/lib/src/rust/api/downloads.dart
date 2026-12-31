@@ -27,6 +27,33 @@ Future<void> keepPlaylist({required KeptPlaylist playlist}) =>
 Future<void> stopKeeping({required String server, required String id}) =>
     RustLib.instance.api.crateApiDownloadsStopKeeping(server: server, id: id);
 
+/// Servers that let this person save songs as files outside the app.
+List<String> serversToSaveFrom() =>
+    RustLib.instance.api.crateApiDownloadsServersToSaveFrom();
+
+/// Without `folder` these songs are an album, which gives the folder its name.
+Future<List<SaveName>> saveNames({
+  required List<String> keys,
+  String? folder,
+}) =>
+    RustLib.instance.api.crateApiDownloadsSaveNames(keys: keys, folder: folder);
+
+/// Writes the original file, byte for byte.
+Future<void> saveSong({
+  required String key,
+  required String to,
+  required bool replace,
+}) => RustLib.instance.api.crateApiDownloadsSaveSong(
+  key: key,
+  to: to,
+  replace: replace,
+);
+
+SaveProgress saveProgress() =>
+    RustLib.instance.api.crateApiDownloadsSaveProgress();
+
+void stopSaving() => RustLib.instance.api.crateApiDownloadsStopSaving();
+
 /// A playlist that stays downloaded: new songs come by themselves, and songs that leave it go away.
 class KeptPlaylist {
   /// Empty for the liked songs, which have the id `liked`.
@@ -45,4 +72,44 @@ class KeptPlaylist {
           runtimeType == other.runtimeType &&
           server == other.server &&
           id == other.id;
+}
+
+/// Where a song goes in the folder that the person chose.
+class SaveName {
+  final String key;
+
+  /// With `/` between folder and file.
+  final String name;
+
+  const SaveName({required this.key, required this.name});
+
+  @override
+  int get hashCode => key.hashCode ^ name.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is SaveName &&
+          runtimeType == other.runtimeType &&
+          key == other.key &&
+          name == other.name;
+}
+
+/// How far the running file is, in bytes.
+class SaveProgress {
+  final PlatformInt64 received;
+  final PlatformInt64 total;
+
+  const SaveProgress({required this.received, required this.total});
+
+  @override
+  int get hashCode => received.hashCode ^ total.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is SaveProgress &&
+          runtimeType == other.runtimeType &&
+          received == other.received &&
+          total == other.total;
 }

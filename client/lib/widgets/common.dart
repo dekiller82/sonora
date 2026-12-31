@@ -13,6 +13,7 @@ import '../src/rust/api/downloads.dart' show downloadsWait;
 import '../state.dart';
 import '../theme.dart';
 import 'artwork.dart';
+import 'save_files.dart';
 import 'tempo.dart';
 
 String time(int ms) {
@@ -280,8 +281,8 @@ class LikeButton extends StatelessWidget {
 
 typedef _Action = (IconData, String, VoidCallback);
 
-/// Menu for songs: at the pointer on desktop, from the bottom on phones.
-void songMenu(BuildContext context, List<SongView> songs, {Offset? at, List<(IconData, String, VoidCallback)> extra = const []}) {
+/// Menu for songs: at the pointer on desktop, from the bottom on phones. [folder] names the songs when they are not an album.
+void songMenu(BuildContext context, List<SongView> songs, {Offset? at, String? folder, List<(IconData, String, VoidCallback)> extra = const []}) {
   if (songs.isEmpty) return;
   final one = songs.length == 1 ? songs.first : null;
   final gone = !songs.any((s) => s.available);
@@ -302,6 +303,8 @@ void songMenu(BuildContext context, List<SongView> songs, {Offset? at, List<(Ico
         (Icons.delete_outline_rounded, 'Remove download', () => removeDownloads(keys))
       else
         (Icons.arrow_circle_down_rounded, 'Download', () => download(keys)),
+      if (songs.any((s) => s.servers.any(store.savable.contains)))
+        (Icons.save_alt_rounded, one != null ? 'Save as file' : 'Save as files', () => saveFiles(keys, folder: folder)),
       if (one == null || !one.spoken) (Icons.radio_rounded, 'Start radio', () => openRadio(one?.title ?? songs.first.album, songs)),
       if (one != null && tempoText(one).isNotEmpty) (Icons.speed_rounded, 'Mix by BPM and key', () => openTempoMix(one)),
       if (one != null && isEpisode(one))

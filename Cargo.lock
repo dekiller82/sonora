@@ -3568,6 +3568,7 @@ dependencies = [
  "cpal",
  "futures-util",
  "hex",
+ "httpdate",
  "if-addrs 0.16.0",
  "mainline",
  "qrcodegen",

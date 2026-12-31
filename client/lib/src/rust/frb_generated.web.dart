@@ -202,6 +202,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<(String, Progress)> dco_decode_list_record_string_progress(dynamic raw);
 
   @protected
+  List<SaveName> dco_decode_list_save_name(dynamic raw);
+
+  @protected
   List<ServerView> dco_decode_list_server_view(dynamic raw);
 
   @protected
@@ -272,6 +275,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   RepeatMode dco_decode_repeat_mode(dynamic raw);
+
+  @protected
+  SaveName dco_decode_save_name(dynamic raw);
+
+  @protected
+  SaveProgress dco_decode_save_progress(dynamic raw);
 
   @protected
   ServerInfo dco_decode_server_info(dynamic raw);
@@ -512,6 +521,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  List<SaveName> sse_decode_list_save_name(SseDeserializer deserializer);
+
+  @protected
   List<ServerView> sse_decode_list_server_view(SseDeserializer deserializer);
 
   @protected
@@ -592,6 +604,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   RepeatMode sse_decode_repeat_mode(SseDeserializer deserializer);
+
+  @protected
+  SaveName sse_decode_save_name(SseDeserializer deserializer);
+
+  @protected
+  SaveProgress sse_decode_save_progress(SseDeserializer deserializer);
 
   @protected
   ServerInfo sse_decode_server_info(SseDeserializer deserializer);
@@ -891,6 +909,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_list_save_name(List<SaveName> self, SseSerializer serializer);
+
+  @protected
   void sse_encode_list_server_view(
     List<ServerView> self,
     SseSerializer serializer,
@@ -985,6 +1006,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_repeat_mode(RepeatMode self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_save_name(SaveName self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_save_progress(SaveProgress self, SseSerializer serializer);
 
   @protected
   void sse_encode_server_info(ServerInfo self, SseSerializer serializer);

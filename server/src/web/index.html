@@ -293,9 +293,9 @@ function dashboard() {
       const box = (name, label, on, value) => el("label", {class: "check"}, el("input", {type: "checkbox", name, checked: !!on, value: value ?? "on"}), label);
       const pick = el("div", {hidden: u ? u.allLibraries : true}, known.map(l => box("lib", l.name, u?.libraries.includes(l.id), l.id)));
       const all = box("all", "Can use all libraries", u ? u.allLibraries : true); all.firstChild.onchange = e => pick.hidden = e.target.checked;
-      return form(u ? "Save" : "Add user", [!u && field("User name", "name", {autocomplete: "off"}), field(u ? "New password (leave empty to keep)" : "Password (at least 8 characters)", "password", {type: "password", autocomplete: "new-password", minlength: 8, required: !u}), box("admin", "Administrator", u?.admin), all, pick],
+      return form(u ? "Save" : "Add user", [!u && field("User name", "name", {autocomplete: "off"}), field(u ? "New password (leave empty to keep)" : "Password (at least 8 characters)", "password", {type: "password", autocomplete: "new-password", minlength: 8, required: !u}), box("admin", "Administrator", u?.admin), box("save", "Can save songs as files (administrators always can)", u?.saveFiles && !u.admin), all, pick],
         async (v, f) => {
-          const b = {admin: !!v.admin, allLibraries: !!v.all, libraries: new FormData(f).getAll("lib").map(Number)};
+          const b = {admin: !!v.admin, saveFiles: !!v.save, allLibraries: !!v.all, libraries: new FormData(f).getAll("lib").map(Number)};
           if (v.password) b.password = v.password; if (!u) b.name = v.name;
           await api(u ? "PUT" : "POST", "/admin/users" + (u ? "/" + u.id : ""), b); dlg.close(); loadUsers();
         });

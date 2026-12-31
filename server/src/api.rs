@@ -57,6 +57,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/me/password", put(change_password).layer(small_body()))
         .route("/library", get(library))
         .route("/tracks/{id}/stream", get(stream))
+        .route("/tracks/{id}/file", get(whole_file))
         .route("/tracks/{id}/small", get(small_size))
         .route("/tracks/{id}/link", post(link))
         .route("/tracks/{id}/waveform", get(waveform))
@@ -447,6 +448,19 @@ async fn stream(State(app): S, Path(id): Path<String>, Query(q): Query<Signed>, 
     Ok(res)
 }
 
+/// Whether a person may save songs as files. Administrators always may.
+fn may_save(c: &rusqlite::Connection, user: i64) -> rusqlite::Result<bool> {
+    c.query_row("SELECT EXISTS(SELECT 1 FROM users u WHERE u.id=?1 AND (u.admin OR EXISTS(SELECT 1 FROM file_savers f WHERE f.user_id=u.id)))", [user], |r| r.get(0))
+}
+
+/// The original file, for people who may keep it outside the app.
+async fn whole_file(app: S, u: User, id: Path<String>, req: Request) -> Res<Response> {
+    if !may_save(&app.0.db.lock(), u.id)? {
+        return Err(ApiError(StatusCode::FORBIDDEN, "An administrator of this server has to allow you to save files.".into()));
+    }
+    stream(app, id, Query(Signed { exp: None, sig: None, kbps: None }), req).await
+}
+
 /// Tells how the small copy of a song is laid out, so that an app can start at any second of it.
 async fn small_size(State(app): S, u: User, Path(id): Path<String>, Query(q): Query<Signed>) -> Res {
     can_see(&app, &u, &id)?;
@@ -579,7 +593,7 @@ async fn user_data(State(app): S, u: User) -> Res {
         playlists.push(json!({"id": id, "name": r.get::<_, String>(1)?, "sharing": r.get::<_, i64>(2)?, "updated": r.get::<_, i64>(3)?,
             "mine": r.get::<_, bool>(4)?, "owner": r.get::<_, String>(5)?, "tracks": tracks, "items": items}));
     }
-    Ok(Json(json!({"mixedPlaylists": true, "away": away, "spot": spot, "other": other, "likes": likes, "playlists": playlists, "progress": progress})))
+    Ok(Json(json!({"mixedPlaylists": true, "saveFiles": may_save(&c, u.id)?, "away": away, "spot": spot, "other": other, "likes": likes, "playlists": playlists, "progress": progress})))
 }
 
 #[derive(Deserialize)]
@@ -1010,7 +1024,7 @@ async fn admin_users(State(app): S, _a: Admin) -> Res {
         let id: i64 = r.get(0)?;
         let libs = access.query_map([id], |r| r.get(0))?.collect::<rusqlite::Result<Vec<i64>>>()?;
         out.push(json!({"id": id, "name": r.get::<_, String>(1)?, "admin": r.get::<_, bool>(2)?, "allLibraries": r.get::<_, bool>(3)?,
-            "libraries": libs, "seen": r.get::<_, Option<i64>>(4)?}));
+            "saveFiles": may_save(&c, id)?, "libraries": libs, "seen": r.get::<_, Option<i64>>(4)?}));
     }
     Ok(Json(json!(out)))
 }
@@ -1023,6 +1037,7 @@ struct UserBody {
     admin: Option<bool>,
     all_libraries: Option<bool>,
     libraries: Option<Vec<i64>>,
+    save_files: Option<bool>,
 }
 
 async fn add_user(State(app): S, a: Admin, Json(b): Json<UserBody>) -> Res<StatusCode> {
@@ -1064,6 +1079,11 @@ async fn edit_user(State(app): S, a: Admin, Path(id): Path<i64>, Json(b): Json<U
         if hash.is_some() {
             tx.execute("DELETE FROM sessions WHERE user_id=? AND token_hash<>?", params![id, a.0.token_hash])?;
             tx.execute("DELETE FROM recovery WHERE user_id=?", [id])?;
+        }
+        match b.save_files {
+            Some(true) => drop(tx.execute("INSERT OR IGNORE INTO file_savers VALUES(?)", [id])?),
+            Some(false) => drop(tx.execute("DELETE FROM file_savers WHERE user_id=?", [id])?),
+            None => {}
         }
         if let Some(libs) = b.libraries {
             tx.execute("DELETE FROM library_access WHERE user_id=?", [id])?;

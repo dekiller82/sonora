@@ -108,7 +108,7 @@ impl Queue {
     }
 
     /// Whether the connection may be used. Without an answer from the person, mobile data is not.
-    fn allowed(&self) -> bool {
+    pub fn allowed(&self) -> bool {
         *self.metered.lock().unwrap() == Some(false) || self.saved.lock().unwrap().mobile
     }
 
@@ -399,57 +399,64 @@ impl Sonora {
         ensure!(expected > 0, "the server did not tell the size");
         tokio::fs::create_dir_all(path.parent().expect("has a parent")).await?;
         let tag = self.queue.job(c).map(|j| j.tag).unwrap_or_default();
-        let here = tokio::fs::metadata(&part).await.map_or(0, |m| m.len());
-        // At least one byte is always asked for, because the answer also tells which version the server has.
-        let mut from = if tag.is_empty() || here > expected { 0 } else { here.min(expected - 1) / SAFE * SAFE };
         let server = self.server(&c.server)?;
-        let url = format!("/tracks/{}/stream", c.track.id);
-        let mut r = server.request_from(&url, from).await?;
-        // Older versions of a file have another tag.
-        if from > 0 && (r.status() != StatusCode::PARTIAL_CONTENT || tag_of(&r) != tag) {
-            from = 0;
-            if r.status() == StatusCode::PARTIAL_CONTENT {
-                r = server.request(Method::GET, &url, None).await?;
-            }
-        }
-        if let Some(rest) = r.content_length() {
-            ensure!(from + rest == expected, "the file changed on the server");
-        }
-        let mut file = tokio::fs::File::options().create(true).append(true).open(&part).await?;
-        file.set_len(from).await?;
-        if from == 0 {
-            // Only now, with an empty file, so that a tag never belongs to other bytes.
-            self.queue.set_tag(c, &tag_of(&r));
-        }
-        let (mut body, mut size) = (r.bytes_stream(), from);
-        while let Some(b) = body.next().await {
-            let b = match b {
-                Ok(b) => b,
-                Err(e) => {
-                    file.flush().await?;
-                    return Err(e.into());
-                }
-            };
-            file.write_all(&b).await?;
-            let before = size;
-            size += b.len() as u64;
-            if size / SAFE > before / SAFE {
-                file.sync_data().await?;
-            }
-        }
-        file.flush().await?;
-        file.sync_all().await?;
-        drop(file);
-        let kept = tokio::fs::metadata(&part).await?.len();
-        if size != expected || kept != expected {
-            if kept != size || size > expected {
-                let _ = tokio::fs::remove_file(&part).await;
-            }
-            bail!("the file should have {expected} bytes and has {kept}");
-        }
+        pull(&server, &format!("/tracks/{}/stream", c.track.id), &part, expected, &tag, |tag| self.queue.set_tag(c, tag), |_| {}).await?;
         tokio::fs::rename(&part, &path).await?;
         Ok(())
     }
+}
+
+/// Fetches what is missing of the file `part`, and fails when it is not complete afterwards. `tag` names the version that
+/// the part is from. Calls `started` with the version when it starts over, and `arrived` with the bytes so far.
+pub(crate) async fn pull(server: &Server, url: &str, part: &Path, expected: u64, tag: &str, started: impl Fn(&str), arrived: impl Fn(u64)) -> Result<()> {
+    let here = tokio::fs::metadata(part).await.map_or(0, |m| m.len());
+    // At least one byte is always asked for, because the answer also tells which version the server has.
+    let mut from = if tag.is_empty() || here > expected { 0 } else { here.min(expected - 1) / SAFE * SAFE };
+    let mut r = server.request_from(url, from).await?;
+    // Older versions of a file have another tag.
+    if from > 0 && (r.status() != StatusCode::PARTIAL_CONTENT || tag_of(&r) != tag) {
+        from = 0;
+        if r.status() == StatusCode::PARTIAL_CONTENT {
+            r = server.request(Method::GET, url, None).await?;
+        }
+    }
+    if let Some(rest) = r.content_length() {
+        ensure!(from + rest == expected, "the file changed on the server");
+    }
+    let mut file = tokio::fs::File::options().create(true).append(true).open(part).await?;
+    file.set_len(from).await?;
+    if from == 0 {
+        // Only now, with an empty file, so that a tag never belongs to other bytes.
+        started(&tag_of(&r));
+    }
+    let (mut body, mut size) = (r.bytes_stream(), from);
+    while let Some(b) = body.next().await {
+        let b = match b {
+            Ok(b) => b,
+            Err(e) => {
+                file.flush().await?;
+                return Err(e.into());
+            }
+        };
+        file.write_all(&b).await?;
+        let before = size;
+        size += b.len() as u64;
+        arrived(size);
+        if size / SAFE > before / SAFE {
+            file.sync_data().await?;
+        }
+    }
+    file.flush().await?;
+    file.sync_all().await?;
+    drop(file);
+    let kept = tokio::fs::metadata(part).await?.len();
+    if size != expected || kept != expected {
+        if kept != size || size > expected {
+            let _ = tokio::fs::remove_file(part).await;
+        }
+        bail!("the file should have {expected} bytes and has {kept}");
+    }
+    Ok(())
 }
 
 /// Names one version of a file. Empty when the server does not say.

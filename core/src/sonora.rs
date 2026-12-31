@@ -152,6 +152,7 @@ pub struct Sonora {
     /// Counts up to make every connection that is down try again at once.
     retry: watch::Sender<u64>,
     pub(crate) queue: downloads::Queue,
+    pub(crate) saving: crate::save::Saving,
     events: broadcast::Sender<Event>,
     player: std::sync::OnceLock<Player>,
     connect: connect::Connect,
@@ -208,6 +209,7 @@ impl Sonora {
             away: RwLock::new(read("away.json").and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()),
             retry: watch::channel(0).0,
             queue: downloads::Queue::open(dir, device_kind == "phone"),
+            saving: Default::default(),
             events: broadcast::channel(64).0,
             player: Default::default(),
             connect: Default::default(),

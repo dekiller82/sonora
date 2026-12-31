@@ -191,6 +191,7 @@ class _CollectionPageState extends State<CollectionPage> {
               onPressed: () => songMenu(
                 c,
                 songs,
+                folder: widget.album == null ? title : null,
                 extra: [
                   if (widget.mix != null) (Icons.playlist_add_rounded, 'Save as a playlist', () => attempt(() => core.createPlaylist(name: title, keys: all), done: 'Playlist saved')),
                   if (id.isNotEmpty && keeps == null) (Icons.sync_rounded, 'Keep downloaded', () => _keep(KeptPlaylist(server: server, id: id))),

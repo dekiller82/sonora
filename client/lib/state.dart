@@ -70,6 +70,9 @@ class Store extends ChangeNotifier {
 
   /// Playlists that stay downloaded.
   List<KeptPlaylist> kept = [];
+
+  /// Servers that let this person save songs as files.
+  Set<String> savable = {};
   KeptPlaylist? keeps(String server, String id) => kept.where((k) => k.server == server && k.id == id).firstOrNull;
   Map<String, SongView> byKey = {};
   Map<String, Album> albumByKey = {};
@@ -230,6 +233,7 @@ class Store extends ChangeNotifier {
   Future<void> _reloadUserData() async {
     playlists = await core.playlists();
     kept = keep.keptPlaylists();
+    savable = keep.serversToSaveFrom().toSet();
     progress = await core.progress();
     liked = {for (final e in (await core.liked()).entries) e.key: e.value.toInt()};
     notifyListeners();
