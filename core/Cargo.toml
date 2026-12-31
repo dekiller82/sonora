@@ -27,6 +27,7 @@ bytes = "1.12.2"
 rustls = { version = "0.23.49", default-features = false, features = ["ring", "std", "tls12"] }
 webpki-roots = "1.0.12"
 reqwest = { version = "0.13.6", default-features = false, features = ["rustls-no-provider", "json", "stream", "gzip", "query"] }
+unicode-normalization = "0.1.26"
 
 [dev-dependencies]
 mainline = "8.0.1"

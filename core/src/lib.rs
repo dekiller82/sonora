@@ -3,6 +3,7 @@
 pub mod discover;
 pub mod dsp;
 pub mod library;
+pub mod matching;
 pub mod mixes;
 pub mod output;
 pub mod player;
