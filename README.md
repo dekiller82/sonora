@@ -1,12 +1,124 @@
+<div align="center">
+
+<img src="docs/images/logo.svg" width="96" alt="">
+
 # Sonora
 
-A music server you run yourself, with one app for Windows, Linux, macOS and Android.
-Your original files play losslessly and without gaps, with a waveform seek bar. The app
-signs in to several servers and shows them as one library.
+**Your own music, podcasts and audiobooks, from your own server, on all your devices.**
+
+Lossless, gapless, and with the shape of every song in the seek bar.
+
+[![Latest release](https://img.shields.io/github/v/release/dekiller82/sonora?color=ff8a4c&label=release)](https://github.com/dekiller82/sonora/releases/latest)
+![Windows, Linux, macOS, Android](https://img.shields.io/badge/apps-Windows%20%7C%20Linux%20%7C%20macOS%20%7C%20Android-444)
+![x86-64 and ARM](https://img.shields.io/badge/runs%20on-x86--64%20%7C%20ARM-444)
+
+[Features](#features) · [Install](#install) · [Away from home](#away-from-home) · [What has been tried](#what-has-been-tried) · [Build it](#build-it-yourself)
+
+<img src="docs/images/home.webp" alt="The Sonora app on a computer: the library at the left, albums and mixes in the middle, the playing song at the right, and a waveform as seek bar">
+
+</div>
+
+<br>
+
+> [!IMPORTANT]
+> **This page describes the code in this repository, which is ahead of the latest release, 0.1.0.** Features marked 🆕
+> come with the next release. To use them now, [build Sonora yourself](#build-it-yourself).
+>
+> In 0.1.0, leave **Allow remote access** off: it uses public relay servers and asks your router to open a port, and
+> sign-ins cross your home network unencrypted. The code here no longer does any of that.
+
+## Features
+
+<table>
+<tr>
+<td width="50%" valign="top">
+
+### 🎧 Sound
+- Plays your original files, at their own sample rate where the sound device can
+- No gaps between songs. Crossfade if you want it, never inside an album
+- FLAC, Apple Lossless, WAV, AIFF, MP3, AAC, Opus and Vorbis
+- Six-band equaliser, and the same volume for every song
+- 🆕 Smaller Opus streams for mobile data, if you choose them
+
+</td>
+<td width="50%" valign="top">
+
+### 📚 Library
+- Several servers at once, shown as one library, with filters
+- 🆕 Playlists with songs from different servers
+- Playlists to share with others, or to make together
+- Search, genres, liked songs, sorting
+- Finds missing covers, artist pictures, years and lyrics. 🆕 It asks you first
+
+</td>
+</tr>
+<tr>
+<td valign="top">
+
+### ✨ Listening
+- Waveform seek bar for every song
+- Lyrics that move along with the song
+- Daily mixes, song radio and autoplay, worked out on your device
+- Listening stats and history
+- Sleep timer, queue, and control of your other devices
+
+</td>
+<td valign="top">
+
+### 🏠 Your server
+- Everything is set on one web page
+- Accounts for family and friends, each with their own libraries
+- New and changed files are picked up by themselves
+- 🆕 Apps find it at home, and sign in with a QR code
+- 🆕 Every connection from an app is encrypted
+
+</td>
+</tr>
+</table>
+
+### How it looks
+
+<table>
+<tr>
+<td width="50%"><img src="docs/images/album.webp" alt="An album page with its songs, in the colour of the cover"><br><b>Albums</b> take the colour of their cover</td>
+<td width="50%"><img src="docs/images/lyrics.webp" alt="Lyrics on the whole page, with the current line highlighted"><br><b>Lyrics</b> move along with the song</td>
+</tr>
+<tr>
+<td><img src="docs/images/podcast.webp" alt="A podcast page with its episodes"><br><b>Podcasts</b> next to your music</td>
+<td><img src="docs/images/stats.webp" alt="Listening stats: time listened, plays, time of day and top songs"><br><b>Stats</b> that stay on your own server</td>
+</tr>
+</table>
+
+### In your pocket
+
+Download albums, playlists and episodes, and they play without a connection. 🆕 Their covers, waveforms and lyrics come
+along. Android has controls on the lock screen, and Android Auto (not tried in a car yet).
+
+<div align="center">
+<img src="docs/images/phone.webp" alt="Sonora in its phone layout: home, player, lyrics and an album">
+</div>
+
+### Podcasts and audiobooks
+
+Search for a podcast or paste its feed address. New episodes can download by themselves, and disappear once played.
+Podcasts and audiobooks remember where you stopped, on every device. They have chapters, a sleep timer, and a speed setting
+that keeps the pitch.
+
+### One page for the whole server
+
+<div align="center">
+<img src="docs/images/server.webp" width="720" alt="The server's page with its address and libraries">
+</div>
+
+### Speakers in your home
+
+Google Cast, Sonos, DLNA and AirPlay, straight from the app. How much of the original quality arrives depends on the
+system: [the details](speakers/README.md). These have not been tried with real speakers yet.
 
 ## Install
 
-Take the files from the [latest release](https://github.com/dekiller82/sonora/releases/latest).
+Take the files from the [latest release](https://github.com/dekiller82/sonora/releases/latest). It has servers and apps for
+Windows, Linux and macOS, on x86-64 and ARM, and the Android app.
 
 **Server on Windows**
 
@@ -21,89 +133,58 @@ Take the files from the [latest release](https://github.com/dekiller82/sonora/re
 
 1. Open `sonora-android-arm64-v8a.apk` on the phone. Phones from before about 2017 need the `armeabi-v7a` one.
    Android asks once whether your browser may install apps.
-2. On the server's page, choose **Show QR code**, and scan it in the app. Or pick your server from the list and
-   sign in with your password, after checking that the app and the server show the same security code.
+2. Sign in:
+   - **0.1.0:** type the address that the server's page shows, and your user name and password.
+   - 🆕 **Newer builds:** choose **Show QR code** on the server's page, and scan it in the app. Or pick your server from the
+     list and sign in with your password, after checking that the app and the server show the same security code.
 
 **App on Windows**: unpack `sonora-windows-x64.zip` and start `sonora.exe`.
 
-## Build and run the server
+Going from 0.1.0 to a newer build, update the server and the apps together. Everyone then signs in once more.
+
+## Away from home
+
+🆕 The server's page asks how you want to listen elsewhere, and nothing happens before you answer. No choice opens a port on
+your router.
+
+- **Straight to your computer.** The app and the server connect directly, encrypted from end to end, with no company in
+  between. To find each other they use BitTorrent's public address network. **Computers on that network can see your internet
+  address**, but not your music or your sign-in. It works between most networks, not all.
+- **Tailscale.** Your own private network, with an account at Tailscale.
+- **Not at all.** Only your home network. Downloads still play anywhere.
+
+[How it works, what others can see, and its limits](docs/away-from-home.md)
+
+## What has been tried
+
+Sonora is young. This is where it stands:
+
+| | |
+| --- | --- |
+| ✅ **Used for real** | Server and app on Windows. The direct connection between two homes, with FLAC |
+| 🧪 **Tried in tests or simulators** | Server and app on Linux. Android in an emulator. Cast, Sonos, DLNA and AirPlay against stand-ins for speakers |
+| ❔ **Not tried yet** | Real speakers, Android Auto, the macOS app, the direct connection on a phone network, updating on Android and macOS |
+
+If you try one of these, [tell us how it went](https://github.com/dekiller82/sonora/issues).
+
+## Build it yourself
+
+**The server** needs [Rust](https://rustup.rs):
 
 ```sh
 cargo run --release -p sonora-server
 ```
 
-Open http://localhost:4747 to make the administrator account, add music folders and invite
-users. Everything is set on that page. `--data` chooses where the server keeps its database
-and `--listen` its address and port. Apps find the server at home over UDP port 4747, so a
-container needs that port as well.
+Open http://localhost:4747 to set it up. `--data` chooses where the server keeps its database, and `--listen` its address
+and port. Apps find the server at home over UDP port 4747, so a container needs that port as well.
 
-Apps and browsers on other devices use the server encrypted. The server makes its own key, `server.key` in its data
-folder: apps remember it and refuse any other, and a browser warns about it, because no public authority knows your
-server. Without encryption the port only serves the computer itself and signed song links for speakers.
-
-Podcasts need no folder. People find and follow them in the app, and the server fetches the episodes.
-
-## Listening away from home
-
-The server's page asks how you want to do this, and nothing happens before you answer. No choice opens a port on your
-router.
-
-- **Straight to your computer.** The server and the app find each other through the public network of BitTorrent
-  ("mainline DHT") and then connect directly. The network only carries encrypted notes with their addresses. Its
-  computers can see your internet address, and your provider can see that you use it. Music and sign-in run end to end
-  encrypted over QUIC, and the app checks the server's key. From outside, a password is not enough: only signed-in
-  devices, one-time invitations and recovery codes get in. This does not work between every pair of networks. It
-  fails when the router at home uses a new outside port for every destination.
-- **Tailscale.** Your own private network, with an account at Tailscale. The apps use the server's address in it.
-- **Not at all.** Only your home network.
-
-For a time without another signed-in device, make a **recovery code** in the app: Settings, the menu of the server.
-Keep it like a password.
-
-## Build and run the app
-
-Needs Rust, Flutter 3.50.4 and, on Linux, `libgtk-3-dev libasound2-dev clang cmake ninja-build`.
+**The app** needs Rust, [Flutter 3.50.4](https://docs.flutter.dev/get-started) and, on Linux,
+`libgtk-3-dev libasound2-dev clang cmake ninja-build`:
 
 ```sh
 cd client && flutter run --release
 ```
 
-## Layout
+[How the code is laid out, checks and releases](docs/development.md)
 
-| Folder | What it holds |
-| --- | --- |
-| `media` | Decoding, shared by the server and the app |
-| `update` | Finding, checking and swapping in new versions, for the server and the app |
-| `server` | Scanning, accounts, streaming, statistics and the administration page |
-| `trust` | The server's key, and how the app checks it |
-| `away` | The direct connection from elsewhere. `tools/try/nat.sh` tries it between two pretend networks |
-| `core` | The app without screens: player, merged library, downloads, connections |
-| `speakers` | Playback on Cast, Sonos, DLNA and AirPlay speakers |
-| `client` | Flutter screens, and `client/rust`, the bridge to `core` |
-
-After changing `client/rust/src/api`, run `flutter_rust_bridge_codegen generate` (2.13.0) in `client`.
-
-## Releases
-
-Raise the version in `Cargo.toml` and `client/pubspec.yaml` (a test says what the second one
-needs), then start the **Release** workflow. It builds, signs and publishes every download, and
-installed servers and apps offer the new version. Server administrators update on the server's page
-or in the app under Settings, Updates. A server that cannot start as the new version goes back to the last one.
-
-Anyone with write access can start it from the main branch. Nobody needs the keys on their own computer.
-The workflow reads them from the secret `SIGNING_KEYS` of the GitHub environment `release`. It is a
-base64 tar.gz with `update.pem` (Ed25519), `android.p12` and `android.pass`. Without them, installed
-apps refuse later updates, so keep a copy.
-
-## Checks
-
-```sh
-cargo build -p sonora-server && cargo test --workspace --exclude sonora_bridge
-cd client && flutter analyze
-```
-
-`cargo run -p sonora-core --example clock` shows whether the sound device keeps time.
-
-The **Build** workflow makes the apps and servers for every system. Start it from the Actions
-tab, for one platform or all. **Try** then runs
-the result on Windows and in an Android emulator, and prints pictures in its log.
+*The music, artists, podcasts, books and covers in the pictures are made up.*
