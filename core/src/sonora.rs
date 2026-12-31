@@ -244,10 +244,9 @@ impl Sonora {
 
     fn save_queue(&self, s: &State) {
         let songs = self.player().queue();
-        let mut uids: Vec<_> = songs.iter().map(|i| i.uid).collect();
-        uids.sort_unstable();
+        let places = self.player().places();
         let saved = SavedQueue {
-            songs: songs.iter().map(|i| (i.song.key.clone(), uids.partition_point(|u| *u < i.uid) as u64)).collect(),
+            songs: songs.iter().map(|i| (i.song.key.clone(), places.get(&i.uid).copied().unwrap_or(places.len() as u64))).collect(),
             index: s.index,
             position_ms: s.position_ms,
             shuffle: s.shuffle,

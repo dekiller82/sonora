@@ -207,6 +207,37 @@ fn queue_edits_keep_the_current_song() {
     assert_eq!(p.queue()[s.index].uid, now);
 }
 
+#[test]
+fn shuffle_off_brings_back_the_order_that_was_made_by_hand() {
+    let r = rig(None);
+    let p = &r.player;
+    let named = |n: &str| changed("a.flac", |s| s.track.title = n.into());
+    let titles = || p.queue().iter().map(|i| i.song.track().title.clone()).collect::<Vec<_>>();
+    let uid = |n: &str| p.queue().iter().find(|i| i.song.track().title == n).unwrap().uid;
+    p.play(["one", "two", "three", "four"].map(named).to_vec(), 0, 0);
+    p.set_playing(false);
+    p.enqueue(vec![named("next")], true);
+    p.move_to(uid("four"), 2);
+    let order = ["one", "next", "four", "two", "three"];
+    assert_eq!(titles(), order);
+    p.set_shuffle(true);
+    p.set_shuffle(false);
+    assert_eq!(titles(), order);
+    // What is added or removed while shuffled has a place in that order too.
+    p.set_shuffle(true);
+    p.enqueue(vec![named("a"), named("b")], true);
+    p.enqueue(vec![named("last")], false);
+    p.remove(uid("four"));
+    assert_eq!(titles()[..3], ["one", "a", "b"]);
+    let places = p.places();
+    let mut all: Vec<_> = p.queue().iter().map(|i| (places[&i.uid], i.song.track().title.clone())).collect();
+    all.sort();
+    let order = ["one", "a", "b", "next", "two", "three", "last"];
+    assert_eq!(all.into_iter().map(|x| x.1).collect::<Vec<_>>(), order);
+    p.set_shuffle(false);
+    assert_eq!(titles(), order);
+}
+
 fn changed(file: &str, f: impl Fn(&mut Source)) -> Arc<Song> {
     let mut s = (*song(file)).clone();
     f(&mut s.sources[0]);
