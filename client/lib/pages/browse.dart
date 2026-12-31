@@ -11,6 +11,7 @@ import '../state.dart';
 import '../theme.dart';
 import '../widgets/artwork.dart';
 import '../widgets/common.dart';
+import '../widgets/player.dart';
 import '../widgets/sideways.dart';
 import '../widgets/sort.dart';
 import 'artist.dart';
@@ -175,6 +176,7 @@ class HomePage extends StatelessWidget {
                       const SizedBox(width: 4),
                     ],
                     const Expanded(child: FilterRow()),
+                    if (phone && store.others.isNotEmpty) IconButton(tooltip: 'Devices', onPressed: () => phoneSheet(context, const DeviceList()), icon: Icon(Icons.speaker_group_outlined, color: store.controlled != null ? C.accent : null)),
                     if (phone) IconButton(tooltip: 'Listening stats', onPressed: () => openPage(const StatsPage()), icon: const Icon(Icons.insights_rounded)),
                   ],
                 ),

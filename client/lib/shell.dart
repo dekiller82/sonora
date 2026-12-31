@@ -173,21 +173,24 @@ class _ShellState extends State<Shell> with SingleTickerProviderStateMixin {
             ),
           ),
         ),
-        SpeakerStrip(onTap: () => _togglePanel(SidePanelKind.devices)),
+        DeviceStrip(onTap: () => _togglePanel(SidePanelKind.devices)),
         PlayerBar(panel: width >= Sizes.rightPanelWidth ? _panel : null, onPanel: _togglePanel),
       ],
     );
   }
 
-  Widget _phone(Widget nav) => ValueListenableBuilder(
-    valueListenable: store.player,
-    builder: (context, p, nav) {
+  Widget _phone(Widget nav) => ListenableBuilder(
+    listenable: Listenable.merge([store.player, store]),
+    builder: (context, nav) {
+      final p = store.player.value;
       final has = p?.song != null;
+      // The small player says itself which device it controls.
+      final strip = store.playingElsewhere != null || (!has && (p?.device ?? '').isNotEmpty);
       final bottom = MediaQuery.paddingOf(context).bottom;
       return Stack(
         fit: StackFit.expand,
         children: [
-          Positioned.fill(bottom: Sizes.phoneBar + bottom + (has ? Sizes.miniPlayer : 0), child: MediaQuery.removePadding(context: context, removeBottom: true, child: nav!)),
+          Positioned.fill(bottom: Sizes.phoneBar + bottom + (has ? Sizes.miniPlayer : 0) + (strip ? DeviceStrip.phone : 0), child: MediaQuery.removePadding(context: context, removeBottom: true, child: nav!)),
           Positioned(
             left: 0,
             right: 0,
@@ -196,6 +199,7 @@ class _ShellState extends State<Shell> with SingleTickerProviderStateMixin {
               color: C.panel,
               child: Column(
                 children: [
+                  if (strip) DeviceStrip(height: DeviceStrip.phone, onTap: () => phoneSheet(context, const DeviceList())),
                   if (has)
                     FadeTransition(
                       opacity: ReverseAnimation(CurvedAnimation(parent: _open, curve: const Interval(0, .3))),
