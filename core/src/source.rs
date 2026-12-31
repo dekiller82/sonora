@@ -32,6 +32,7 @@ pub struct HttpSource {
     /// The part in use, and the one before it: reading the end of a file for its tags must not lose the start.
     parts: Vec<Part>,
     cancel: Arc<AtomicUsize>,
+    ahead: u64,
 }
 
 struct Part {
@@ -67,7 +68,13 @@ impl Drop for Part {
 impl HttpSource {
     /// `len` is the file size from the library. A waiting read stops while `cancel` is above zero, for example on skip.
     pub fn new(client: reqwest::Client, rt: Handle, url: String, token: String, len: u64, cancel: Arc<AtomicUsize>) -> Self {
-        Self { client, rt, url, token, len, pos: 0, parts: vec![], cancel }
+        Self { client, rt, url, token, len, pos: 0, parts: vec![], cancel, ahead: AHEAD }
+    }
+
+    /// Fetches less ahead of the reader, for looking at a few places only.
+    pub fn sparing(mut self) -> Self {
+        self.ahead = AHEAD / 8;
+        self
     }
 
     /// Makes the part that holds the current position the first one.
@@ -81,7 +88,7 @@ impl HttpSource {
             Some(i) => self.parts.swap(0, i),
             None => {
                 let shared = Arc::new(Shared { state: Mutex::new(State { start: pos, end: pos, pos, ..Default::default() }), ..Default::default() });
-                let task = self.rt.spawn(fetch(shared.clone(), self.client.clone(), self.url.clone(), self.token.clone(), self.len));
+                let task = self.rt.spawn(fetch(shared.clone(), self.client.clone(), self.url.clone(), self.token.clone(), self.len, self.ahead));
                 self.parts.insert(0, Part { shared, task });
                 self.parts.truncate(2);
             }
@@ -91,7 +98,7 @@ impl HttpSource {
 }
 
 /// Keeps asking until the end of the file, each time from where the last answer stopped.
-async fn fetch(me: Arc<Shared>, client: reqwest::Client, url: String, token: String, len: u64) {
+async fn fetch(me: Arc<Shared>, client: reqwest::Client, url: String, token: String, len: u64, ahead: u64) {
     let (mut tries, mut wait) = (0, Duration::from_millis(300));
     loop {
         let from = me.state.lock().unwrap().end;
@@ -112,7 +119,7 @@ async fn fetch(me: Arc<Shared>, client: reqwest::Client, url: String, token: Str
                     let room = me.room.notified();
                     {
                         let s = me.state.lock().unwrap();
-                        if s.end < s.pos + AHEAD {
+                        if s.end < s.pos + ahead {
                             break;
                         }
                     }

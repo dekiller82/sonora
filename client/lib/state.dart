@@ -252,7 +252,9 @@ class Store extends ChangeNotifier {
     final p = player.value;
     if (p == null) return 0;
     final ahead = p.playing && !p.loading ? playerAge.elapsedMilliseconds.clamp(0, 1000) : 0;
-    return (p.positionMs + ahead).clamp(0, p.durationMs);
+    final at = p.positionMs + ahead, start = p.loopStartMs, end = p.loopEndMs;
+    if (start != null && end != null && end > start && at >= end) return start + (at - start) % (end - start);
+    return at.clamp(0, p.durationMs);
   }
 }
 

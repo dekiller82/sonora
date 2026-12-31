@@ -110,6 +110,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   ChapterView dco_decode_chapter_view(dynamic raw);
 
   @protected
+  CueSetView dco_decode_cue_set_view(dynamic raw);
+
+  @protected
+  CueView dco_decode_cue_view(dynamic raw);
+
+  @protected
   DeviceRequest dco_decode_device_request(dynamic raw);
 
   @protected
@@ -147,6 +153,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<ChapterView> dco_decode_list_chapter_view(dynamic raw);
+
+  @protected
+  List<CueSetView> dco_decode_list_cue_set_view(dynamic raw);
+
+  @protected
+  List<CueView> dco_decode_list_cue_view(dynamic raw);
 
   @protected
   List<DeviceView> dco_decode_list_device_view(dynamic raw);
@@ -390,6 +402,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   ChapterView sse_decode_chapter_view(SseDeserializer deserializer);
 
   @protected
+  CueSetView sse_decode_cue_set_view(SseDeserializer deserializer);
+
+  @protected
+  CueView sse_decode_cue_view(SseDeserializer deserializer);
+
+  @protected
   DeviceRequest sse_decode_device_request(SseDeserializer deserializer);
 
   @protected
@@ -427,6 +445,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<ChapterView> sse_decode_list_chapter_view(SseDeserializer deserializer);
+
+  @protected
+  List<CueSetView> sse_decode_list_cue_set_view(SseDeserializer deserializer);
+
+  @protected
+  List<CueView> sse_decode_list_cue_view(SseDeserializer deserializer);
 
   @protected
   List<DeviceView> sse_decode_list_device_view(SseDeserializer deserializer);
@@ -709,6 +733,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_chapter_view(ChapterView self, SseSerializer serializer);
 
   @protected
+  void sse_encode_cue_set_view(CueSetView self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_cue_view(CueView self, SseSerializer serializer);
+
+  @protected
   void sse_encode_device_request(DeviceRequest self, SseSerializer serializer);
 
   @protected
@@ -749,6 +779,15 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
     List<ChapterView> self,
     SseSerializer serializer,
   );
+
+  @protected
+  void sse_encode_list_cue_set_view(
+    List<CueSetView> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_cue_view(List<CueView> self, SseSerializer serializer);
 
   @protected
   void sse_encode_list_device_view(

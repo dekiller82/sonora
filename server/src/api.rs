@@ -1,4 +1,4 @@
-use crate::{App, away, db::next_rev, door, hub::Device, lookup, now_ms, invite, network, podcasts, random_hex, scan, small, update};
+use crate::{App, away, cues, db::next_rev, door, hub::Device, lookup, now_ms, invite, network, podcasts, random_hex, scan, small, update};
 use argon2::Argon2;
 use argon2::password_hash::{PasswordHasher, PasswordVerifier, phc::PasswordHash};
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
@@ -74,6 +74,8 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/admin/browse", get(admin_browse))
         .route("/admin/libraries", get(admin_libraries).post(add_library))
         .route("/admin/libraries/{id}", delete(remove_library))
+        .route("/admin/collections", get(admin_collections).post(add_collection))
+        .route("/admin/collections/{id}", delete(remove_collection))
         .route("/admin/users", get(admin_users).post(add_user))
         .route("/admin/users/{id}", put(edit_user).delete(remove_user))
         .merge(update::routes())
@@ -346,6 +348,7 @@ fn track_json(r: &Row) -> rusqlite::Result<Value> {
         "albumGain": r.get::<_, Option<f64>>(18)?, "art": r.get::<_, String>(19)?, "added": r.get::<_, i64>(20)?,
         "size": r.get::<_, i64>(21)?, "ext": ext_of(&r.get::<_, String>(22)?), "peak": r.get::<_, Option<f64>>(23)?,
         "chapters": serde_json::from_str::<Value>(&r.get::<_, String>(24)?).unwrap_or_default(),
+        "cues": cues::combined(r.get(25)?, r.get(26)?),
     }))
 }
 
@@ -370,7 +373,8 @@ async fn library(State(app): S, u: User, Query(q): Query<Since>) -> Res {
         let tracks = c
             .prepare(&format!(
                 "SELECT id,library_id,title,artist,album,album_artist,track_no,disc_no,year,genre,duration_ms,codec,sample_rate,bit_depth,
-                 channels,bitrate,lossless,gain,album_gain,art,added,size,relpath,peak,chapters FROM tracks t WHERE rev>?2 AND missing=0 AND {VISIBLE}"
+                 channels,bitrate,lossless,gain,album_gain,art,added,size,relpath,peak,chapters,
+                 (SELECT sets FROM cues WHERE track_id=t.id),(SELECT json_group_array(json(cues)) FROM collection_cues WHERE track_id=t.id) FROM tracks t WHERE rev>?2 AND missing=0 AND {VISIBLE}"
             ))?
             .query_map(params![u.id, since], track_json)?
             .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -906,6 +910,9 @@ async fn admin_scan(State(app): S, _a: Admin) -> Res<StatusCode> {
 struct Browse {
     #[serde(default)]
     path: String,
+    /// Also lists files that can be the library of a DJ program.
+    #[serde(default)]
+    collections: bool,
 }
 
 /// Lists folders on the server's own disks, for the folder picker.
@@ -920,14 +927,62 @@ async fn admin_browse(_a: Admin, Query(q): Query<Browse>) -> Res {
     }
     let path = PathBuf::from(&q.path);
     let Ok(entries) = std::fs::read_dir(&path) else { return bad("This folder cannot be opened.") };
+    let entries: Vec<_> = entries.flatten().collect();
+    let mut files: Vec<_> = entries
+        .iter()
+        .filter(|e| q.collections && matches!(ext_of(&e.file_name().to_string_lossy()).as_str(), "nml" | "xml") && e.path().is_file())
+        .map(|e| (e.file_name().to_string_lossy().into_owned(), e.path()))
+        .collect();
+    files.sort_by_key(|f| f.0.to_lowercase());
     let mut folders: Vec<_> = entries
-        .flatten()
+        .iter()
         .filter(|e| e.path().is_dir() && !e.file_name().to_string_lossy().starts_with('.'))
         .map(|e| (e.file_name().to_string_lossy().into_owned(), e.path()))
         .collect();
     folders.sort_by_key(|f| f.0.to_lowercase());
     let parent = path.parent().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
-    Ok(Json(json!({"path": path, "parent": parent, "folders": folders.iter().map(|(n, p)| json!({"name": n, "path": p})).collect::<Vec<_>>()})))
+    let list = |v: &[(String, PathBuf)]| v.iter().map(|(n, p)| json!({"name": n, "path": p})).collect::<Vec<_>>();
+    Ok(Json(json!({"path": path, "parent": parent, "folders": list(&folders), "files": list(&files)})))
+}
+
+/// The libraries of DJ programs, and those that were found but not added.
+async fn admin_collections(State(app): S, _a: Admin) -> Res {
+    let list = app
+        .db
+        .lock()
+        .prepare("SELECT id,path,program,songs,matched,error,at FROM collections ORDER BY id")?
+        .query_map([], |r| {
+            Ok(json!({"id": r.get::<_, i64>(0)?, "path": r.get::<_, String>(1)?, "program": r.get::<_, String>(2)?, "songs": r.get::<_, i64>(3)?,
+                "matched": r.get::<_, i64>(4)?, "error": r.get::<_, String>(5)?, "at": r.get::<_, i64>(6)?}))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let found: Vec<_> = cues::suggestions().into_iter().filter(|p| !list.iter().any(|l| l["path"] == p.to_string_lossy().as_ref())).collect();
+    Ok(Json(json!({"collections": list, "found": found})))
+}
+
+#[derive(Deserialize)]
+struct NewCollection {
+    path: String,
+}
+
+async fn add_collection(State(app): S, _a: Admin, Json(b): Json<NewCollection>) -> Res<StatusCode> {
+    let path = PathBuf::from(b.path.trim());
+    if !path.is_absolute() || !path.is_file() {
+        return bad("Choose a file on the server's computer.");
+    }
+    let to = app.clone();
+    if let Err(e) = tokio::task::spawn_blocking(move || cues::add_collection(&to, &path)).await? {
+        return bad(&e.to_string());
+    }
+    app.scan_tx.send(scan::Msg::Scan)?;
+    Ok(StatusCode::CREATED)
+}
+
+async fn remove_collection(State(app): S, _a: Admin, Path(id): Path<i64>) -> Res<StatusCode> {
+    cues::remove_collection(&app, id)?;
+    app.hub.library_changed();
+    app.scan_tx.send(scan::Msg::Scan)?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 async fn admin_libraries(State(app): S, _a: Admin) -> Res {

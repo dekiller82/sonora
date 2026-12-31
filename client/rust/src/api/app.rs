@@ -264,6 +264,7 @@ pub async fn remove_server(id: String) -> Result<()> {
 
 // ---- Library ----
 
+#[frb]
 pub struct SongView {
     pub key: String,
     pub title: String,
@@ -293,6 +294,25 @@ pub struct SongView {
     /// Audiobooks and podcasts, which have speed, chapters and a saved position.
     pub spoken: bool,
     pub chapters: Vec<ChapterView>,
+    /// Hotcues, one set for each DJ program that made some.
+    #[frb(default = "const []")]
+    pub cues: Vec<CueSetView>,
+}
+
+pub struct CueSetView {
+    pub from: String,
+    pub cues: Vec<CueView>,
+}
+
+pub struct CueView {
+    /// Counts from zero.
+    pub slot: i32,
+    pub start_ms: i32,
+    /// A loop when this is set.
+    pub end_ms: Option<i32>,
+    pub name: String,
+    /// Red, green and blue.
+    pub color: i32,
 }
 
 pub struct ChapterView {
@@ -333,6 +353,10 @@ pub(crate) fn view(s: &Song) -> SongView {
         available: app().is_available(s),
         spoken: s.sources[0].audiobook,
         chapters: t.chapters.iter().map(|c| ChapterView { start_ms: c.start_ms as i32, title: c.title.clone() }).collect(),
+        cues: s.cues().iter().map(|c| CueSetView {
+            from: c.from.clone(),
+            cues: c.cues.iter().map(|c| CueView { slot: c.slot as i32, start_ms: c.start_ms as i32, end_ms: c.end_ms.map(|e| e as i32), name: c.name.clone(), color: c.color as i32 }).collect(),
+        }).collect(),
     }
 }
 
@@ -536,6 +560,9 @@ pub struct PlayerView {
     pub remote: bool,
     /// Kilobits per second of a small copy, or 0 when the original file plays.
     pub small: i32,
+    /// The part that repeats.
+    pub loop_start_ms: Option<i32>,
+    pub loop_end_ms: Option<i32>,
     pub error: Option<String>,
 }
 
@@ -572,6 +599,8 @@ pub fn player_states(sink: StreamSink<PlayerView>) {
                 }),
                 remote: s.remote,
                 small: s.current.as_ref().map_or(0, |i| app().plays_small(&i.song.key) as i32),
+                loop_start_ms: s.looping.map(|l| l.0 as i32),
+                loop_end_ms: s.looping.map(|l| l.1 as i32),
                 error: s.error,
             };
             if sink.add(v).is_err() || rx.changed().await.is_err() {
@@ -634,6 +663,24 @@ pub fn previous_song() {
 #[frb(sync)]
 pub fn seek(ms: i32) {
     app().player().seek(ms as i64);
+}
+
+/// Jumps to the start and repeats the part until [`leave_loop`], or until another place is chosen.
+#[frb(sync)]
+pub fn loop_between(start_ms: i32, end_ms: i32) {
+    app().player().set_loop(Some((start_ms as i64, end_ms as i64)));
+}
+
+/// Plays the loop to its end and goes on with the song.
+#[frb(sync)]
+pub fn leave_loop() {
+    app().player().set_loop(None);
+}
+
+/// Makes jumps to the hotcues of a song instant. Without a song, frees what that takes.
+#[frb(sync)]
+pub fn prepare_cues(key: Option<String>) {
+    app().prepare_cues(key.as_deref());
 }
 
 #[frb(sync)]

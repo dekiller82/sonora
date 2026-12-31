@@ -1,4 +1,4 @@
-use crate::{App, db::next_rev, now_ms, random_hex};
+use crate::{App, cues, db::next_rev, now_ms, random_hex};
 use anyhow::{Context, Result, anyhow, bail};
 use lofty::config::ParseOptions;
 use lofty::file::{AudioFile, FileType, TaggedFileExt};
@@ -50,14 +50,32 @@ pub fn libraries(app: &App) -> Result<Vec<Library>> {
 
 /// Runs scans one at a time: at start, on request, after file changes, and every six hours.
 pub fn run(app: Arc<App>, rx: Receiver<Msg>) {
-    let mut watched: Vec<PathBuf> = Vec::new();
+    let mut watched = Default::default();
     let mut _watcher = None;
     loop {
         scan_all(&app);
         let roots: Vec<PathBuf> = libraries(&app).unwrap_or_default().into_iter().map(|l| l.path).collect();
-        if roots != watched {
-            _watcher = watch(&app, &roots);
-            watched = roots;
+        let djs = cues::collections(&app).unwrap_or_default();
+        let wanted = (roots, djs);
+        if wanted != watched {
+            _watcher = watch(&app, &wanted.0, wanted.1.clone());
+            watched = wanted;
+        }
+        // Only songs from before a server update are left here, so this normally ends at once.
+        let mut news = None;
+        match cues::fill(&app, || {
+            news = news.take().or_else(|| rx.try_recv().ok());
+            news.is_some()
+        }) {
+            Ok(n) if n > 0 => app.hub.library_changed(),
+            Ok(_) => {}
+            Err(e) => report(&app, format!("hotcues: {e:#}")),
+        }
+        if let Some(m) = news {
+            if matches!(m, Msg::Changed) {
+                settle(&rx);
+            }
+            continue;
         }
         if !fill_waveforms(&app, &rx) {
             match rx.recv_timeout(Duration::from_secs(6 * 3600)) {
@@ -75,10 +93,15 @@ fn settle(rx: &Receiver<Msg>) {
     while start.elapsed().as_secs() < 60 && matches!(rx.recv_timeout(Duration::from_secs(5)), Ok(Msg::Changed)) {}
 }
 
-fn watch(app: &Arc<App>, roots: &[PathBuf]) -> Option<notify::RecommendedWatcher> {
+/// `djs` are single files. Their folders are watched, because programs replace a file when they save it.
+fn watch(app: &Arc<App>, roots: &[PathBuf], djs: Vec<PathBuf>) -> Option<notify::RecommendedWatcher> {
     let tx = app.scan_tx.clone();
+    let folders: HashSet<PathBuf> = djs.iter().filter_map(|d| d.parent()).filter(|d| !roots.iter().any(|r| d.starts_with(r))).map(Path::to_owned).collect();
+    let beside = folders.clone();
     let mut w = notify::recommended_watcher(move |e: notify::Result<notify::Event>| {
-        if e.map_or(true, |e| !e.kind.is_access()) {
+        // Other files in the folder of a DJ library do not matter.
+        let matters = |p: &PathBuf| djs.contains(p) || !p.parent().is_some_and(|d| beside.contains(d));
+        if e.map_or(true, |e| !e.kind.is_access() && (e.paths.is_empty() || e.paths.iter().any(matters))) {
             let _ = tx.send(Msg::Changed);
         }
     })
@@ -87,6 +110,11 @@ fn watch(app: &Arc<App>, roots: &[PathBuf]) -> Option<notify::RecommendedWatcher
     for r in roots {
         if let Err(e) = w.watch(r, RecursiveMode::Recursive) {
             tracing::warn!("cannot watch {}, using timed scans: {e}", r.display());
+        }
+    }
+    for d in folders {
+        if let Err(e) = w.watch(&d, RecursiveMode::NonRecursive) {
+            tracing::warn!("cannot watch {}, using timed scans: {e}", d.display());
         }
     }
     Some(w)
@@ -100,7 +128,7 @@ fn report(app: &App, msg: String) {
     }
 }
 
-fn scan_all(app: &App) {
+pub fn scan_all(app: &App) {
     *app.scan_status.lock().unwrap() = Status { running: true, ..Default::default() };
     match libraries(app) {
         Ok(libs) => {
@@ -112,13 +140,19 @@ fn scan_all(app: &App) {
         }
         Err(e) => report(app, format!("cannot read libraries: {e:#}")),
     }
+    let changed = { let s = app.scan_status.lock().unwrap(); s.updated + s.removed > 0 };
+    let cues = cues::match_collections(app, changed).unwrap_or_else(|e| {
+        report(app, format!("DJ libraries: {e:#}"));
+        false
+    });
     let mut s = app.scan_status.lock().unwrap();
     s.running = false;
     s.finished_at = now_ms();
-    let changed = s.updated + s.removed > 0;
     drop(s);
-    if changed {
+    if changed || cues {
         app.hub.library_changed();
+    }
+    if changed {
         app.lookup.wake.notify_one();
     }
 }
@@ -278,6 +312,11 @@ fn index_file(app: &App, lib: &Library, f: &Found, folder_art: &mut HashMap<Path
     let chapters: serde_json::Value =
         sonora_media::chapters(&f.path).into_iter().map(|c| serde_json::json!({"startMs": c.start_ms, "title": c.title})).collect();
 
+    let djs = cues::read(&f.path).unwrap_or_else(|e| {
+        tracing::debug!("hotcues of {}: {e:#}", f.rel);
+        vec![]
+    });
+
     let c = app.db.lock();
     let mut id: Option<String> =
         c.query_row("SELECT id FROM tracks WHERE library_id=? AND relpath=?", params![lib.id, f.rel], |r| r.get(0)).optional()?;
@@ -319,6 +358,7 @@ fn index_file(app: &App, lib: &Library, f: &Found, folder_art: &mut HashMap<Path
             chapters.to_string()
         ],
     )?;
+    cues::save(&c, &id, &djs)?;
     Ok(())
 }
 

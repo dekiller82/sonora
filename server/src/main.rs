@@ -1,5 +1,6 @@
 mod api;
 mod away;
+mod cues;
 mod db;
 mod door;
 mod feed;

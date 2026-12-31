@@ -62,6 +62,7 @@ Lossless, gapless, and with the shape of every song in the seek bar.
 
 ### ✨ Listening
 - Waveform seek bar for every song
+- 🆕 Hotcues and loops from Serato, Traktor and rekordbox: markers on the waveform, and pads to jump to them. Also offline
 - Lyrics that move along with the song
 - Daily mixes, song radio and autoplay, worked out on your device
 - Listening stats and history

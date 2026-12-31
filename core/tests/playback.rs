@@ -2,10 +2,10 @@
 
 use sonora_core::library::{Song, Source, Track};
 use sonora_core::output::{Feed, Output, Shared, ring};
-use sonora_core::player::{Item, Listened, Player, Remote, RemoteEvent, RemoteState, RemoteStatus, Repeat, Sleep, Sound, State};
-use sonora_media::Decoder;
+use sonora_core::player::{Clips, Item, Listened, Player, Remote, RemoteEvent, RemoteState, RemoteStatus, Repeat, Sleep, Sound, State, clip};
+use sonora_media::{Decoder, source::MediaSource};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering::*};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::*};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -27,7 +27,7 @@ fn song(file: &str) -> Arc<Song> {
     let track = Track {
         id: file.into(), library: 1, title: file.into(), artist: "x".into(), album: "x".into(), album_artist: "x".into(), track_no: 1,
         disc_no: 1, year: 0, genre: String::new(), duration_ms: 1000, codec: String::new(), sample_rate: 44100, bit_depth: 16, channels: 2,
-        bitrate: 0, lossless: true, gain: None, album_gain: None, art: String::new(), added: 0, size: 0, ext: String::new(), peak: None, chapters: vec![],
+        bitrate: 0, lossless: true, gain: None, album_gain: None, art: String::new(), added: 0, size: 0, ext: String::new(), peak: None, chapters: vec![], cues: vec![],
     };
     Arc::new(Song { key: file.into(), sources: vec![Source { server: "s".into(), track, audiobook: false }] })
 }
@@ -60,26 +60,28 @@ struct Rig {
 
 /// `only_rate` acts like a device that supports a single sample rate. It runs about ten times faster than real time.
 fn rig(only_rate: Option<u32>) -> Rig {
+    rig_with(only_rate, |f, _| Box::new(f))
+}
+
+fn rig_with(only_rate: Option<u32>, source: fn(std::fs::File, Arc<AtomicUsize>) -> Box<dyn MediaSource>) -> Rig {
     let (heard, listened, opened) = (Arc::new(Mutex::new(vec![])), Arc::new(Mutex::new(vec![])), Arc::new(Mutex::new(vec![])));
     let (h, l, o) = (heard.clone(), listened.clone(), opened.clone());
     let player = Player::new(
-        Box::new(|s, _| {
+        Box::new(move |s, cancel| {
             let name = &s.key;
-            Decoder::open(Box::new(std::fs::File::open(audio(name))?), name.rsplit('.').next().unwrap())
+            Decoder::open(source(std::fs::File::open(audio(name))?, cancel), name.rsplit('.').next().unwrap())
         }),
         Box::new(move |want, shared: Arc<Shared>| {
             let rate = only_rate.unwrap_or(want);
             o.lock().unwrap().push(rate);
-            let (prod, mut feed): (_, Feed) = ring(rate, shared.clone());
+            let (prod, mut feed): (_, Feed) = ring(rate, shared);
             let (running, gone) = (Arc::new(AtomicBool::new(true)), Arc::new(AtomicBool::new(false)));
             let (r, g, h) = (running.clone(), gone.clone(), h.clone());
             std::thread::spawn(move || {
                 let mut buf = vec![0f32; rate as usize / 100 * 2];
                 while !g.load(SeqCst) {
                     if r.load(SeqCst) {
-                        let before = shared.played.load(SeqCst);
-                        feed.fill(&mut buf);
-                        let n = (shared.played.load(SeqCst) - before) as usize * 2;
+                        let n = feed.fill(&mut buf);
                         h.lock().unwrap().extend_from_slice(&buf[..n]);
                     }
                     std::thread::sleep(Duration::from_millis(1));
@@ -404,4 +406,238 @@ fn songs_that_are_gone_leave_the_queue() {
     r.player.retain(|_| false);
     let s = wait(&r.player, "nothing", |s| s.current.is_none());
     assert!(!s.playing && titles().is_empty());
+}
+
+/// A long song in which every sample tells its own place: the left one is the number of the frame.
+struct Numbered(PathBuf);
+
+impl Numbered {
+    fn new(seconds: u32) -> Self {
+        static COUNT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let path = std::env::temp_dir().join(format!("sonora-numbered-{}-{}.wav", std::process::id(), COUNT.fetch_add(1, SeqCst)));
+        let frames = seconds * 44100;
+        let mut b = [b"RIFF", &(36 + frames * 6).to_le_bytes()[..], b"WAVEfmt ", &16u32.to_le_bytes(), &[1, 0, 2, 0]].concat();
+        b.extend([&44100u32.to_le_bytes()[..], &(44100u32 * 6).to_le_bytes(), &[6, 0, 24, 0], b"data", &(frames * 6).to_le_bytes()].concat());
+        (0..frames).for_each(|i| b.extend([&i.to_le_bytes()[..3], &[0; 3]].concat()));
+        std::fs::write(&path, b).unwrap();
+        Self(path)
+    }
+    fn song(&self, seconds: i64) -> Arc<Song> {
+        changed(self.0.to_str().unwrap(), |s| s.track.duration_ms = seconds * 1000)
+    }
+    fn prepare(&self, p: &Player, places: &[i64]) {
+        let mut d = Decoder::open(Box::new(std::fs::File::open(&self.0).unwrap()), "wav").unwrap();
+        let key = self.0.to_str().unwrap();
+        p.set_clips(Clips { song: key.into(), at: Default::default() });
+        places.iter().for_each(|ms| p.add_clip(key, *ms, clip(&mut d, *ms, 1.5).unwrap()));
+    }
+}
+
+impl Drop for Numbered {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+/// The stretches of the song that were heard, as first and last frame.
+fn stretches(heard: &[f32]) -> Vec<(i64, i64)> {
+    let mut out: Vec<(i64, i64)> = vec![];
+    for f in heard.iter().step_by(2).map(|s| (s * 8_388_608.0) as i64) {
+        match out.last_mut() {
+            Some(l) if l.1 + 1 == f => l.1 = f,
+            _ => out.push((f, f)),
+        }
+    }
+    out
+}
+
+/// Leaves out the few frames in which a jump blends.
+fn long(s: Vec<(i64, i64)>) -> Vec<(i64, i64)> {
+    s.into_iter().filter(|x| x.1 - x.0 > 130).collect()
+}
+
+fn at(ms: i64) -> i64 {
+    ms * 44100 / 1000
+}
+
+#[test]
+fn a_prepared_jump_has_no_gap_and_goes_on_exactly() {
+    let (r, file) = (rig(None), Numbered::new(30));
+    file.prepare(&r.player, &[20_000, 10_000]);
+    r.player.play(vec![file.song(30)], 0, 0);
+    wait(&r.player, "sound", |s| s.position_ms > 1000);
+    let mut slowest = Duration::ZERO;
+    for ms in [20_000, 10_000, 20_000] {
+        let t = Instant::now();
+        r.player.seek(ms);
+        let there = at(ms)..at(ms + 5000);
+        while !r.heard.lock().unwrap().iter().rev().nth(1).is_some_and(|s| there.contains(&((s * 8_388_608.0) as i64))) {
+            assert!(t.elapsed() < Duration::from_secs(5));
+        }
+        slowest = slowest.max(t.elapsed());
+        // Past the end of what was prepared.
+        wait(&r.player, "the place", |s| s.position_ms > ms + 4000 && s.position_ms < ms + 8000);
+    }
+    println!("a jump took {slowest:?} at most, with a device that asks every millisecond");
+    r.player.set_playing(false);
+    let heard = r.heard.lock().unwrap().clone();
+    let parts = long(stretches(&heard));
+    assert_eq!(parts.len(), 4, "{parts:?}");
+    assert_eq!(parts[0].0, 0);
+    for (p, ms) in parts[1..].iter().zip([20_000, 10_000, 20_000]) {
+        assert!((at(ms)..at(ms) + 128 + 1).contains(&p.0) && p.1 > at(ms + 4000), "{parts:?}");
+    }
+    r.player.play(vec![song("a.flac")], 0, 0);
+    wait(&r.player, "the statistics", |_| !r.listened.lock().unwrap().is_empty());
+    let (ms, want) = (r.listened.lock().unwrap()[0].1, heard.len() as i64 / 2 * 1000 / 44100);
+    assert!((ms - want).abs() < 60, "{ms} ms counted, {want} ms heard");
+}
+
+#[test]
+fn loops_repeat_exactly_until_they_are_left() {
+    for (prepared, (start, end)) in [(true, (10_000, 10_345)), (false, (10_000, 10_345)), (true, (5_000, 9_000)), (true, (12_000, 12_020))] {
+        let (r, file) = (rig(None), Numbered::new(30));
+        if prepared {
+            file.prepare(&r.player, &[start]);
+        }
+        r.player.play(vec![file.song(30), song("a.flac")], 0, 0);
+        wait(&r.player, "sound", |s| s.position_ms > 500);
+        r.player.set_loop(Some((start, end)));
+        wait(&r.player, "the loop", |s| s.looping == Some((start, end)) && s.position_ms >= start);
+        let t = Instant::now();
+        while t.elapsed() < Duration::from_millis(1000) {
+            let ms = r.player.state().borrow().position_ms;
+            assert!((start..=end + 150).contains(&ms), "{ms}");
+            std::thread::sleep(Duration::from_millis(3));
+        }
+        let before = r.heard.lock().unwrap().len();
+        r.player.set_loop(None);
+        wait(&r.player, "what follows", |s| s.looping.is_none() && s.position_ms > end + 5000);
+        r.player.set_playing(false);
+        let heard = r.heard.lock().unwrap().clone();
+        let (first, last) = (at(start), (end * 441 + 5) / 10);
+        let parts = long(stretches(&heard));
+        let (n, parts) = (parts.len() - 1, &parts[1..]);
+        assert!(n >= 3, "{parts:?}");
+        // On a busy computer the cut can come too late for the end of the pass, and then it blends.
+        let late = parts[n - 1].0 > last;
+        assert!(parts[1..n - late as usize].iter().all(|p| p.0 == first), "{parts:?}");
+        assert!(parts[..n - 1 - late as usize].iter().all(|p| p.1 == last - 1), "{parts:?}");
+        assert!(!late || parts[n - 1].0 <= last + 128, "{parts:?}");
+        // The last pass runs on into the rest of the song, not three seconds of buffer later.
+        assert!(parts[n - 1].1 > at(end + 5000));
+        let left = heard[..before].len() as i64 / 2;
+        let gone_on = heard.iter().step_by(2).position(|s| (last..last + 200).contains(&((s * 8_388_608.0) as i64))).unwrap() as i64;
+        assert!(gone_on - left <= last - first + at(700), "left the loop {} frames late", gone_on - left);
+    }
+}
+
+#[test]
+fn loops_work_at_the_end_of_a_song_and_on_other_devices() {
+    let (r, file) = (rig(None), Numbered::new(4));
+    r.player.play(vec![file.song(4), song("a.flac")], 0, 0);
+    r.player.set_loop(Some((3_500, 4_200)));
+    wait(&r.player, "three passes", |_| stretches(&r.heard.lock().unwrap()).iter().filter(|s| **s == (at(3_500), at(4_000) - 1)).count() >= 3);
+    assert_eq!(r.player.state().borrow().index, 0);
+    r.player.set_loop(None);
+    wait(&r.player, "the next song", |s| s.index == 1);
+
+    // Behind the end there is nothing to repeat.
+    r.player.play(vec![file.song(4), song("a.flac")], 0, 0);
+    r.player.set_loop(Some((5_000, 6_000)));
+    wait(&r.player, "the next song", |s| s.index == 1 && s.looping.is_none());
+
+    // With another rate, and across a change of the device.
+    let r = rig(Some(48000));
+    r.player.play(vec![Numbered::new(30).song(30)], 0, 0);
+    let file = Numbered::new(30);
+    file.prepare(&r.player, &[10_000]);
+    r.player.play(vec![file.song(30)], 0, 0);
+    wait(&r.player, "sound", |s| s.position_ms > 300);
+    r.player.set_loop(Some((10_000, 10_500)));
+    for step in 0..2 {
+        wait(&r.player, "the loop", |s| (10_000..10_500).contains(&s.position_ms));
+        let t = Instant::now();
+        while t.elapsed() < Duration::from_millis(500) {
+            let ms = r.player.state().borrow().position_ms;
+            assert!((9_999..=10_650).contains(&ms), "{ms}"); // the pretend device runs on while the player looks
+            std::thread::sleep(Duration::from_millis(3));
+        }
+        if step == 0 {
+            r.player.output_changed();
+        }
+    }
+    r.player.set_loop(None);
+    wait(&r.player, "what follows", |s| s.position_ms > 12_000 && s.looping.is_none());
+    // A choice of another place ends a loop.
+    r.player.set_loop(Some((10_000, 10_500)));
+    wait(&r.player, "the loop", |s| s.looping.is_some());
+    r.player.seek(20_000);
+    wait(&r.player, "the place", |s| s.position_ms > 20_500 && s.looping.is_none());
+}
+
+/// Each new place in the file takes a while, as from a server far away, unless the player gives up.
+struct Slow {
+    file: std::fs::File,
+    cancel: Arc<AtomicUsize>,
+    moved: bool,
+}
+
+impl std::io::Read for Slow {
+    fn read(&mut self, b: &mut [u8]) -> std::io::Result<usize> {
+        for _ in 0..if self.moved { 60 } else { 0 } {
+            std::thread::sleep(Duration::from_millis(1));
+            if self.cancel.load(SeqCst) > 0 {
+                return Err(std::io::Error::other("cancelled"));
+            }
+        }
+        self.moved = false;
+        self.file.read(b)
+    }
+}
+
+impl std::io::Seek for Slow {
+    fn seek(&mut self, to: std::io::SeekFrom) -> std::io::Result<u64> {
+        self.moved = true;
+        self.file.seek(to)
+    }
+}
+
+impl MediaSource for Slow {
+    fn is_seekable(&self) -> bool {
+        true
+    }
+    fn byte_len(&self) -> Option<u64> {
+        self.file.metadata().ok().map(|m| m.len())
+    }
+}
+
+#[test]
+fn quick_jumps_do_not_wait_for_a_slow_server() {
+    let (r, file) = (rig_with(None, |file, cancel| Box::new(Slow { file, cancel, moved: true })), Numbered::new(60));
+    file.prepare(&r.player, &[20_000, 40_000]);
+    // Longer, because the pretend device plays ten times too fast.
+    let mut d = Decoder::open(Box::new(std::fs::File::open(&file.0).unwrap()), "wav").unwrap();
+    [20_000, 40_000].iter().for_each(|ms| r.player.add_clip(file.0.to_str().unwrap(), *ms, clip(&mut d, *ms, 8.0).unwrap()));
+    r.player.play(vec![file.song(60)], 0, 0);
+    wait(&r.player, "sound", |s| s.position_ms > 100);
+    let mut times = vec![];
+    for i in 0..12 {
+        let ms = [20_000, 40_000][i % 2];
+        let t = Instant::now();
+        r.player.seek(ms);
+        while !r.heard.lock().unwrap().iter().rev().nth(1).is_some_and(|s| (at(ms)..at(ms + 9000)).contains(&((s * 8_388_608.0) as i64))) {
+            assert!(t.elapsed() < Duration::from_secs(5));
+        }
+        times.push(t.elapsed());
+        std::thread::sleep(Duration::from_millis(15 + i as u64 * 9));
+    }
+    times.sort();
+    assert!(times[6] < Duration::from_millis(30), "{times:?}");
+    wait(&r.player, "what follows", |s| s.position_ms > 52_000);
+    r.player.set_playing(false);
+    let parts = long(stretches(&r.heard.lock().unwrap()));
+    assert_eq!(parts.len(), 13, "{parts:?}");
+    assert!(parts[1..].iter().all(|p| [20_000, 40_000].iter().any(|ms| (at(*ms)..=at(*ms) + 128).contains(&p.0))), "{parts:?}");
+    assert!(parts[12].1 > at(50_000), "{parts:?}");
 }

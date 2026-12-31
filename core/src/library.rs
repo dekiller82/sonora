@@ -35,6 +35,8 @@ pub struct Track {
     pub peak: Option<f64>,
     #[serde(default)]
     pub chapters: Vec<Chapter>,
+    #[serde(default)]
+    pub cues: Vec<CueSet>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -42,6 +44,26 @@ pub struct Track {
 pub struct Chapter {
     pub start_ms: i64,
     pub title: String,
+}
+
+/// The hotcues that one DJ program made for a song.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CueSet {
+    pub from: String,
+    pub cues: Vec<Cue>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Cue {
+    /// Counts from zero. In Serato, loops come after the eight cues.
+    pub slot: i64,
+    pub start_ms: i64,
+    /// A loop when this is set.
+    #[serde(default)]
+    pub end_ms: Option<i64>,
+    pub name: String,
+    pub color: u32,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -73,6 +95,12 @@ impl Song {
     }
     pub fn album_key(&self) -> String {
         album_key(self.track())
+    }
+    /// From the best copy that has any. Another copy counts only when it is cut the same.
+    pub fn cues(&self) -> &[CueSet] {
+        let best = self.track().duration_ms;
+        let same = |s: &&Source| (s.track.duration_ms - best).abs() <= 100 && !s.track.cues.is_empty();
+        self.sources.iter().find(same).map_or(&[], |s| &s.track.cues)
     }
 }
 
@@ -204,7 +232,7 @@ mod tests {
             track: Track {
                 id: format!("{server}-{title}-{ms}"), library: 1, title: title.into(), artist: "Mira Voss".into(), album: "Copper".into(),
                 album_artist: "Mira Voss".into(), track_no: 1, disc_no: 0, year: 2024, genre: "Electronic".into(), duration_ms: ms,
-                codec: "flac".into(), sample_rate: 44100, bit_depth: bits, channels: 2, bitrate: 0, lossless, gain: None, album_gain: None, peak: None, chapters: vec![],
+                codec: "flac".into(), sample_rate: 44100, bit_depth: bits, channels: 2, bitrate: 0, lossless, gain: None, album_gain: None, peak: None, chapters: vec![], cues: vec![],
                 art: String::new(), added: 0, size: 0, ext: "flac".into(),
             },
         }
@@ -215,6 +243,21 @@ mod tests {
         let a = merge([src("a", "Static Bloom", 40000, false, 0), src("b", "static  bloom!", 40900, true, 24), src("c", "Static Bloom", 40000, true, 16)]);
         assert_eq!(a.len(), 1);
         assert_eq!(a[0].sources.iter().map(|s| s.server.as_str()).collect::<Vec<_>>(), ["b", "c", "a"]);
+    }
+
+    #[test]
+    fn cues_come_from_the_best_copy_that_fits() {
+        let with = |mut s: Source, name: &str| {
+            s.track.cues = vec![CueSet { from: name.into(), cues: vec![Cue { slot: 0, start_ms: 5, end_ms: None, name: String::new(), color: 0 }] }];
+            s
+        };
+        let song = |other: i64| merge([src("a", "Wire", 40000, true, 24), with(src("b", "Wire", 40000 + other, true, 16), "Serato"), with(src("c", "Wire", 40000, false, 0), "Traktor")]).remove(0);
+        assert_eq!(song(50).cues()[0].from, "Serato");
+        assert_eq!(song(900).cues()[0].from, "Traktor", "a copy with other silence at the start has its cues elsewhere");
+        // Libraries saved by an older version have none.
+        let mut old = serde_json::to_value(&src("a", "Wire", 1, true, 16).track).unwrap();
+        old.as_object_mut().unwrap().remove("cues");
+        assert!(serde_json::from_value::<Track>(old).unwrap().cues.is_empty());
     }
 
     #[test]

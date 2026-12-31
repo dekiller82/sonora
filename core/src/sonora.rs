@@ -1,7 +1,7 @@
 use crate::library::{self, Filter, Song, Source};
 use crate::output::open_device;
 use crate::mixes::{self, Heard, Mix};
-use crate::player::{Listened, Player, Repeat, Sleep, Sound, State};
+use crate::player::{Clips, Listened, Player, Repeat, Sleep, Sound, State};
 use crate::podcasts;
 use crate::server::{self, Config, Play, Server};
 use crate::source::HttpSource;
@@ -109,6 +109,11 @@ struct Link {
     devices: Arc<Mutex<Vec<Device>>>,
 }
 
+/// How much is decoded after each hotcue, and for how many at most. A song with eight takes about 8 MB of memory.
+/// It must last until a server far away has sent what follows.
+const CLIP_SECONDS: f64 = 3.0;
+const MOST_CLIPS: usize = 24;
+
 /// How long a server may be gone before its songs are hidden, so that a short drop does not change the lists.
 const GRACE: Duration = Duration::from_secs(15);
 
@@ -148,6 +153,8 @@ pub struct Sonora {
     joining: RwLock<Arc<RwLock<String>>>,
     /// Songs that were opened as a small copy.
     small: Mutex<HashMap<String, u32>>,
+    /// The song whose hotcues are being prepared, and a counter that stops it.
+    preparing: Mutex<(Option<String>, Arc<std::sync::atomic::AtomicUsize>)>,
 }
 
 impl Sonora {
@@ -198,12 +205,13 @@ impl Sonora {
             metered: Default::default(),
             joining: Default::default(),
             small: Default::default(),
+            preparing: Default::default(),
             rt: tokio::runtime::Handle::current(),
         });
         let (opener, listener) = (Arc::downgrade(&app), Arc::downgrade(&app));
         let settings = app.settings.clone();
         let player = Player::new(
-            Box::new(move |song, cancel| opener.upgrade().ok_or_else(|| anyhow!("closing"))?.open_song(song, cancel)),
+            Box::new(move |song, cancel| opener.upgrade().ok_or_else(|| anyhow!("closing"))?.open_song(song, cancel, false)),
             Box::new(move |rate, shared| {
                 let name = settings.lock().unwrap().output.clone();
                 open_device(name.as_deref(), rate, shared)
@@ -895,7 +903,8 @@ impl Sonora {
         self.dir.join("downloads").join(&c.server).join(format!("{}.{}", c.track.id, c.track.ext))
     }
 
-    fn open_song(&self, song: &Song, cancel: Arc<std::sync::atomic::AtomicUsize>) -> Result<Decoder> {
+    /// `sparing` is for reading a few places only.
+    fn open_song(&self, song: &Song, cancel: Arc<std::sync::atomic::AtomicUsize>, sparing: bool) -> Result<Decoder> {
         for c in &song.sources {
             if let Ok(f) = std::fs::File::open(self.download_path(c)) {
                 self.small.lock().unwrap().remove(&song.key);
@@ -914,7 +923,7 @@ impl Sonora {
             }
             // An older server cannot make small copies, and then the original plays.
             if kbps > 0 && !podcasts::is_episode(&c.track.id) && c.track.size * 8 > c.track.duration_ms * kbps as i64 * 5 / 4
-                && let Ok(d) = self.open_small(c, &s, kbps, cancel.clone())
+                && let Ok(d) = self.open_small(c, &s, kbps, cancel.clone(), sparing)
             {
                 self.small.lock().unwrap().insert(song.key.clone(), kbps);
                 return Ok(d);
@@ -923,7 +932,7 @@ impl Sonora {
             let r = self.rt.block_on(async { anyhow::Ok((s.base(), self.file_size(c).await?)) }).and_then(|(base, size)| {
                 let url = format!("{base}/api/v1/tracks/{}/stream", c.track.id);
                 let src = HttpSource::new(s.http.clone(), self.rt.clone(), url, s.config.token.clone(), size as u64, cancel.clone());
-                Decoder::open(Box::new(src), &c.track.ext)
+                Decoder::open(Box::new(if sparing { src.sparing() } else { src }), &c.track.ext)
             });
             match r {
                 Ok(d) => return Ok(d),
@@ -933,14 +942,59 @@ impl Sonora {
         Err(last)
     }
 
-    fn open_small(&self, c: &Source, s: &Server, kbps: u32, cancel: Arc<std::sync::atomic::AtomicUsize>) -> Result<Decoder> {
+    fn open_small(&self, c: &Source, s: &Server, kbps: u32, cancel: Arc<std::sync::atomic::AtomicUsize>, sparing: bool) -> Result<Decoder> {
         let (base, v): (String, Value) = self.rt.block_on(async {
             let made = s.request(Method::GET, &format!("/tracks/{}/small?kbps={kbps}", c.track.id), None).await?;
             anyhow::Ok((s.base(), made.json().await?))
         })?;
         let size = v["size"].as_u64().ok_or_else(|| anyhow!("no size"))?;
         let url = format!("{base}/api/v1/tracks/{}/stream?kbps={kbps}", c.track.id);
-        Decoder::open(Box::new(HttpSource::new(s.http.clone(), self.rt.clone(), url, s.config.token.clone(), size, cancel)), "opus")
+        let src = HttpSource::new(s.http.clone(), self.rt.clone(), url, s.config.token.clone(), size, cancel);
+        Decoder::open(Box::new(if sparing { src.sparing() } else { src }), "opus")
+    }
+
+    /// Decodes the first moments after every hotcue of a song, so that a jump to one makes sound at once.
+    /// `None` frees them.
+    pub fn prepare_cues(self: &Arc<Self>, key: Option<&str>) {
+        let song = key.and_then(|k| self.song(k)).filter(|s| !s.cues().is_empty());
+        let cancel = {
+            let mut p = self.preparing.lock().unwrap();
+            if song.as_ref().map(|s| &s.key) == p.0.as_ref() {
+                return;
+            }
+            p.1.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            *p = (song.as_ref().map(|s| s.key.clone()), Default::default());
+            p.1.clone()
+        };
+        self.player().set_clips(Clips { song: key.unwrap_or_default().into(), at: Default::default() });
+        let Some(song) = song else { return };
+        let mut places: Vec<i64> = song.cues().iter().flat_map(|s| s.cues.iter().map(|c| c.start_ms)).collect();
+        let mut seen = HashSet::new();
+        places.retain(|p| seen.insert(*p));
+        places.truncate(MOST_CLIPS);
+        let me = self.clone();
+        let work = move || {
+            let done = (|| {
+                let mut dec = me.open_song(&song, cancel.clone(), true)?;
+                for ms in places {
+                    let c = crate::player::clip(&mut dec, ms, CLIP_SECONDS)?;
+                    if cancel.load(std::sync::atomic::Ordering::SeqCst) > 0 {
+                        break;
+                    }
+                    me.player().add_clip(&song.key, ms, c);
+                }
+                anyhow::Ok(())
+            })();
+            // Jumps still work without this, only slower.
+            if let Err(e) = done {
+                tracing::debug!("cannot prepare hotcues: {e:#}");
+                let mut p = me.preparing.lock().unwrap();
+                if Arc::ptr_eq(&p.1, &cancel) {
+                    p.0 = None; // the next time tries again
+                }
+            }
+        };
+        let _ = std::thread::Builder::new().name("cues".into()).spawn(work);
     }
 
     pub fn is_downloaded(&self, song: &Song) -> bool {

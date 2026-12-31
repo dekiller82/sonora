@@ -10,6 +10,7 @@ import '../state.dart';
 import '../theme.dart';
 import 'artwork.dart';
 import 'common.dart';
+import 'cues.dart';
 import 'lyrics.dart';
 import 'spoken.dart';
 import 'waveform.dart';
@@ -83,6 +84,7 @@ class PlayerBar extends StatelessWidget {
                         const SizedBox(width: 12),
                         Flexible(child: _TitleArtist(s)),
                         LikeButton(s, size: 18),
+                        CueButton(s),
                       ],
                     ),
             ),
@@ -658,7 +660,7 @@ class _FullPlayerState extends State<FullPlayer> {
                       padding: const EdgeInsets.symmetric(horizontal: 24),
                       child: Column(
                         children: [
-                          Row(children: [Expanded(child: _TitleArtist(s, titleSize: 22, artistSize: 16)), LikeButton(s, size: 28)]),
+                          Row(children: [Expanded(child: _TitleArtist(s, titleSize: 22, artistSize: 16)), CueButton(s, size: 28), LikeButton(s, size: 28)]),
                           const SizedBox(height: 16),
                           const WaveformSeekBar(height: 48, timesBelow: true),
                           const SizedBox(height: 8),
@@ -769,6 +771,8 @@ bool handleKey(KeyEvent e, {required VoidCallback onSearch}) {
     core.setRepeat(mode: RepeatMode.values[(p!.repeat.index + 1) % 3]);
   } else if (key == LogicalKeyboardKey.keyM && !ctrl) {
     toggleMute();
+  } else if (!ctrl && cueKey(e)) {
+    return true;
   } else if (k.isShiftPressed && key == LogicalKeyboardKey.arrowRight) {
     core.seek(ms: store.positionNow() + 5000);
   } else if (k.isShiftPressed && key == LogicalKeyboardKey.arrowLeft) {

@@ -9,6 +9,7 @@ import 'pages/stats.dart';
 import 'state.dart';
 import 'theme.dart';
 import 'widgets/common.dart';
+import 'widgets/cues.dart';
 import 'widgets/player.dart';
 
 /// The frame around every page: panels on wide windows, tabs on phones.
@@ -111,7 +112,7 @@ class _ShellState extends State<Shell> with SingleTickerProviderStateMixin {
           SystemNavigator.pop();
         }
       },
-      child: Scaffold(body: phone ? _phone(nav) : _desktop(nav)),
+      child: Scaffold(body: phone ? _phone(nav) : Stack(children: [_desktop(nav), const Positioned.fill(child: CueWindow())])),
     );
   }
 

@@ -28,6 +28,19 @@ CREATE INDEX IF NOT EXISTS tracks_artist ON tracks(album_artist);
 DROP TABLE IF EXISTS waveforms;
 CREATE TABLE IF NOT EXISTS waves(
   track_id TEXT PRIMARY KEY REFERENCES tracks(id) ON DELETE CASCADE, mtime INTEGER NOT NULL, wave BLOB NOT NULL);
+-- Hotcues that DJ programs wrote into the files. A song without a row has not been read yet.
+CREATE TABLE IF NOT EXISTS cues(
+  track_id TEXT PRIMARY KEY REFERENCES tracks(id) ON DELETE CASCADE, sets TEXT NOT NULL);
+-- Libraries of DJ programs on the server's computer, and the hotcues in them.
+CREATE TABLE IF NOT EXISTS collections(
+  id INTEGER PRIMARY KEY, path TEXT NOT NULL UNIQUE, program TEXT NOT NULL DEFAULT '',
+  size INTEGER NOT NULL DEFAULT -1, mtime INTEGER NOT NULL DEFAULT -1, songs INTEGER NOT NULL DEFAULT 0,
+  matched INTEGER NOT NULL DEFAULT 0, error TEXT NOT NULL DEFAULT '', at INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS collection_cues(
+  track_id TEXT NOT NULL REFERENCES tracks(id) ON DELETE CASCADE,
+  collection_id INTEGER NOT NULL REFERENCES collections(id) ON DELETE CASCADE,
+  cues TEXT NOT NULL, PRIMARY KEY(track_id, collection_id)) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS collection_cues_from ON collection_cues(collection_id);
 CREATE TABLE IF NOT EXISTS likes(
   user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   track_id TEXT NOT NULL REFERENCES tracks(id) ON DELETE CASCADE,

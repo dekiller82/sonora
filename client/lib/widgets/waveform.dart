@@ -6,10 +6,11 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../src/rust/api/app.dart' as core;
-import '../src/rust/api/app.dart' show PlayerView;
+import '../src/rust/api/app.dart' show CueView, PlayerView;
 import '../state.dart';
 import '../theme.dart';
 import 'common.dart';
+import 'cues.dart';
 
 final _waves = <String, Uint8List>{};
 
@@ -37,18 +38,21 @@ class _WaveformSeekBarState extends State<WaveformSeekBar> with SingleTickerProv
   String? _key;
   Uint8List? _wave;
   double? _drag;
+  List<CueView> _cues = const [];
   double? _hover;
 
   @override
   void initState() {
     super.initState();
     store.player.addListener(_playerChanged);
+    cueProgram.addListener(_playerChanged);
     _playerChanged();
   }
 
   @override
   void dispose() {
     store.player.removeListener(_playerChanged);
+    cueProgram.removeListener(_playerChanged);
     _timer?.cancel();
     _grow.dispose();
     _second.dispose();
@@ -68,6 +72,8 @@ class _WaveformSeekBarState extends State<WaveformSeekBar> with SingleTickerProv
     }
     _update();
     if (p?.song?.key != _key) _load(p?.song?.key);
+    final cues = cuesOf(p?.song);
+    if (!listEquals(cues, _cues)) setState(() => _cues = cues);
   }
 
   void _update() {
@@ -152,6 +158,7 @@ class _WaveformSeekBarState extends State<WaveformSeekBar> with SingleTickerProv
               child: RepaintBoundary(
                 child: CustomPaint(
                   size: Size(box.maxWidth, widget.height),
+                  foregroundPainter: _cues.isEmpty || _duration == 0 ? null : CuePainter(_cues, _duration),
                   painter: WaveformPainter(
                     wave: _wave,
                     lit: _lit,
@@ -258,4 +265,29 @@ class WaveformPainter extends CustomPainter {
   @override
   bool shouldRepaint(WaveformPainter old) =>
       old.wave != wave || old.hover != hover || old.barWidth != barWidth || old.gap != gap || old.lit != lit;
+}
+
+/// Marks the hotcues of a song, and the length of its loops.
+class CuePainter extends CustomPainter {
+  CuePainter(this.cues, this.duration);
+  final List<CueView> cues;
+  final int duration;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    for (final c in cues) {
+      final x = (c.startMs / duration).clamp(0.0, 1.0) * size.width, paint = Paint()..color = cueColor(c);
+      if (c.endMs case final end?) {
+        final to = max(x + 2, (end / duration).clamp(0.0, 1.0) * size.width);
+        canvas.drawRect(Rect.fromLTRB(x, 0, to, size.height), Paint()..color = cueColor(c).withValues(alpha: .3));
+      }
+      // The dark edge keeps the mark visible in front of bright bars.
+      canvas.drawRect(Rect.fromLTWH(x - 2, 0, 4, size.height), Paint()..color = const Color(0x99000000));
+      canvas.drawRect(Rect.fromLTWH(x - 1, 0, 2, size.height), paint);
+      canvas.drawPath(Path()..addPolygon([Offset(x - 4, 0), Offset(x + 4, 0), Offset(x, 6)], true), paint);
+    }
+  }
+
+  @override
+  bool shouldRepaint(CuePainter old) => !listEquals(old.cues, cues) || old.duration != duration;
 }

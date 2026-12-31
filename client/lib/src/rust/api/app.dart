@@ -227,6 +227,17 @@ void previousSong() => RustLib.instance.api.crateApiAppPreviousSong();
 
 void seek({required int ms}) => RustLib.instance.api.crateApiAppSeek(ms: ms);
 
+/// Jumps to the start and repeats the part until [`leave_loop`], or until another place is chosen.
+void loopBetween({required int startMs, required int endMs}) =>
+    RustLib.instance.api.crateApiAppLoopBetween(startMs: startMs, endMs: endMs);
+
+/// Plays the loop to its end and goes on with the song.
+void leaveLoop() => RustLib.instance.api.crateApiAppLeaveLoop();
+
+/// Makes jumps to the hotcues of a song instant. Without a song, frees what that takes.
+void prepareCues({String? key}) =>
+    RustLib.instance.api.crateApiAppPrepareCues(key: key);
+
 void setVolume({required double volume}) =>
     RustLib.instance.api.crateApiAppSetVolume(volume: volume);
 
@@ -352,6 +363,64 @@ class ChapterView {
           runtimeType == other.runtimeType &&
           startMs == other.startMs &&
           title == other.title;
+}
+
+class CueSetView {
+  final String from;
+  final List<CueView> cues;
+
+  const CueSetView({required this.from, required this.cues});
+
+  @override
+  int get hashCode => from.hashCode ^ cues.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is CueSetView &&
+          runtimeType == other.runtimeType &&
+          from == other.from &&
+          cues == other.cues;
+}
+
+class CueView {
+  /// Counts from zero.
+  final int slot;
+  final int startMs;
+
+  /// A loop when this is set.
+  final int? endMs;
+  final String name;
+
+  /// Red, green and blue.
+  final int color;
+
+  const CueView({
+    required this.slot,
+    required this.startMs,
+    this.endMs,
+    required this.name,
+    required this.color,
+  });
+
+  @override
+  int get hashCode =>
+      slot.hashCode ^
+      startMs.hashCode ^
+      endMs.hashCode ^
+      name.hashCode ^
+      color.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is CueView &&
+          runtimeType == other.runtimeType &&
+          slot == other.slot &&
+          startMs == other.startMs &&
+          endMs == other.endMs &&
+          name == other.name &&
+          color == other.color;
 }
 
 /// A new device that wants to join, from the code it shows.
@@ -585,6 +654,10 @@ class PlayerView {
 
   /// Kilobits per second of a small copy, or 0 when the original file plays.
   final int small;
+
+  /// The part that repeats.
+  final int? loopStartMs;
+  final int? loopEndMs;
   final String? error;
 
   const PlayerView({
@@ -607,6 +680,8 @@ class PlayerView {
     this.sleepMs,
     required this.remote,
     required this.small,
+    this.loopStartMs,
+    this.loopEndMs,
     this.error,
   });
 
@@ -631,6 +706,8 @@ class PlayerView {
       sleepMs.hashCode ^
       remote.hashCode ^
       small.hashCode ^
+      loopStartMs.hashCode ^
+      loopEndMs.hashCode ^
       error.hashCode;
 
   @override
@@ -657,6 +734,8 @@ class PlayerView {
           sleepMs == other.sleepMs &&
           remote == other.remote &&
           small == other.small &&
+          loopStartMs == other.loopStartMs &&
+          loopEndMs == other.loopEndMs &&
           error == other.error;
 }
 
@@ -869,6 +948,9 @@ class SongView {
   final bool spoken;
   final List<ChapterView> chapters;
 
+  /// Hotcues, one set for each DJ program that made some.
+  final List<CueSetView> cues;
+
   const SongView({
     required this.key,
     required this.title,
@@ -894,6 +976,7 @@ class SongView {
     required this.available,
     required this.spoken,
     required this.chapters,
+    this.cues = const [],
   });
 
   @override
@@ -921,7 +1004,8 @@ class SongView {
       downloaded.hashCode ^
       available.hashCode ^
       spoken.hashCode ^
-      chapters.hashCode;
+      chapters.hashCode ^
+      cues.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -951,7 +1035,8 @@ class SongView {
           downloaded == other.downloaded &&
           available == other.available &&
           spoken == other.spoken &&
-          chapters == other.chapters;
+          chapters == other.chapters &&
+          cues == other.cues;
 }
 
 /// How the sound is shaped.

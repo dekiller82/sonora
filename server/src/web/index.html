@@ -85,13 +85,14 @@ function signIn(info) {
 async function signOut() { try { await api("POST", "/logout") } catch {} delete localStorage.token; token = null; start(); }
 
 function dashboard() {
-  const title = el("h1"), stats = el("div", {class: "stats"}), apps = el("div", {style: "margin-top: 16px"}), scan = el("div"), libs = el("div"), users = el("div"), pods = el("div"), lookup = el("div"), update = el("div"), away = el("div");
+  const title = el("h1"), stats = el("div", {class: "stats"}), apps = el("div", {style: "margin-top: 16px"}), scan = el("div"), libs = el("div"), users = el("div"), djs = el("div"), pods = el("div"), lookup = el("div"), update = el("div"), away = el("div");
   app.replaceChildren(
     el("header", {}, title, el("button", {class: "quiet", onclick: rename}, "Rename"), el("button", {class: "quiet", onclick: signOut}, "Sign out")),
     el("section", {}, stats, apps),
     el("section", {}, el("h2", {}, "Listening away from home"), away),
     el("section", {}, el("h2", {}, "Libraries"), el("p", {}, "New and changed files are picked up on their own."), libs, scan,
       el("div", {class: "end"}, el("button", {class: "quiet", onclick: () => api("POST", "/admin/scan").then(status)}, "Scan now"), el("button", {onclick: addLibrary}, "Add library"))),
+    el("section", {}, el("h2", {}, "DJ libraries"), el("p", {}, "Hotcues and loops of Serato and Traktor are read from your music files. Traktor's collection.nml adds those that are not in the files, and rekordbox needs its exported XML file. Nothing is changed in them."), djs, el("div", {class: "end"}, el("button", {onclick: addCollection}, "Add DJ library"))),
     el("section", {}, el("h2", {}, "Users"), users, el("div", {class: "end"}, el("button", {onclick: () => editUser()}, "Add user"))),
     el("section", {}, el("h2", {}, "Artwork, details and lyrics"), el("p", {}, "Finds missing covers, artist pictures, years, genres and lyrics at MusicBrainz, the Cover Art Archive, Wikimedia and LRCLIB. They receive the names of your albums, artists and songs. Your files are never changed."), lookup),
     el("section", {}, el("h2", {}, "Podcasts"), el("p", {}, "People follow podcasts in the Sonora app. This server checks the feeds and keeps each episode for a while after it was last played."), pods),
@@ -106,7 +107,7 @@ function dashboard() {
       c.running && el("p", {}, c.total ? `Reading ${c.done.toLocaleString()} of ${c.total.toLocaleString()} files` : "Looking for changes"), c.running && el("progress", {max: c.total || 1, value: c.total ? c.done : null}),
       !c.running && c.waveformsLeft > 0 && el("p", {}, `Preparing waveforms, ${c.waveformsLeft.toLocaleString()} left`),
       c.errors.length > 0 && el("details", {}, el("summary", {class: "err"}, `${c.errors.length} problem${c.errors.length > 1 ? "s" : ""}`), c.errors.map(e => el("p", {}, e)))].filter(Boolean));
-    if (last !== c.running + "/" + s.tracks) { last = c.running + "/" + s.tracks; loadLibs(); }
+    const seen = [c.running, c.finishedAt, s.tracks].join("/"); if (last !== seen) { last = seen; loadLibs(); loadDjs(); }
     const k = JSON.stringify(s.lookup);
     if (k !== lastLookup) {
       lastLookup = k;
@@ -184,6 +185,29 @@ function dashboard() {
       el("button", {class: "quiet bad", onclick: () => confirmBox(`Remove ${l.name}?`, "Your files stay on disk. Likes, playlist entries and listening history for these tracks are deleted.", "Remove library", async () => { await api("DELETE", "/admin/libraries/" + l.id); status(); loadLibs(); })}, "Remove"))));
     if (!known.length) libs.replaceChildren(el("p", {}, "No libraries yet. Add the folder that holds your music."));
   }
+  async function loadDjs() {
+    const d = await api("GET", "/admin/collections"), add = async path => { try { await api("POST", "/admin/collections", {path}) } catch (x) { alertText(x.message) } loadDjs(); };
+    djs.replaceChildren(...d.collections.map(l => el("div", {class: "row"}, el("div", {}, l.program || "Not read yet", el("small", {}, l.path),
+        l.at > 0 && el("small", {}, `${l.matched.toLocaleString()} of ${l.songs.toLocaleString()} songs with hotcues are on this server`), l.error && el("small", {class: "err"}, l.error)),
+        el("button", {class: "quiet bad", onclick: () => confirmBox("Remove this DJ library?", "The file stays as it is. Hotcues that are only in this file disappear from the apps.", "Remove", async () => { await api("DELETE", "/admin/collections/" + l.id); loadDjs(); })}, "Remove"))),
+      ...d.found.map(p => el("div", {class: "row"}, el("div", {}, "Found on this computer", el("small", {}, p)), el("button", {class: "quiet", onclick: e => { e.target.disabled = true; add(p); }}, "Add"))));
+  }
+  function addCollection() {
+    open("Add DJ library", () => {
+      const path = field("Traktor's collection.nml or a rekordbox XML file, on the server", "path", {}), input = path.lastChild;
+      return form("Add", [path, picker(input, true)], async v => { await api("POST", "/admin/collections", {path: v.path}); dlg.close(); loadDjs(); });
+    });
+  }
+  // Lists the folders of the server, and fills in the one that is chosen.
+  function picker(input, files) {
+    const list = el("div", {class: "folders"});
+    const go = async p => { try { const r = await api("GET", "/admin/browse?path=" + encodeURIComponent(p) + (files ? "&collections=true" : "")); if (p && !files) input.value = r.path;
+      list.replaceChildren(...[r.parent != null && el("button", {type: "button", onclick: () => go(r.parent)}, "↑ Up"), ...r.folders.map(f => el("button", {type: "button", onclick: () => go(f.path)}, "📁 " + f.name)),
+        ...(r.files || []).map(f => el("button", {type: "button", onclick: () => input.value = f.path}, "📄 " + f.name))].filter(Boolean)) } catch (x) { list.replaceChildren(el("p", {class: "err"}, x.message)) } };
+    if (!files) input.onchange = () => go(input.value);
+    go("");
+    return list;
+  }
   async function loadUsers() {
     users.replaceChildren(...(await api("GET", "/admin/users")).map(u => el("div", {class: "row"}, el("div", {}, u.name, el("small", {}, (u.admin ? "Administrator" : u.allLibraries ? "All libraries" : `${u.libraries.length} libraries`) + (u.seen ? ", last seen " + new Date(u.seen).toLocaleString() : ", never signed in"))),
       el("button", {class: "quiet", onclick: () => showCode(`/admin/users/${u.id}/invite`, "Sign in as " + u.name)}, "QR code"),
@@ -230,10 +254,7 @@ function dashboard() {
   }
   function addLibrary() {
     open("Add library", () => {
-      const path = field("Folder on the server", "path", {placeholder: "/music"}), input = path.lastChild, list = el("div", {class: "folders"});
-      const go = async p => { try { const r = await api("GET", "/admin/browse?path=" + encodeURIComponent(p)); if (p) input.value = r.path;
-        list.replaceChildren(...[r.parent != null && el("button", {type: "button", onclick: () => go(r.parent)}, "↑ Up"), ...r.folders.map(f => el("button", {type: "button", onclick: () => go(f.path)}, "📁 " + f.name))].filter(Boolean)) } catch (x) { list.replaceChildren(el("p", {class: "err"}, x.message)) } };
-      input.onchange = () => go(input.value); go("");
+      const path = field("Folder on the server", "path", {placeholder: "/music"}), list = picker(path.lastChild);
       return form("Add library", [field("Name", "name", {value: "Music"}), el("label", {}, "Type", el("select", {name: "kind"}, el("option", {value: "music"}, "Music"), el("option", {value: "audiobook"}, "Audiobooks"))), path, list],
         async v => { await api("POST", "/admin/libraries", v); dlg.close(); status(); loadLibs(); });
     });
