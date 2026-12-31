@@ -2,6 +2,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:sonora/pages/browse.dart';
 import 'package:sonora/src/rust/api/app.dart';
+import 'package:sonora/src/rust/api/downloads.dart' show KeptPlaylist;
 import 'package:sonora/src/rust/frb_generated.dart';
 import 'package:sonora/state.dart';
 import 'package:sonora/theme.dart';
@@ -29,6 +30,8 @@ class _Core implements RustLibApi {
   List<String> crateApiAppDownloading() => [];
   @override
   bool crateApiDownloadsDownloadsWait() => false;
+  @override
+  List<KeptPlaylist> crateApiDownloadsKeptPlaylists() => [];
   @override
   Future<List<PlaylistInfo>> crateApiAppPlaylists() async => [];
   @override

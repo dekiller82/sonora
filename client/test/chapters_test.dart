@@ -17,7 +17,7 @@ import 'package:sonora/widgets/waveform.dart';
 const _chapters = [ChapterView(startMs: 0, title: 'Opener'), ChapterView(startMs: 60000, title: 'Mira Voss – A rather long name for a track in the middle'), ChapterView(startMs: 120000, title: 'Closer')];
 
 SongView _song(String key, {bool spoken = false}) => SongView(key: key, title: 'Mix $key', artist: 'Artist', album: 'Album', albumKey: 'a', albumArtist: 'Artist', artistKey: 'b', trackNo: 1, discNo: 1, year: 2020, genre: '', durationMs: 4000000, codec: 'flac', sampleRate: 44100, bitDepth: 16, bitrate: 900, lossless: true, art: '', servers: const ['s'], added: 0, downloaded: false, available: true, spoken: spoken, chapters: _chapters);
-PlayerView _player(int at) => PlayerView(playing: false, loading: false, song: _song('1'), uid: 1, index: 0, queueLen: 1, queueRev: 1, positionMs: at, durationMs: 4000000, shuffle: false, repeat: RepeatMode.off, volume: .6, fileRate: 44100, outputRate: 44100, speed: 1, levelled: false, remote: false, small: 0);
+PlayerView _player(int at) => PlayerView(playing: false, loading: false, song: _song('1'), uid: 1, index: 0, queueLen: 1, queueRev: 1, positionMs: at, durationMs: 4000000, shuffle: false, repeat: RepeatMode.off, volume: .6, fileRate: 44100, outputRate: 44100, speed: 1, levelled: false, remote: false, small: 0, device: '');
 
 int? _sought, _playedAt;
 
