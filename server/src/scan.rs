@@ -1,7 +1,7 @@
 use crate::{App, db::next_rev, now_ms, random_hex};
 use anyhow::{Context, Result, anyhow, bail};
 use lofty::config::ParseOptions;
-use lofty::file::{AudioFile, FileType, TaggedFileExt};
+use lofty::file::{AudioFile, FileType, TaggedFile, TaggedFileExt};
 use lofty::picture::PictureType;
 use lofty::probe::Probe;
 use lofty::tag::ItemKey;
@@ -52,6 +52,11 @@ pub fn libraries(app: &App) -> Result<Vec<Library>> {
 pub fn run(app: Arc<App>, rx: Receiver<Msg>) {
     let mut watched: Vec<PathBuf> = Vec::new();
     let mut _watcher = None;
+    if app.db.setting("find_art").is_some()
+        && let Err(e) = find_art(&app)
+    {
+        report(&app, format!("cannot find the covers again: {e:#}"));
+    }
     loop {
         scan_all(&app);
         let roots: Vec<PathBuf> = libraries(&app).unwrap_or_default().into_iter().map(|l| l.path).collect();
@@ -264,15 +269,10 @@ fn index_file(app: &App, lib: &Library, f: &Found, folder_art: &mut HashMap<Path
         _ => &ext,
     };
     let lossless = matches!(codec, "flac" | "alac" | "pcm");
-    let embedded = tags
-        .iter()
-        .flat_map(|t| t.pictures())
-        .min_by_key(|p| p.pic_type() != PictureType::CoverFront)
-        .map(|p| p.data());
     let dir = f.path.parent().unwrap_or(&lib.path).to_owned();
     let mut art = folder_art.entry(dir.clone()).or_insert_with(|| folder_cover(app, &dir)).clone();
     if art.is_empty() {
-        art = embedded.map(|b| save_art(app, b)).unwrap_or_default();
+        art = embedded_cover(app, &file);
     }
 
     let chapters: serde_json::Value =
@@ -336,6 +336,53 @@ fn folder_cover(app: &App, dir: &Path) -> String {
             }
     }
     best.and_then(|(_, p)| std::fs::read(p).ok()).map(|b| save_art(app, &b)).unwrap_or_default()
+}
+
+fn embedded_cover(app: &App, file: &TaggedFile) -> String {
+    let pictures = file.primary_tag().into_iter().chain(file.tags()).flat_map(|t| t.pictures());
+    pictures.min_by_key(|p| p.pic_type() != PictureType::CoverFront).map(|p| save_art(app, p.data())).unwrap_or_default()
+}
+
+/// After a restore the pictures may be missing. Those from music files are read again, and the rest is looked up again.
+fn find_art(app: &App) -> Result<()> {
+    let gone = |id: &String| !app.dir.join("art").join(id).exists();
+    let list = |sql: &str| -> Result<Vec<String>> { Ok(app.db.lock().prepare(sql)?.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?) };
+    let mut all_read = true;
+    for id in list("SELECT DISTINCT art FROM tracks WHERE art<>'' AND missing=0")?.into_iter().filter(gone) {
+        let paths: Vec<PathBuf> = app
+            .db
+            .lock()
+            .prepare("SELECT l.path,t.relpath FROM tracks t JOIN libraries l ON l.id=t.library_id WHERE t.art=? AND t.missing=0 LIMIT 20")?
+            .query_map([&id], |r| Ok(Path::new(&r.get::<_, String>(0)?).join(r.get::<_, String>(1)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        let (mut read, mut found) = (false, String::new());
+        for p in paths {
+            let Ok(file) = Probe::open(&p).and_then(|f| f.guess_file_type().map_err(Into::into)).and_then(|f| f.read()) else { continue };
+            read = true;
+            let folder = folder_cover(app, p.parent().unwrap_or(&p));
+            found = if folder.is_empty() { embedded_cover(app, &file) } else { folder };
+            if !gone(&id) {
+                break;
+            }
+        }
+        if !read {
+            all_read = false; // the drive may not be there yet
+        } else if gone(&id) {
+            let c = app.db.lock();
+            c.execute("UPDATE tracks SET art=?, rev=? WHERE art=?", params![found, next_rev(&c)?, id])?;
+        }
+    }
+    for id in list("SELECT DISTINCT art FROM lookups WHERE art<>''")?.into_iter().filter(gone) {
+        app.db.lock().execute("DELETE FROM lookups WHERE art=?", [&id])?;
+    }
+    for id in list("SELECT DISTINCT art FROM podcasts WHERE art<>''")?.into_iter().filter(gone) {
+        app.db.lock().execute("UPDATE podcasts SET art='',etag='',modified='',checked=0 WHERE art=?", [&id])?;
+    }
+    app.lookup.wake.notify_one();
+    if all_read {
+        app.db.lock().execute("DELETE FROM settings WHERE k='find_art'", [])?;
+    }
+    Ok(())
 }
 
 pub fn save_art(app: &App, bytes: &[u8]) -> String {

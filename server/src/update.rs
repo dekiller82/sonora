@@ -1,7 +1,7 @@
 //! Replaces the server with a new version from the administration page, and restarts it.
 
 use crate::api::{Admin, ApiError};
-use crate::{App, now_ms};
+use crate::{App, Next, now_ms};
 use anyhow::{Result, anyhow, ensure};
 use axum::extract::State;
 use axum::http::StatusCode;
@@ -30,17 +30,32 @@ pub struct Updates {
     busy: AtomicBool,
     received: AtomicU64,
     restart: Notify,
-    restarting: AtomicBool,
+    next: Mutex<Next>,
 }
 
 impl Updates {
-    /// Waits until a new version is in place.
+    /// Keeps updates away until the server starts again, or `release` is called. False when one is going on.
+    pub fn hold(&self) -> bool {
+        !self.busy.swap(true, Relaxed)
+    }
+
+    pub fn release(&self) {
+        self.busy.store(false, Relaxed);
+    }
+
+    /// Restarts the server for a reason other than a new version.
+    pub fn start_again(&self) {
+        *self.next.lock().unwrap() = Next::Restored;
+        self.restart.notify_one();
+    }
+
+    /// Waits until the server has to stop for a restart.
     pub async fn ready(&self) {
         self.restart.notified().await;
     }
 
-    pub fn restarting(&self) -> bool {
-        self.restarting.load(Relaxed)
+    pub fn next(&self) -> Next {
+        *self.next.lock().unwrap()
     }
 }
 
@@ -134,7 +149,7 @@ fn begin(app: Arc<App>) {
         match replace(&app, &release).await {
             Ok(()) => {
                 tracing::info!("Sonora {} is installed, restarting", release.version);
-                app.updates.restarting.store(true, Relaxed);
+                *app.updates.next.lock().unwrap() = Next::Updated;
                 app.updates.restart.notify_one();
             }
             Err(e) => {
@@ -186,9 +201,9 @@ pub async fn run(app: Arc<App>) {
 }
 
 /// Starts the program again with the same options. Returns only when that fails.
-fn start_again(exe: &Path, env: (&str, &std::ffi::OsStr)) -> anyhow::Error {
+fn start_again(exe: &Path, env: Option<(&str, &std::ffi::OsStr)>) -> anyhow::Error {
     let mut c = Command::new(exe);
-    c.args(std::env::args_os().skip(1)).env_remove(UPDATED).env_remove(FAILED).env(env.0, env.1);
+    c.args(std::env::args_os().skip(1)).env_remove(UPDATED).env_remove(FAILED).envs(env);
     #[cfg(unix)]
     {
         // Keeps the process id, so systemd and Docker see one server that never stopped.
@@ -203,9 +218,9 @@ fn start_again(exe: &Path, env: (&str, &std::ffi::OsStr)) -> anyhow::Error {
 }
 
 /// Call when the old server has let go of its port.
-pub fn restart() -> anyhow::Error {
+pub fn restart(updated: bool) -> anyhow::Error {
     match exe() {
-        Ok(e) => start_again(e, (UPDATED, e.as_os_str())),
+        Ok(e) => start_again(e, updated.then(|| (UPDATED, e.as_os_str()))),
         Err(e) => e,
     }
 }
@@ -221,7 +236,7 @@ pub fn roll_back(problem: anyhow::Error) -> anyhow::Error {
         return problem.context(format!("the database from before the update could not be put back: {e:#}"));
     }
     match up::swap(&work.join("old"), dir, &work.join("failed")) {
-        Ok(()) => start_again(&exe, (FAILED, up::VERSION.as_ref())),
+        Ok(()) => start_again(&exe, Some((FAILED, up::VERSION.as_ref()))),
         Err(e) => problem.context(format!("{e:#}")),
     }
 }

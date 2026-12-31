@@ -21,7 +21,7 @@ const STEPS: &[Step] = &[
 ];
 
 /// Where the database is kept as it was before the last migration.
-const COPY: &str = "before-migration.db";
+pub const COPY: &str = "before-migration.db";
 
 /// Adds a column, unless the table has it or will be made with it.
 #[allow(dead_code)] // for the next step that needs it
@@ -74,17 +74,29 @@ impl Db {
     }
 }
 
-/// The steps that this database still needs. Fails when a newer server has changed it.
-fn steps_left<'a>(c: &Connection, steps: &'a [Step]) -> Result<Vec<&'a Step>> {
+/// Names of the steps that a database has had, with the version that made them.
+fn steps_done(c: &Connection) -> Result<Vec<(String, String)>> {
     let versioned: bool = c.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='migrations')", [], |r| r.get(0))?;
     if !versioned {
-        return Ok(steps.iter().collect()); // new, from 0.1.0, or from a test build
+        return Ok(vec![]); // new, from 0.1.0, or from a test build
     }
-    let done = c
-        .prepare("SELECT name,version FROM migrations ORDER BY at DESC, rowid DESC")?
-        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
-        .collect::<rusqlite::Result<Vec<(String, String)>>>()?;
-    if let Some((name, version)) = done.iter().find(|d| steps.iter().all(|s| s.0 != d.0)) {
+    let mut q = c.prepare("SELECT name,version FROM migrations ORDER BY at DESC, rowid DESC")?;
+    Ok(q.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?)
+}
+
+fn unknown<'a>(done: &'a [(String, String)], steps: &[Step]) -> Option<&'a (String, String)> {
+    done.iter().find(|d| steps.iter().all(|s| s.0 != d.0))
+}
+
+/// Whether a newer server has changed this database.
+pub fn newer(c: &Connection) -> Result<bool> {
+    Ok(unknown(&steps_done(c)?, STEPS).is_some())
+}
+
+/// The steps that this database still needs. Fails when a newer server has changed it.
+fn steps_left<'a>(c: &Connection, steps: &'a [Step]) -> Result<Vec<&'a Step>> {
+    let done = steps_done(c)?;
+    if let Some((name, version)) = unknown(&done, steps) {
         bail!(
             "the data folder was changed by a newer Sonora server ({version}, change \"{name}\"), and this is Sonora {}. Nothing was changed. Install that version or a newer one.",
             env!("CARGO_PKG_VERSION")

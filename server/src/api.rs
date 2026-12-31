@@ -1,4 +1,4 @@
-use crate::{App, away, db::next_rev, door, hub::Device, lookup, now_ms, invite, network, podcasts, random_hex, scan, small, update};
+use crate::{App, away, backup, db::next_rev, door, hub::Device, lookup, now_ms, invite, network, podcasts, random_hex, scan, small, update};
 use argon2::Argon2;
 use argon2::password_hash::{PasswordHasher, PasswordVerifier, phc::PasswordHash};
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
@@ -79,9 +79,10 @@ pub fn router(app: Arc<App>) -> Router {
         .merge(update::routes())
         .merge(invite::routes())
         .merge(podcasts::routes())
+        .merge(backup::routes())
         .layer(CompressionLayer::new().compress_when(
             // Sound is compressed already, and apps need to know the size of what they download.
-            DefaultPredicate::new().and(NotForContentType::const_new("audio/")).and(NotForContentType::const_new("video/")),
+            DefaultPredicate::new().and(NotForContentType::const_new("audio/")).and(NotForContentType::const_new("video/")).and(NotForContentType::const_new(backup::MIME)),
         ));
     Router::new()
         .route("/", get(|| async { ([(header::CONTENT_SECURITY_POLICY, "default-src 'self' 'unsafe-inline'; frame-ancestors 'none'")], Html(include_str!("web/index.html"))) }))
@@ -288,6 +289,12 @@ async fn me(u: User) -> Json<Value> {
     Json(json!({"id": u.id, "name": u.name, "admin": u.admin}))
 }
 
+/// Asks a signed-in person for their password again.
+pub async fn own_password(app: &App, u: &User, password: String) -> Res<bool> {
+    let stored = app.db.lock().query_row("SELECT pass FROM users WHERE id=?", [u.id], |r| r.get(0))?;
+    Ok(password_ok(password, stored).await)
+}
+
 #[derive(Deserialize)]
 struct NewPassword {
     old: String,
@@ -295,8 +302,7 @@ struct NewPassword {
 }
 
 async fn change_password(State(app): S, u: User, Json(b): Json<NewPassword>) -> Res<StatusCode> {
-    let stored = app.db.lock().query_row("SELECT pass FROM users WHERE id=?", [u.id], |r| r.get(0))?;
-    if !password_ok(b.old, stored).await {
+    if !own_password(&app, &u, b.old).await? {
         return bad("The current password is not right.");
     }
     let hash = hash_password(b.new).await?;

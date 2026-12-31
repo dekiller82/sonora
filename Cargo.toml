@@ -10,3 +10,9 @@ edition = "2024"
 lto = "thin"
 codegen-units = 4
 strip = true
+
+# Turning a password into a key is made to be slow, and without this it takes seconds in tests.
+[profile.dev.package.argon2]
+opt-level = 3
+[profile.dev.package.blake2]
+opt-level = 3
