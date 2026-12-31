@@ -145,7 +145,7 @@ async fn two_servers_become_one_library() {
         now.len() == 3 && now.iter().filter(|k| turned.contains(k)).eq(turned.iter())
     }).await;
     drop(other);
-    std::fs::remove_dir_all(d3).unwrap();
+    let _ = std::fs::remove_dir_all(d3); // its last work may still write there
 
     assert_eq!(app.waveform(&first).await.unwrap().len(), 1000);
 
