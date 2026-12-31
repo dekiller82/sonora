@@ -1,7 +1,43 @@
-//! Prototype programs for tools/try/nat.sh: `dht <ip> <count>`, `server <file> <bootstrap>`, `phone <file> <bootstrap>`.
-use sonora_away::{Door, Guests, Peer};
+//! Prototype programs for tools/try/nat.sh: `dht <ip> <count>`, `server <file> <bootstrap>`, `phone <file> <bootstrap> [what it remembers]`.
+use sonora_away::{Door, Guests, Host, Peer, Spot};
+use std::collections::HashMap;
 use sonora_trust::{Identity, Pin};
 use std::time::Instant;
+
+/// The first KNOW devices always remember where the server is.
+struct Home {
+    start: Instant,
+    guests: Guests,
+    ready: bool,
+    file: String,
+    asked: bool,
+}
+
+impl Host for Home {
+    fn guests(&mut self) -> Guests {
+        // Devices that remember the server were never without its address, so no note of theirs is left behind.
+        let doors = if std::env::var_os("KNOW").is_some() && self.guests.know.is_empty() && !self.asked { vec![] } else { self.guests.doors.clone() };
+        Guests { doors, ..self.guests.clone() }
+    }
+    fn status(&mut self, ready: bool, here: Option<&Spot>) {
+        if self.ready != ready {
+            println!("{:.1}s told={ready}", self.start.elapsed().as_secs_f32());
+        }
+        self.ready = ready;
+        if let Some(h) = here && let Some(who) = std::env::var("KNOW").ok().and_then(|k| k.parse::<usize>().ok()) {
+            let id = h.id();
+            if self.guests.know.values().next() != Some(&id) {
+                std::fs::write(format!("{}.spot", self.file), serde_json::to_vec(h).expect("json")).expect("write");
+                self.guests.know = self.guests.doors.iter().take(who).map(|d| (*d, id.clone())).collect();
+            }
+        }
+    }
+    fn forgot(&mut self, door: Door) {
+        println!("a device remembers something else");
+        self.guests.know.remove(&door);
+        self.asked = true;
+    }
+}
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
@@ -14,9 +50,8 @@ async fn main() -> anyhow::Result<()> {
             let net: std::net::Ipv4Addr = a[1].parse()?;
             let mut nodes: Vec<mainline::Dht> = vec![];
             for i in 0..a[2].parse()? {
-                let [x, y, z, w] = net.octets();
                 let mut b = mainline::Dht::builder();
-                b.server_mode().port(6881).bind_address([x, y, z, w + i].into());
+                b.server_mode().port(6881).bind_address((u32::from(net) + i).into());
                 if i == 0 { b.no_bootstrap() } else { b.bootstrap(&[format!("{net}:6881")]) };
                 nodes.push(b.build()?);
             }
@@ -45,14 +80,16 @@ async fn main() -> anyhow::Result<()> {
             });
             let start = Instant::now();
             let knock = Door(rand::random());
-            p.serve(|| Guests { doors: vec![door], knock }, |ok| println!("{:.1}s told={ok}", start.elapsed().as_secs_f32())).await;
+            // More devices, which never come.
+            let doors: Vec<Door> = std::iter::once(door).chain((1..std::env::var("DOORS").ok().and_then(|d| d.parse().ok()).unwrap_or(1)).map(|_| Door(rand::random()))).collect();
+            p.serve(&mut Home { start, guests: Guests { doors, knock, know: HashMap::new() }, ready: false, file: a[1].clone(), asked: false }).await;
         }
         _ => {
             let b = std::fs::read(&a[1])?;
             let (door, pin) = (Door(b[..32].try_into()?), Pin(b[32..].try_into()?));
             let p = Peer::new(None, &[a[2].clone()])?;
             let start = Instant::now();
-            match p.connect(&door, pin, |s| println!("{s}")).await {
+            match p.connect(&door, pin, a.get(3).map(|f| anyhow::Ok(serde_json::from_slice(&std::fs::read(f)?)?)).transpose()?, |s| println!("{s}")).await {
                 Ok((c, s)) => {
                     println!("CONNECTED {:.1}s to {} rtt {:?} {s:?}", start.elapsed().as_secs_f32(), c.remote_address(), c.rtt());
                     let t = Instant::now();

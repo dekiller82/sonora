@@ -374,7 +374,9 @@ impl Sonora {
             bail!("You already have this server, with another key. If you set it up again, remove it here first.");
         }
         self.unlink(&config.id); // signing in again replaces the old entry
-        let _ = std::fs::remove_file(self.dir.join("servers").join(&config.id).join("address.json"));
+        for f in ["address.json", "spot.json"] {
+            let _ = std::fs::remove_file(self.dir.join("servers").join(&config.id).join(f));
+        }
         let s = Arc::new(Server::new(config, &self.dir, self.away() == Some(true))?);
         let old = s.library.read().unwrap().clone();
         if away {

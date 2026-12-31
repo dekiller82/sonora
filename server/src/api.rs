@@ -64,6 +64,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/tracks/{id}/like", put(like).delete(unlike))
         .route("/art/{id}", get(art))
         .route("/user-data", get(user_data))
+        .route("/me/spot", post(keeps_spot))
         .route("/playlists", post(create_playlist))
         .route("/playlists/{id}", put(save_playlist).delete(delete_playlist))
         .route("/plays", post(add_plays))
@@ -546,8 +547,10 @@ async fn unlike(State(app): S, u: User, Path(id): Path<String>) -> Res<StatusCod
 
 /// Likes, playlists and listening positions in one request, so an app can start quickly.
 async fn user_data(State(app): S, u: User) -> Res {
-    let away = away::on(&app);
+    let (away, spot, other) = (away::on(&app), away::here(&app), away::tailscale(&app));
     let c = app.db.lock();
+    // Only for apps. A browser has no use for it.
+    let spot = spot.filter(|_| c.query_row("SELECT 1 FROM doors WHERE token_hash=?", [&u.token_hash], |_| Ok(())).is_ok());
     let likes = c
         .prepare("SELECT track_id,at FROM likes WHERE user_id=?1 UNION ALL SELECT episode_id,at FROM episode_likes WHERE user_id=?1 ORDER BY 2 DESC")?
         .query_map([u.id], |r| Ok(json!({"track": r.get::<_, String>(0)?, "at": r.get::<_, i64>(1)?})))?
@@ -575,7 +578,18 @@ async fn user_data(State(app): S, u: User) -> Res {
         playlists.push(json!({"id": id, "name": r.get::<_, String>(1)?, "sharing": r.get::<_, i64>(2)?, "updated": r.get::<_, i64>(3)?,
             "mine": r.get::<_, bool>(4)?, "owner": r.get::<_, String>(5)?, "tracks": tracks, "items": items}));
     }
-    Ok(Json(json!({"mixedPlaylists": true, "away": away, "other": away::tailscale(&app), "likes": likes, "playlists": playlists, "progress": progress})))
+    Ok(Json(json!({"mixedPlaylists": true, "away": away, "spot": spot, "other": other, "likes": likes, "playlists": playlists, "progress": progress})))
+}
+
+#[derive(Deserialize)]
+struct Keeps {
+    id: String,
+}
+
+/// An app says that it keeps where the server is, for when it is elsewhere.
+async fn keeps_spot(State(app): S, u: User, Json(b): Json<Keeps>) -> Res<StatusCode> {
+    away::knows(&app, &u.token_hash, b.id)?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 /// Marks a song that is not on this server, before its key.

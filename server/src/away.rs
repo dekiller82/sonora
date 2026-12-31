@@ -3,21 +3,24 @@
 use crate::api::hash_token;
 use crate::door::{Guest, Io, Peer};
 use crate::{App, network, now_ms, random_hex};
-use rusqlite::{Connection, params};
-use sonora_away::{Door, Guests, quinn};
+use rusqlite::{Connection, OptionalExtension, params};
+use sonora_away::{Door, Guests, Host, Spot, quinn};
 use std::collections::HashMap;
 use std::io;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::sync::{Notify, Semaphore, mpsc};
 use tokio_rustls::TlsAcceptor;
 
 /// Enough for a family, and little enough traffic for the notes.
 const MOST: i64 = 60;
+/// A device that was not here for this long gets notes again, in case it lost what it remembered, for example because
+/// its computer went back to a backup.
+const REMEMBERS: Duration = Duration::from_secs(7 * 24 * 3600);
 
 #[derive(Default)]
 pub struct Away {
@@ -25,6 +28,24 @@ pub struct Away {
     /// Whether devices can find this server now.
     pub ready: AtomicBool,
     links: Mutex<Vec<(Door, quinn::Connection)>>,
+    /// Where this server is, as seen from elsewhere.
+    here: Mutex<Option<Spot>>,
+    /// Which [`Spot::id`] each device said it keeps, and when. Not kept after a restart: then everyone is told anew.
+    know: Mutex<HashMap<Door, (String, Instant)>>,
+}
+
+/// Where this server is, for a device that will need it elsewhere.
+pub fn here(app: &App) -> Option<Spot> {
+    app.away.here.lock().unwrap().clone().filter(|_| on(app))
+}
+
+/// A device says that it keeps where the server is. It gets no more notes in the public network until that changes.
+pub fn knows(app: &App, token_hash: &str, spot: String) -> rusqlite::Result<()> {
+    let door: Option<String> = app.db.lock().query_row("SELECT door FROM doors WHERE token_hash=?", [token_hash], |r| r.get(0)).optional()?;
+    if let Some(d) = door.and_then(|d| Door::parse(&d)) && here(app).is_some_and(|h| h.id() == spot) {
+        app.away.know.lock().unwrap().insert(d, (spot, Instant::now()));
+    }
+    Ok(())
 }
 
 /// The administrator's choice: `direct`, `tailscale`, `home`, or nothing yet.
@@ -87,9 +108,43 @@ fn guests(app: &App, last: &mut Option<Guests>) -> Guests {
         }
         stays && c.close_reason().is_none()
     });
-    let g = Guests { doors, knock };
+    let mut know = app.away.know.lock().unwrap();
+    know.retain(|d, k| doors.contains(d) && k.1.elapsed() < REMEMBERS);
+    let g = Guests { know: know.iter().map(|(d, k)| (*d, k.0.clone())).collect(), doors, knock };
     *last = Some(g.clone());
     g
+}
+
+struct Notes<'a> {
+    app: &'a App,
+    last: Option<Guests>,
+}
+
+impl Host for Notes<'_> {
+    fn guests(&mut self) -> Guests {
+        guests(self.app, &mut self.last)
+    }
+
+    fn status(&mut self, ready: bool, here: Option<&Spot>) {
+        let away = &self.app.away;
+        if away.ready.swap(ready, Relaxed) != ready {
+            tracing::info!("{}", if ready { "Signed-in apps can find this server from anywhere now" } else { "Apps elsewhere cannot find this server at the moment" });
+        }
+        let new = {
+            let mut old = away.here.lock().unwrap();
+            let new = here.is_some_and(|h| old.as_ref().is_none_or(|o| o.id() != h.id()));
+            *old = here.cloned();
+            new
+        };
+        if new {
+            tracing::info!("This server has a new address as seen from elsewhere");
+            self.app.hub.library_changed(); // connected apps read it, and then need no note
+        }
+    }
+
+    fn forgot(&mut self, door: Door) {
+        self.app.away.know.lock().unwrap().remove(&door);
+    }
 }
 
 /// Waits for the administrator's choice, and follows it when it changes.
@@ -105,6 +160,8 @@ pub async fn run(app: Arc<App>, tls: TlsAcceptor, to: mpsc::Sender<(Io, Peer)>) 
                 }
             }
             app.away.ready.store(false, Relaxed);
+            *app.away.here.lock().unwrap() = None;
+            app.away.know.lock().unwrap().clear();
             for (_, c) in app.away.links.lock().unwrap().drain(..) {
                 c.close(0u8.into(), b"switched off");
             }
@@ -121,12 +178,8 @@ async fn open(app: &Arc<App>, tls: &TlsAcceptor, to: &mpsc::Sender<(Io, Peer)>) 
         Ok(p) => p,
         Err(e) => return e,
     };
-    let mut last = None;
-    let notes = peer.serve(|| guests(app, &mut last), |ok| {
-        if app.away.ready.swap(ok, Relaxed) != ok {
-            tracing::info!("{}", if ok { "Signed-in apps can find this server from anywhere now" } else { "Apps elsewhere cannot find this server at the moment" });
-        }
-    });
+    let mut host = Notes { app, last: None };
+    let notes = peer.serve(&mut host);
     let turns = Arc::new(Semaphore::new(32));
     let visits = async {
         while let Some(new) = peer.endpoint.accept().await {
