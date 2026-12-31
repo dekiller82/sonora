@@ -32,7 +32,8 @@ the result on Windows and in an Android emulator, and prints pictures in its log
 ## Releases
 
 Raise the version in `Cargo.toml` and `client/pubspec.yaml` (a test says what the second one
-needs), then start the **Release** workflow. It builds, signs and publishes every download, and
+needs), write the release page in `docs/releases/VERSION.md`, then start the **Release** workflow. Its `notes` are a
+short plain text for the update dialog. It builds, signs and publishes every download, and
 installed servers and apps offer the new version. Server administrators update on the server's page
 or in the app under Settings, Updates. A server that cannot start as the new version goes back to the last one.
 
