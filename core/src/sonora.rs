@@ -1,3 +1,4 @@
+use crate::downloads;
 use crate::library::{self, Filter, Song, Source};
 use crate::output::open_device;
 use crate::mixes::{self, Heard, Mix};
@@ -19,7 +20,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering::SeqCst;
 use std::sync::{Arc, Mutex, RwLock, Weak};
 use std::time::Duration;
-use tokio::sync::{Notify, broadcast, watch};
+use tokio::sync::{broadcast, watch};
 use tokio::task::JoinHandle;
 use tokio_tungstenite::tungstenite::{self, Message, client::IntoClientRequest};
 
@@ -133,13 +134,12 @@ pub struct Sonora {
     links: RwLock<Vec<Link>>,
     merged: RwLock<Arc<Merged>>,
     heard: RwLock<HashMap<String, Heard>>,
-    downloads: RwLock<HashSet<(String, String)>>,
+    pub(crate) downloads: RwLock<HashSet<(String, String)>>,
     /// Servers that cannot be reached, whose songs are hidden. Kept on disk, so that the app does not open with songs that vanish.
     away: RwLock<HashSet<String>>,
     /// Counts up to make every connection that is down try again at once.
     retry: watch::Sender<u64>,
-    wanted: Mutex<Vec<(Source, String)>>,
-    download_ready: Notify,
+    pub(crate) queue: downloads::Queue,
     events: broadcast::Sender<Event>,
     player: std::sync::OnceLock<Player>,
     pub(crate) home: Home,
@@ -190,8 +190,7 @@ impl Sonora {
             downloads: RwLock::new(downloads),
             away: RwLock::new(read("away.json").and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()),
             retry: watch::channel(0).0,
-            wanted: Default::default(),
-            download_ready: Notify::new(),
+            queue: downloads::Queue::open(dir, device_kind == "phone"),
             events: broadcast::channel(64).0,
             player: Default::default(),
             home: Default::default(),
@@ -227,7 +226,7 @@ impl Sonora {
             app.servers().iter().for_each(|s| s.network_changed());
             app.reconnect();
         }));
-        tokio::spawn(download_loop(Arc::downgrade(&app)));
+        tokio::spawn(downloads::run(Arc::downgrade(&app)));
         tokio::spawn(report_state(Arc::downgrade(&app)));
         Ok(app)
     }
@@ -269,6 +268,10 @@ impl Sonora {
 
     pub(crate) fn emit(&self, e: Event) {
         let _ = self.events.send(e);
+        // A server came back, or a waiting song changed.
+        if matches!(e, Event::Library | Event::Servers) {
+            self.queue.poke();
+        }
     }
 
     // ---- Servers ----
@@ -385,7 +388,7 @@ impl Sonora {
         let Some(s) = self.unlink(id) else { return Ok(()) };
         self.save_servers()?;
         s.forget();
-        self.wanted.lock().unwrap().retain(|(w, _)| w.server != id);
+        self.queue.retain(|server, _| server != id);
         self.downloads.write().unwrap().retain(|(server, _)| server != id);
         let _ = std::fs::remove_dir_all(self.dir.join("downloads").join(id));
         self.change_away(|a| a.remove(id));
@@ -459,22 +462,23 @@ impl Sonora {
         if !lost.is_empty() {
             let id = &s.config.id;
             let ids: HashSet<&str> = lost.iter().map(|t| t.id.as_str()).collect();
-            self.wanted.lock().unwrap().retain(|(c, _)| c.server != *id || !ids.contains(c.track.id.as_str()));
+            self.queue.retain(|server, track| server != id || !ids.contains(track));
             self.downloads.write().unwrap().retain(|(server, track)| server != id || !ids.contains(track.as_str()));
             for t in lost {
-                let _ = std::fs::remove_file(self.dir.join("downloads").join(id).join(format!("{}.{}", t.id, t.ext)));
+                let path = self.dir.join("downloads").join(id).join(format!("{}.{}", t.id, t.ext));
+                let _ = std::fs::remove_file(path.with_extension("part"));
+                let _ = std::fs::remove_file(path);
             }
             self.tidy_queue();
         }
     }
 
-    /// Forgets what a server has, after it signed this device out. Downloads stay on the disk but are not
-    /// listed, so a new password does not mean downloading everything again.
+    /// Forgets what a server has, after it signed this device out. Downloads and those that wait stay on the disk but
+    /// are not listed, so a new password does not mean downloading everything again.
     fn signed_out(&self, s: &Server) {
         if !s.clear() {
             return;
         }
-        self.wanted.lock().unwrap().retain(|(c, _)| c.server != s.config.id);
         self.podcasts.forget(&s.config.id);
         self.rebuild();
         self.tidy_queue();
@@ -727,6 +731,9 @@ impl Sonora {
     /// Tells whether the connection counts data, as mobile networks do.
     pub fn set_metered(&self, on: bool) {
         self.metered.store(on, std::sync::atomic::Ordering::Relaxed);
+        if self.queue.set_metered(on) {
+            self.emit(Event::Downloads);
+        }
     }
 
     /// Kilobits per second of the copy that plays, or 0 for the original file.
@@ -950,57 +957,6 @@ impl Sonora {
 
     pub(crate) fn downloaded_episodes(&self) -> HashSet<String> {
         self.downloads.read().unwrap().iter().filter(|(_, id)| podcasts::is_episode(id)).map(|(_, id)| id.clone()).collect()
-    }
-
-    /// Songs still waiting to be downloaded.
-    pub fn downloading(&self) -> Vec<String> {
-        self.wanted.lock().unwrap().iter().map(|(_, k)| k.clone()).collect()
-    }
-
-    pub fn download(&self, keys: &[String]) {
-        {
-            let mut w = self.wanted.lock().unwrap();
-            for song in keys.iter().filter_map(|k| self.song(k)) {
-                if !self.is_downloaded(&song) && !w.iter().any(|(_, k)| *k == song.key) {
-                    // The best copy that can be fetched now, or else the best one.
-                    let c = song.sources.iter().find(|c| !self.is_away(&c.server)).unwrap_or(&song.sources[0]);
-                    w.push((c.clone(), song.key.clone()));
-                }
-            }
-        }
-        self.download_ready.notify_one();
-        self.emit(Event::Downloads);
-    }
-
-    pub fn remove_downloads(&self, keys: &[String]) {
-        self.wanted.lock().unwrap().retain(|(_, k)| !keys.contains(k));
-        for c in keys.iter().filter_map(|k| self.song(k)).flat_map(|s| s.sources.clone()) {
-            let _ = std::fs::remove_file(self.download_path(&c));
-            self.downloads.write().unwrap().remove(&(c.server, c.track.id));
-        }
-        self.emit(Event::Downloads);
-    }
-
-    async fn fetch(&self, c: &Source) -> Result<()> {
-        let path = self.download_path(c);
-        let part = path.with_extension("part");
-        let expected = self.file_size(c).await?;
-        tokio::fs::create_dir_all(path.parent().expect("has a parent")).await?;
-        let r = self.server(&c.server)?.request(Method::GET, &format!("/tracks/{}/stream", c.track.id), None).await?;
-        let mut file = tokio::fs::File::create(&part).await?;
-        let (mut body, mut size) = (r.bytes_stream(), 0);
-        while let Some(b) = body.next().await {
-            let b = b?;
-            size += b.len() as i64;
-            tokio::io::AsyncWriteExt::write_all(&mut file, &b).await?;
-        }
-        file.sync_all().await?;
-        drop(file);
-        if size != expected {
-            bail!("the file changed on the server");
-        }
-        tokio::fs::rename(&part, &path).await?;
-        Ok(())
     }
 
     // ---- Listening ----
@@ -1353,44 +1309,3 @@ async fn renew_waves(app: Weak<Sonora>, server: String) {
         }
     }
 }
-
-async fn download_loop(app: Weak<Sonora>) {
-    let mut failures = 0;
-    loop {
-        let Some(a) = app.upgrade() else { return };
-        let job = a.wanted.lock().unwrap().first().cloned();
-        let Some((c, key)) = job else {
-            a.download_ready.notified().await;
-            continue;
-        };
-        let result = a.fetch(&c).await;
-        let still_wanted = a.wanted.lock().unwrap().iter().any(|(_, k)| *k == key);
-        match result {
-            Ok(()) if still_wanted => {
-                a.downloads.write().unwrap().insert((c.server.clone(), c.track.id.clone()));
-                a.wanted.lock().unwrap().retain(|(_, k)| *k != key);
-                failures = 0;
-                // What belongs to the song is kept too, so that nothing is missing without a server.
-                let _ = tokio::join!(a.waveform(&key), a.lyrics(&key), a.artwork(&c.server, &c.track.art, 128), a.artwork(&c.server, &c.track.art, 640), a.artwork(&c.server, &c.track.art, 1200));
-            }
-            Ok(()) => drop(std::fs::remove_file(a.download_path(&c))),
-            Err(e) => {
-                tracing::warn!("download: {e:#}");
-                failures += 1;
-                // Try the other songs first, and slow down while the server is away.
-                {
-                    let mut w = a.wanted.lock().unwrap();
-                    if let Some(i) = w.iter().position(|(_, k)| *k == key) {
-                        let j = w.remove(i);
-                        w.push(j);
-                    }
-                }
-                drop(a);
-                tokio::time::sleep(Duration::from_secs((failures * 5).min(120))).await;
-                continue;
-            }
-        }
-        a.emit(Event::Downloads);
-    }
-}
-

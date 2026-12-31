@@ -8,6 +8,7 @@ import 'layout.dart';
 import 'media_session.dart' show setSpeakerLock;
 import 'src/rust/api/app.dart' as core;
 import 'src/rust/api/app.dart';
+import 'src/rust/api/downloads.dart' as keep;
 
 class Album {
   Album(this.key, this.songs);
@@ -51,6 +52,9 @@ class Store extends ChangeNotifier {
   /// Where audiobook files stopped.
   Map<String, Progress> progress = {};
   Set<String> downloading = {};
+
+  /// Downloads are left, and they wait for Wi-Fi.
+  bool downloadsWait = false;
   Map<String, SongView> byKey = {};
   Map<String, Album> albumByKey = {};
 
@@ -134,6 +138,7 @@ class Store extends ChangeNotifier {
     songs = list;
     byKey = {for (final s in all.followedBy(books)) s.key: s};
     downloading = core.downloading().toSet();
+    downloadsWait = keep.downloadsWait();
     final groups = <String, List<SongView>>{};
     for (final s in songs) {
       (groups[s.albumKey] ??= []).add(s);

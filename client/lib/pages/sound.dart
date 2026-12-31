@@ -5,6 +5,7 @@ import 'dart:typed_data';
 import 'package:material_ui/material_ui.dart';
 
 import '../src/rust/api/app.dart' as core;
+import '../src/rust/api/downloads.dart' as keep;
 import '../theme.dart';
 import '../widgets/common.dart';
 
@@ -153,6 +154,14 @@ class _QualitySettingsState extends State<QualitySettings> {
     children: [
       _row(Icons.high_quality_outlined, Platform.isAndroid ? 'Quality on Wi-Fi' : 'Streaming quality', _q.home, (v) => _set(home: v)),
       if (Platform.isAndroid) _row(Icons.signal_cellular_alt_rounded, 'Quality on mobile data', _q.mobile, (v) => _set(mobile: v)),
+      if (Platform.isAndroid)
+        SwitchListTile(
+          secondary: const Icon(Icons.wifi_rounded),
+          title: const Text('Download only on Wi-Fi'),
+          subtitle: Text(keep.mobileDownloads() ? 'Off. Downloads can use mobile data.' : 'Downloads wait until the connection does not count data.', style: const TextStyle(color: C.dim)),
+          value: !keep.mobileDownloads(),
+          onChanged: (on) => setState(() => keep.setMobileDownloads(on_: !on)),
+        ),
     ],
   );
 }

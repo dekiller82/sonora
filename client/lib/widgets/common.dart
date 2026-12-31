@@ -8,6 +8,7 @@ import '../pages/artist.dart';
 import '../pages/podcasts.dart';
 import '../src/rust/api/app.dart' as core;
 import '../src/rust/api/app.dart' show MixView, Picture, SongView;
+import '../src/rust/api/downloads.dart' show downloadsWait;
 import '../state.dart';
 import '../theme.dart';
 import 'artwork.dart';
@@ -42,6 +43,12 @@ final messenger = GlobalKey<ScaffoldMessengerState>();
 void say(String text) => messenger.currentState
   ?..hideCurrentSnackBar()
   ..showSnackBar(SnackBar(content: Text(text), duration: const Duration(seconds: 3)));
+
+/// Downloads songs, and says so when that has to wait.
+Future<void> download(List<String> keys) async {
+  await core.download(keys: keys);
+  if (downloadsWait()) say('Downloads start on Wi-Fi. Settings can allow mobile data.');
+}
 
 /// Runs something that can fail and shows why when it does.
 Future<bool> attempt(Future<void> Function() run, {String? done}) async {
@@ -287,7 +294,7 @@ void songMenu(BuildContext context, List<SongView> songs, {Offset? at, List<(Ico
       if (down)
         (Icons.delete_outline_rounded, 'Remove download', () => core.removeDownloads(keys: keys))
       else
-        (Icons.arrow_circle_down_rounded, 'Download', () => core.download(keys: keys)),
+        (Icons.arrow_circle_down_rounded, 'Download', () => download(keys)),
       if (one == null || !one.spoken) (Icons.radio_rounded, 'Start radio', () => openRadio(one?.title ?? songs.first.album, songs)),
       if (one != null && isEpisode(one))
         (Icons.podcasts_rounded, 'Go to podcast', () => openAlbum(one.albumKey))
@@ -446,7 +453,7 @@ class _SongRowState extends State<SongRow> {
                   Row(
                     children: [
                       if (s.downloaded) const Padding(padding: EdgeInsets.only(right: 4), child: Icon(Icons.arrow_circle_down_rounded, size: 14, color: C.accent, semanticLabel: 'Downloaded'))
-                      else if (store.downloading.contains(s.key)) const Padding(padding: EdgeInsets.only(right: 4), child: Icon(Icons.downloading_rounded, size: 14, color: C.dim, semanticLabel: 'Downloading')),
+                      else if (store.downloading.contains(s.key)) Padding(padding: const EdgeInsets.only(right: 4), child: Icon(store.downloadsWait ? Icons.schedule_rounded : Icons.downloading_rounded, size: 14, color: C.dim, semanticLabel: store.downloadsWait ? 'Waiting for Wi-Fi' : 'Downloading')),
                       if (s.lossless && s.bitDepth > 16)
                         Container(
                           margin: const EdgeInsets.only(right: 6),

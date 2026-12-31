@@ -162,9 +162,11 @@ class _CollectionPageState extends State<CollectionPage> {
           if (!phone) ...[playButton, const SizedBox(width: 16), shuffle],
           IconButton(
             iconSize: 28,
-            tooltip: downloaded ? 'Remove download' : (busy ? 'Stop downloading' : 'Download'),
-            onPressed: can.isEmpty && !busy ? null : () => downloaded || busy ? core.removeDownloads(keys: all) : core.download(keys: [for (final s in can) s.key]),
-            icon: busy
+            tooltip: downloaded ? 'Remove download' : (busy ? (store.downloadsWait ? 'Waiting for Wi-Fi. Tap to cancel' : 'Stop downloading') : 'Download'),
+            onPressed: can.isEmpty && !busy ? null : () => downloaded || busy ? core.removeDownloads(keys: all) : download([for (final s in can) s.key]),
+            icon: busy && store.downloadsWait
+                ? const Icon(Icons.schedule_rounded, color: C.dim)
+                : busy
                 ? const SizedBox.square(dimension: 24, child: CircularProgressIndicator(strokeWidth: 2))
                 : Icon(downloaded ? Icons.arrow_circle_down_rounded : Icons.arrow_circle_down_outlined, color: downloaded ? C.accent : C.dim),
           ),

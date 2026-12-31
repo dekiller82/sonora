@@ -93,6 +93,8 @@ async fn sign_in(app: &Arc<Sonora>, address: &str, name: &str, password: &str) -
 
 async fn add_library(app: &Sonora, h: &Host) {
     let s = app.servers().into_iter().find(|s| s.config.address == h.base).unwrap();
+    // Its songs may show up before the first sync is done, and until then it does not count as online.
+    until("the first sync", async || s.problem.read().unwrap().is_empty()).await;
     let body = json!({"name": "Music", "kind": "music", "path": h.music});
     s.request("POST".parse().unwrap(), "/admin/libraries", Some(body)).await.unwrap();
 }
