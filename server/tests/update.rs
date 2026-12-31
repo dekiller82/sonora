@@ -41,7 +41,7 @@ async fn server_replaces_itself() {
     tokio::spawn(axum::serve(listener, axum::Router::new().fallback_service(tower_http::services::ServeDir::new(dir.join("feed")))).into_future());
     release("9.0.0", "#!/bin/sh\nexit 1\n".into());
 
-    let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let port = free_port();
     let child = Command::new(dir.join("bin/sonora"))
         .args(["--data", dir.join("data").to_str().unwrap(), "--listen", &format!("127.0.0.1:{port}")])
         .env("SONORA_UPDATE_FEED", format!("{feed_url}/latest"))
@@ -90,6 +90,17 @@ async fn server_replaces_itself() {
 }
 
 /// The program that a process runs now.
+/// Below the range that the system hands out by itself, so no connection of another test can be on it.
+fn free_port() -> u16 {
+    static NEXT: std::sync::LazyLock<std::sync::atomic::AtomicU16> = std::sync::LazyLock::new(|| std::sync::atomic::AtomicU16::new((std::process::id() % 10_000) as u16));
+    loop {
+        let p = 20_000 + NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % 12_000;
+        if std::net::TcpListener::bind(("127.0.0.1", p)).is_ok() {
+            return p;
+        }
+    }
+}
+
 fn program_of(pid: u32) -> std::path::PathBuf {
     std::fs::read_link(format!("/proc/{pid}/exe")).unwrap()
 }
