@@ -129,7 +129,8 @@ async fn serve() -> Result<bool> {
     use tracing_subscriber::prelude::*;
     let filter = tracing_subscriber::filter::Targets::new()
         .with_default(tracing::Level::ERROR)
-        .with_target("sonora_server", tracing::Level::INFO);
+        .with_target("sonora_server", tracing::Level::INFO)
+        .with_target("sonora_away", tracing::Level::INFO);
     tracing_subscriber::registry().with(tracing_subscriber::fmt::layer()).with(filter).init();
     let args = Args::parse();
     std::fs::create_dir_all(args.data.join("art")).with_context(|| format!("create {}", args.data.display()))?;

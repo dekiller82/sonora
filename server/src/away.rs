@@ -122,7 +122,11 @@ async fn open(app: &Arc<App>, tls: &TlsAcceptor, to: &mpsc::Sender<(Io, Peer)>) 
         Err(e) => return e,
     };
     let mut last = None;
-    let notes = peer.serve(|| guests(app, &mut last), |ok| app.away.ready.store(ok, Relaxed));
+    let notes = peer.serve(|| guests(app, &mut last), |ok| {
+        if app.away.ready.swap(ok, Relaxed) != ok {
+            tracing::info!("{}", if ok { "Signed-in apps can find this server from anywhere now" } else { "Apps elsewhere cannot find this server at the moment" });
+        }
+    });
     let turns = Arc::new(Semaphore::new(32));
     let visits = async {
         while let Some(new) = peer.endpoint.accept().await {
@@ -142,7 +146,12 @@ async fn open(app: &Arc<App>, tls: &TlsAcceptor, to: &mpsc::Sender<(Io, Peer)>) 
                     .await?;
                     anyhow::Ok((c, door.expect("it was shown"), who))
                 });
-                let Ok(Ok((c, door, who))) = entered.await else { return };
+                let (c, door, who) = match entered.await {
+                    Ok(Ok(e)) => e,
+                    Ok(Err(e)) => return tracing::info!("A connection from elsewhere was refused: {e:#}"),
+                    Err(_) => return tracing::info!("A connection from elsewhere took too long"),
+                };
+                tracing::info!("{} connected from elsewhere", if matches!(who, Guest::Device(_)) { "A signed-in device" } else { "A device with an invitation" });
                 drop(turn);
                 app.away.links.lock().unwrap().push((door, c.clone()));
                 while let Ok((tx, rx)) = c.accept_bi().await {
