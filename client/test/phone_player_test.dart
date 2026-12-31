@@ -11,13 +11,15 @@ import 'package:sonora/widgets/lyrics.dart';
 import 'package:sonora/widgets/player.dart';
 
 const _song = SongView(key: 'k', title: 'Song', artist: 'Artist', album: 'Album', albumKey: 'a', albumArtist: 'Artist', artistKey: 'b', trackNo: 1, discNo: 1, year: 2020, genre: '', durationMs: 240000, codec: 'flac', sampleRate: 44100, bitDepth: 16, bitrate: 900, lossless: true, art: '', servers: ['s'], added: 0, downloaded: false, available: true, spoken: false, chapters: []);
-const _player = PlayerView(playing: false, loading: false, song: _song, uid: 1, index: 0, queueLen: 1, queueRev: 1, positionMs: 60000, durationMs: 240000, shuffle: false, repeat: RepeatMode.off, volume: .6, fileRate: 44100, outputRate: 44100, speed: 1, levelled: false, remote: false, small: 0);
+const _player = PlayerView(playing: false, loading: false, song: _song, uid: 1, index: 0, queueLen: 1, queueRev: 1, positionMs: 60000, durationMs: 240000, shuffle: false, repeat: RepeatMode.off, volume: .6, fileRate: 44100, outputRate: 44100, speed: 1, levelled: false, remote: false, small: 0, device: '');
 
 class _Core implements RustLibApi {
   @override
   Future<String> crateApiAppLyrics({required String key}) async => [for (var i = 0; i < 30; i++) 'Line $i'].join('\n');
   @override
   Future<void> crateApiAppFindSpeakers() async {}
+  @override
+  bool crateApiAppControllable() => true;
   @override
   dynamic noSuchMethod(Invocation i) => throw UnimplementedError('${i.memberName}');
 }
