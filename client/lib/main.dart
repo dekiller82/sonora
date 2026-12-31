@@ -49,6 +49,12 @@ class SonoraApp extends StatelessWidget {
     navigatorKey: rootNavigator,
     scaffoldMessengerKey: messenger,
     theme: sonoraTheme(),
+    // A touch outside a text field ends typing. Android leaves the field active,
+    // and the keyboard then comes back whenever a page or sheet above it closes.
+    builder: (_, child) => Actions(
+      actions: {EditableTextTapOutsideIntent: CallbackAction<EditableTextTapOutsideIntent>(onInvoke: (i) => i.focusNode.unfocus())},
+      child: child!,
+    ),
     home: problem != null
         ? Scaffold(body: Center(child: Text('Sonora could not start.\n$problem', textAlign: TextAlign.center)))
         : ListenableBuilder(listenable: store, builder: (_, _) => store.servers.isEmpty ? const WelcomePage() : const Shell()),

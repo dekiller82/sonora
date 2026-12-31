@@ -1,3 +1,4 @@
+import 'dart:math' as math;
 import 'dart:ui' show PointerDeviceKind;
 
 import 'package:flutter/services.dart';
@@ -629,10 +630,14 @@ class _FullPlayerState extends State<FullPlayer> {
   final _past = ValueNotifier(false); // the controls are scrolled away
   bool _pulled = false;
 
+  /// How much of the first card shows below the controls. Tall enough to swipe
+  /// or tap above the area where the phone takes a swipe as its home gesture.
+  static double _peek(double height) => math.min(96, height * .12);
+
   /// Pulling down at the top closes the player.
   bool _scrolled(ScrollNotification n) {
     if (n.metrics.axis != Axis.vertical || n.depth != 0) return false;
-    _past.value = n.metrics.pixels > n.metrics.viewportDimension - 110;
+    _past.value = n.metrics.pixels > n.metrics.viewportDimension - _peek(n.metrics.viewportDimension) - 82;
     if (n is OverscrollNotification && n.dragDetails != null && n.overscroll < 0) {
       _pulled = true;
       widget.onDrag(n.dragDetails!);
@@ -706,7 +711,7 @@ class _FullPlayerState extends State<FullPlayer> {
                   padding: const EdgeInsets.only(bottom: 24),
                   children: [
                     // The first card peeks in below, so people know that there is more.
-                    SizedBox(height: box.maxHeight - 28, child: Column(children: [
+                    SizedBox(height: box.maxHeight - _peek(box.maxHeight), child: Column(children: [
                     Row(
                       children: [
                         IconButton(tooltip: 'Close player', color: C.text, iconSize: 32, onPressed: widget.onClose, icon: const Icon(Icons.keyboard_arrow_down_rounded)),
