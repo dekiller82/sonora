@@ -145,6 +145,7 @@ async fn run() {
     tablet.join(&code).await.unwrap();
     until("the tablet", async || ask(&tablet, "GET", "/me", None).await.is_ok()).await;
     tablet.set_away(false).unwrap();
+    until("the tablet to leave", async || ask(&tablet, "GET", "/me", None).await.is_err()).await;
     let year = 365 * 86_400_000_i64;
     let db = rusqlite::Connection::open(dir.join("data/sonora.db")).unwrap();
     until("the tablet's last visit", async || db.execute("UPDATE sessions SET seen=seen-?1 WHERE device='tablet'", [year]).unwrap() == 1).await;
@@ -156,7 +157,8 @@ async fn run() {
     server.0.wait().unwrap();
     server.0 = start(&dir, port());
     until("the laptop after the sign-out", async || ask(&laptop, "GET", "/me", None).await.is_ok()).await;
-    assert!(laptop.servers()[0].is_away());
+    // Not known for a moment while another request looks for the way.
+    until("the laptop's way", async || laptop.servers()[0].is_away()).await;
     tablet.set_away(true).unwrap();
     assert!(ask(&tablet, "GET", "/me", None).await.is_err());
 }
