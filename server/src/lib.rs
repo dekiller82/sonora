@@ -15,6 +15,7 @@ mod network;
 mod podcasts;
 pub mod scan;
 mod small;
+mod unused;
 pub mod update;
 
 use anyhow::{Context, Result};
@@ -172,6 +173,7 @@ async fn serve(args: Options, stop_asked: impl Future<Output = ()>, ready: impl 
     std::thread::Builder::new().name("scanner".into()).spawn(move || scan::run(scanner, scan_rx))?;
     tokio::spawn(lookup::run(app.clone()));
     tokio::spawn(podcasts::run(app.clone()));
+    tokio::spawn(unused::run(app.clone()));
     if elsewhere {
         tokio::spawn(network::answer(app.clone()));
     }

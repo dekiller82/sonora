@@ -126,4 +126,25 @@ async fn run() {
     until("the sign-out", async || !phone.servers()[0].is_away() && ask(&phone, "GET", "/me", None).await.is_err()).await;
     until("the laptop", async || ask(&laptop, "GET", "/me", None).await.is_ok()).await;
     assert!(app("late").join(&code).await.is_err());
+
+    // Signing out unused devices leaves the others their way in, also when they have to look for the server again.
+    let code = ask(&laptop, "POST", "/me/recovery", None).await.unwrap()["link"].as_str().unwrap().to_owned();
+    let tablet = app("tablet");
+    tablet.join(&code).await.unwrap();
+    until("the tablet", async || ask(&tablet, "GET", "/me", None).await.is_ok()).await;
+    tablet.set_away(false).unwrap();
+    let year = 365 * 86_400_000_i64;
+    let db = rusqlite::Connection::open(dir.join("data/sonora.db")).unwrap();
+    until("the tablet's last visit", async || db.execute("UPDATE sessions SET seen=seen-?1 WHERE device='tablet'", [year]).unwrap() == 1).await;
+    let list = ask(&laptop, "GET", "/admin/unused?days=90", None).await.unwrap();
+    assert_eq!((list["days"].as_i64(), list["devices"].as_array().unwrap().len(), list["devices"][0]["name"].as_str()), (Some(0), 1, Some("tablet")));
+    assert!(ask(&laptop, "PUT", "/admin/unused", Some(json!({"days": 90}))).await.is_err(), "it signed out a device that nobody saw");
+    ask(&laptop, "PUT", "/admin/unused", Some(json!({"days": 90, "devices": [list["devices"][0]["id"]]}))).await.unwrap();
+    server.0.kill().unwrap();
+    server.0.wait().unwrap();
+    server.0 = start(&dir, port());
+    until("the laptop after the sign-out", async || ask(&laptop, "GET", "/me", None).await.is_ok()).await;
+    assert!(laptop.servers()[0].is_away());
+    tablet.set_away(true).unwrap();
+    assert!(ask(&tablet, "GET", "/me", None).await.is_err());
 }
