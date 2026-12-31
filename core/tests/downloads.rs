@@ -396,7 +396,8 @@ async fn songs_are_saved_as_the_same_files() {
     }).unwrap();
     let id = users.as_array().unwrap().iter().find(|u| u["name"] == "robin").unwrap()["id"].as_i64().unwrap();
     admin("PUT", format!("/admin/users/{id}"), json!({"saveFiles": true})).await;
-    until("the permission", async || !b.app.servers_to_save_from().is_empty()).await;
+    // The server also ends the live link, and until the next one the app counts it as away.
+    until("the permission", async || !b.app.servers_to_save_from().is_empty() && b.app.servers()[0].problem.read().unwrap().is_empty()).await;
     save(&b, "yes.wav", false).await.unwrap();
     assert!(file().await);
     admin("PUT", format!("/admin/users/{id}"), json!({"saveFiles": false})).await;
