@@ -7,6 +7,7 @@
 
 mod crypto;
 mod note;
+mod pace;
 mod socket;
 
 pub use crypto::Door;
