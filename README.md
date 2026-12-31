@@ -18,6 +18,8 @@ Lossless, gapless, and with the shape of every song in the seek bar.
 
 </div>
 
+<br>
+
 > [!IMPORTANT]
 > **This page describes the code in this repository, which is ahead of the latest release, 0.1.0.** Features marked 🆕
 > come with the next release. To use them now, [build Sonora yourself](#build-it-yourself).
@@ -90,7 +92,7 @@ Lossless, gapless, and with the shape of every song in the seek bar.
 ### In your pocket
 
 Download albums, playlists and episodes, and they play without a connection. 🆕 Their covers, waveforms and lyrics come
-along. Android has controls on the lock screen, and Android Auto.
+along. Android has controls on the lock screen, and Android Auto (not tried in a car yet).
 
 <div align="center">
 <img src="docs/images/phone.webp" alt="Sonora in its phone layout: home, player, lyrics and an album">
@@ -105,7 +107,7 @@ that keeps the pitch.
 ### One page for the whole server
 
 <div align="center">
-<img src="docs/images/server.webp" width="720" alt="The server's page with its address, libraries and users">
+<img src="docs/images/server.webp" width="720" alt="The server's page with its address and libraries">
 </div>
 
 ### Speakers in your home
@@ -185,4 +187,4 @@ cd client && flutter run --release
 
 [How the code is laid out, checks and releases](docs/development.md)
 
-<sub>The music, artists, podcasts, books and covers in the pictures are made up.</sub>
+*The music, artists, podcasts, books and covers in the pictures are made up.*
