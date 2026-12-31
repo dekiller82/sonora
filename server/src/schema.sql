@@ -6,6 +6,8 @@ CREATE TABLE IF NOT EXISTS users(
 CREATE TABLE IF NOT EXISTS sessions(
   token_hash TEXT PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   device TEXT NOT NULL, created INTEGER NOT NULL, seen INTEGER NOT NULL);
+-- People who are not administrators and may save songs as files outside the app.
+CREATE TABLE IF NOT EXISTS file_savers(user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE);
 CREATE TABLE IF NOT EXISTS libraries(
   id INTEGER PRIMARY KEY, name TEXT NOT NULL, path TEXT NOT NULL UNIQUE, kind TEXT NOT NULL DEFAULT 'music');
 CREATE TABLE IF NOT EXISTS library_access(

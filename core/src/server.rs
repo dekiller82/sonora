@@ -71,6 +71,9 @@ pub struct UserData {
     /// The server can be reached from elsewhere.
     #[serde(default)]
     pub away: bool,
+    /// This person may save songs as files outside the app.
+    #[serde(default, rename = "saveFiles")]
+    pub save_files: bool,
     /// Another address of the server, on its owner's Tailscale network.
     #[serde(default)]
     pub other: Option<String>,

@@ -69,7 +69,7 @@ class _ArtistPageState extends State<ArtistPage> {
                                 play,
                                 const SizedBox(width: 16),
                                 IconButton(iconSize: 28, tooltip: 'Shuffle play', onPressed: songs.isEmpty ? null : () => store.playSongs(songs, shuffle: true, from: name), icon: const Icon(Icons.shuffle_rounded)),
-                                Builder(builder: (c) => IconButton(iconSize: 28, tooltip: 'More options', onPressed: () => songMenu(c, songs), icon: const Icon(Icons.more_horiz_rounded))),
+                                Builder(builder: (c) => IconButton(iconSize: 28, tooltip: 'More options', onPressed: () => songMenu(c, songs, folder: name), icon: const Icon(Icons.more_horiz_rounded))),
                               ],
                             ),
                           ],

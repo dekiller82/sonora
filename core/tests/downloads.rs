@@ -324,3 +324,84 @@ async fn playlists_stay_downloaded() {
     assert!(files(&dir, "wav").is_empty());
     a.close();
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn songs_are_saved_as_the_same_files() {
+    let h = host(&["one.wav"]).await;
+    let real = std::fs::read(h.dir.join("music/one.wav")).unwrap();
+    let a = App::open(&h.dir.join("app"), "desktop");
+    let keys = a.sign_in(&h, 1).await;
+    until("the permission", async || a.app.servers_to_save_from().len() == 1).await;
+    let out = h.dir.join("out");
+    let save = async |a: &App, name: &str, replace: bool| {
+        let (app, key, to) = (a.app.clone(), keys[0].clone(), out.join(name));
+        a.rt.spawn(async move { app.save_song(&key, &to, replace).await }).await.unwrap()
+    };
+    let there = || std::fs::read_dir(&out).unwrap().flatten().map(|f| f.file_name().into_string().unwrap()).collect::<Vec<_>>();
+    let name = a.app.save_names(&keys, None).remove(0).1;
+
+    // From the server.
+    save(&a, &name, false).await.unwrap();
+    assert!(std::fs::read(out.join(&name)).unwrap() == real);
+    // Files that are there stay unless the person says otherwise.
+    std::fs::write(out.join(&name), "mine").unwrap();
+    assert!(save(&a, &name, false).await.is_err());
+    assert_eq!(std::fs::read(out.join(&name)).unwrap(), b"mine");
+    save(&a, &name, true).await.unwrap();
+    assert!(std::fs::read(out.join(&name)).unwrap() == real);
+
+    // A stopped file leaves nothing.
+    h.line.left.store(7 * MB, SeqCst);
+    let (stopped, ()) = tokio::join!(save(&a, "stopped.wav", false), async {
+        until("a part", async || (5 * MB..12 * MB).contains(&a.app.save_progress().0)).await;
+        a.app.stop_saving();
+    });
+    assert!(stopped.is_err());
+    assert_eq!(there(), std::slice::from_ref(&name));
+    h.line.left.store(u64::MAX / 2, SeqCst);
+
+    // A finished download is not fetched again.
+    tokio::time::sleep(Duration::from_secs(1)).await; // the server tells times in whole seconds
+    a.app.download(&keys);
+    until("the song", async || a.app.downloading().is_empty()).await;
+    h.line.used.store(0, SeqCst);
+    save(&a, "copy.wav", false).await.unwrap();
+    assert!(h.line.used.load(SeqCst) < MB);
+    assert!(std::fs::read(out.join("copy.wav")).unwrap() == real);
+
+    // Others may not until an administrator allows it.
+    let admin = async |method: &str, path: String, body: serde_json::Value| {
+        let (app, method) = (a.app.clone(), method.parse().unwrap());
+        a.rt.spawn(async move { app.servers()[0].request(method, &path, Some(body)).await.unwrap().text().await.unwrap() }).await.unwrap()
+    };
+    admin("POST", "/admin/users".into(), json!({"name": "robin", "password": "battery staple", "allLibraries": true})).await;
+    let b = App::open(&h.dir.join("other"), "desktop");
+    let (app, address) = (b.app.clone(), h.address.clone());
+    b.rt.spawn(async move {
+        let i = app.server_info(&address).await.unwrap();
+        app.add_server(&address, &i.pin, "robin", "battery staple").await.unwrap();
+    }).await.unwrap();
+    until("the library", async || b.keys().len() == 1).await;
+    assert!(b.app.servers_to_save_from().is_empty() && b.app.save_names(&keys, None).is_empty());
+    assert!(save(&b, "no.wav", false).await.is_err());
+    // The server says no as well.
+    let file = async || {
+        let (app, url) = (b.app.clone(), format!("/tracks/{}/file", b.app.song(&keys[0]).unwrap().track().id));
+        b.rt.spawn(async move { app.servers()[0].request("HEAD".parse().unwrap(), &url, None).await.is_ok() }).await.unwrap()
+    };
+    assert!(!file().await);
+    let users: serde_json::Value = serde_json::from_str(&{
+        let app = a.app.clone();
+        a.rt.spawn(async move { app.servers()[0].request("GET".parse().unwrap(), "/admin/users", None).await.unwrap().text().await.unwrap() }).await.unwrap()
+    }).unwrap();
+    let id = users.as_array().unwrap().iter().find(|u| u["name"] == "robin").unwrap()["id"].as_i64().unwrap();
+    admin("PUT", format!("/admin/users/{id}"), json!({"saveFiles": true})).await;
+    until("the permission", async || !b.app.servers_to_save_from().is_empty()).await;
+    save(&b, "yes.wav", false).await.unwrap();
+    assert!(file().await);
+    admin("PUT", format!("/admin/users/{id}"), json!({"saveFiles": false})).await;
+    until("the refusal", async || b.app.servers_to_save_from().is_empty()).await;
+    assert!(!file().await);
+    a.close();
+    b.close();
+}
