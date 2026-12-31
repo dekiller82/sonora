@@ -4,7 +4,7 @@ use crate::library::{LibraryInfo, Track};
 use crate::way::Way;
 use crate::write_atomic;
 use anyhow::{Result, anyhow, bail, ensure};
-use reqwest::{Client, Method, Response};
+use reqwest::{Client, Method, Response, StatusCode};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -110,6 +110,18 @@ pub struct Progress {
     pub played: bool,
 }
 
+impl UserData {
+    /// Takes over the positions that are newer than its own.
+    fn add_positions(&mut self, all: &[Progress]) {
+        for p in all {
+            if !self.progress.iter().any(|x| x.track == p.track && x.at > p.at) {
+                self.progress.retain(|x| x.track != p.track);
+                self.progress.push(p.clone());
+            }
+        }
+    }
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Play {
     pub id: String,
@@ -146,6 +158,8 @@ pub struct Server {
     /// Counts how often the connection came up.
     pub(crate) ups: AtomicU64,
     pub plays: Mutex<Vec<Play>>,
+    /// Listening positions that the server does not have yet, at most one for each track.
+    positions: Mutex<Vec<Progress>>,
     pub http: Client,
     pub tls: Arc<rustls::ClientConfig>,
     /// Leads to the server from anywhere. Servers with a public certificate need none.
@@ -373,7 +387,12 @@ impl Server {
         };
         let mut library: Library = load(&dir.join("library.json"));
         library.tracks.retain(|_, t| safe(t));
-        let user: UserData = load(&dir.join("user.json"));
+        let mut user: UserData = load(&dir.join("user.json"));
+        let (whose, mut positions): (String, Vec<Progress>) = load(&dir.join("positions.json"));
+        if whose != config.username {
+            positions.clear(); // someone else was signed in here before
+        }
+        user.add_positions(&positions);
         let http = patient_client(tls.clone())?;
         let way = match config.pin.as_deref().and_then(Pin::parse) {
             Some(pin) => {
@@ -389,6 +408,7 @@ impl Server {
             user: RwLock::new(user),
             way,
             plays: Mutex::new(load(&dir.join("plays.json"))),
+            positions: Mutex::new(positions),
             problem: RwLock::new("Connecting".into()),
             http,
             ups: AtomicU64::new(0),
@@ -444,12 +464,17 @@ impl Server {
     }
 
     pub async fn request(&self, method: Method, path: &str, body: Option<Value>) -> Result<Response> {
+        checked(self.ask(method, path, body).await?).await
+    }
+
+    /// Gives any answer of the server, also a refusal.
+    async fn ask(&self, method: Method, path: &str, body: Option<Value>) -> Result<Response> {
         ensure!(self.config.pin.is_some(), SIGN_IN);
         let mut r = self.http.request(method, format!("{}/api/v1{path}", self.base())).bearer_auth(&self.config.token);
         if let Some(b) = body {
             r = r.json(&b);
         }
-        checked(r.send().await.map_err(unreachable)?).await
+        r.send().await.map_err(unreachable)
     }
 
     fn save<T: Serialize>(&self, name: &str, value: &T) {
@@ -482,12 +507,44 @@ impl Server {
     }
 
     pub async fn sync_user(&self) -> Result<()> {
+        if let Err(e) = self.send_positions().await {
+            tracing::debug!("positions wait: {e:#}");
+        }
         let u: UserData = self.request(Method::GET, "/user-data", None).await?.json().await?;
         self.save("user.json", &u);
         if let Some(w) = &self.way {
             w.set_other(u.other.clone().filter(|a| is_address(a)));
         }
-        *self.user.write().unwrap() = u;
+        let mut user = self.user.write().unwrap();
+        *user = u;
+        user.add_positions(&self.positions.lock().unwrap());
+        Ok(())
+    }
+
+    /// Shows a position at once, and keeps it on the device until the server has it.
+    pub fn add_position(&self, p: Progress) {
+        let now = p.clone();
+        let mut all = self.positions.lock().unwrap();
+        all.retain(|x| x.track != p.track);
+        all.push(p);
+        self.save("positions.json", &(&self.config.username, &*all));
+        drop(all);
+        self.user.write().unwrap().add_positions(&[now]); // last, so that a sync at this moment cannot lose it
+    }
+
+    /// The server keeps the newest position of each track, so a late one does no harm.
+    pub async fn send_positions(&self) -> Result<()> {
+        let waiting = self.positions.lock().unwrap().clone();
+        for p in waiting {
+            let r = self.ask(Method::PUT, "/progress", Some(json!(p))).await?;
+            // A track that is gone from the server would be refused forever.
+            if r.status() != StatusCode::NOT_FOUND {
+                checked(r).await?;
+            }
+            let mut all = self.positions.lock().unwrap();
+            all.retain(|x| x.track != p.track || x.at != p.at);
+            self.save("positions.json", &(&self.config.username, &*all));
+        }
         Ok(())
     }
 
@@ -511,7 +568,7 @@ impl Server {
     }
 
     /// Deletes the saved lists after the server signed this device out. Returns false when there were none.
-    /// Plays that the server does not have yet stay, for when the person signs in again.
+    /// Plays and positions that the server does not have yet stay, for when the person signs in again.
     pub fn clear(&self) -> bool {
         let mut any = false;
         for f in ["library.json", "user.json", "heard.json", "podcasts.json"] {

@@ -228,6 +228,56 @@ async fn library_survives_restarts_and_comes_back_online() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn positions_from_offline_listening_reach_the_server() {
+    use sonora_core::server::Progress;
+    let mut h = host("positions", &[("a.flac", "Writer/Book/01 One.flac"), ("b.flac", "Writer/Book/02 Two.flac")]).await;
+    let ((phone, d1), (desktop, d2)) = (app("phone"), app("desktop"));
+    sign_in(&phone, &h.base, "eren", "correct horse").await.unwrap();
+    sign_in(&desktop, &h.base, "eren", "correct horse").await.unwrap();
+    add_library(&phone, &h).await;
+    until("the library", async || phone.songs(&Filter::default()).len() == 2).await;
+    let ids: Vec<_> = phone.songs(&Filter::default()).iter().map(|s| s.sources[0].track.id.clone()).collect();
+    let at = sonora_core::now_ms();
+    let place = |track: &str, position_ms, at| Progress { track: track.into(), position_ms, at, played: false };
+    let known = |a: &Sonora| {
+        let mut all: Vec<_> = a.servers()[0].user.read().unwrap().progress.iter().map(|p| (p.track.clone(), p.position_ms)).collect();
+        all.sort();
+        all
+    };
+    let expected = |one, two| {
+        let mut all = vec![(ids[0].clone(), one), (ids[1].clone(), two)];
+        all.sort();
+        all
+    };
+    // The desktop went further in the second file, after the phone lost its connection.
+    desktop.servers()[0].add_position(place(&ids[1], 700, at - 1000));
+    desktop.servers()[0].send_positions().await.unwrap();
+    h.proc.kill().unwrap();
+    h.proc.wait().unwrap();
+    until("offline", async || !phone.servers()[0].problem.read().unwrap().is_empty()).await;
+    let s = phone.servers()[0].clone();
+    s.add_position(place(&ids[0], 100, at - 4000));
+    s.add_position(place(&ids[0], 300, at - 3000));
+    s.add_position(place(&ids[1], 200, at - 2000));
+    s.add_position(place("gone", 50, at - 2000)); // must not hold up the others
+    assert!(s.send_positions().await.is_err());
+    drop((s, phone));
+
+    // They survive a restart of the app.
+    let phone = Sonora::open(&d1, "phone", "desktop").unwrap();
+    assert!(expected(300, 200).iter().all(|p| known(&phone).contains(p)));
+    h.proc = spawn(&h.dir, h.port);
+    until("the server to start", async || reqwest_get(&h.base).await).await;
+    phone.reconnect();
+    until("online again", async || phone.servers()[0].problem.read().unwrap().is_empty()).await;
+    assert_eq!(known(&phone), expected(300, 700));
+    until("the other device", async || desktop.servers()[0].sync_user().await.is_ok() && known(&desktop) == expected(300, 700)).await;
+    for d in [d1, d2] {
+        let _ = std::fs::remove_dir_all(d);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn lost_access_clears_the_device() {
     let h = host("access", &[("a.flac", "Band/Album/01 First.flac")]).await;
     let ((owner, d1), (friend, d2)) = (app("owner"), app("friend"));
