@@ -3,6 +3,7 @@
 use crate::frb_generated::StreamSink;
 use anyhow::{Result, anyhow};
 use flutter_rust_bridge::frb;
+use serde_json::json;
 use sonora_core::library::{Filter, TempoFilter, Song, album_key, artist_key};
 use sonora_core::dsp::BANDS;
 use sonora_core::player::{Repeat, Sleep, Sound};
@@ -12,7 +13,7 @@ use std::collections::HashMap;
 use std::future::Future;
 use std::path::Path;
 use std::sync::{Arc, OnceLock};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 use tokio::runtime::Runtime;
 
 static APP: OnceLock<Arc<Sonora>> = OnceLock::new();
@@ -50,6 +51,8 @@ pub enum AppEvent {
     UserData,
     Downloads,
     Devices,
+    /// Another device started music on this one.
+    Sent,
 }
 
 pub fn events(sink: StreamSink<AppEvent>) {
@@ -62,6 +65,7 @@ pub fn events(sink: StreamSink<AppEvent>) {
                 Ok(Event::UserData) => AppEvent::UserData,
                 Ok(Event::Downloads) => AppEvent::Downloads,
                 Ok(Event::Devices) => AppEvent::Devices,
+                Ok(Event::Sent) => AppEvent::Sent,
                 Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => AppEvent::Library,
                 Err(_) => return,
             };
@@ -574,15 +578,17 @@ pub struct PlayerView {
     pub remote: bool,
     /// Kilobits per second of a small copy, or 0 when the original file plays.
     pub small: i32,
+    /// Name of the other device whose player this is, or empty for this device.
+    pub device: String,
     pub error: Option<String>,
 }
 
 /// Sends the player state after each change, and four times a second while playing.
 pub fn player_states(sink: StreamSink<PlayerView>) {
-    let mut rx = app().player().state();
+    let mut rx = app().view();
     runtime().spawn(async move {
         loop {
-            let s = rx.borrow_and_update().clone();
+            let sonora_core::View { state: s, device } = rx.borrow_and_update().clone();
             let v = PlayerView {
                 playing: s.playing,
                 loading: s.loading,
@@ -609,7 +615,8 @@ pub fn player_states(sink: StreamSink<PlayerView>) {
                     _ => -1,
                 }),
                 remote: s.remote,
-                small: s.current.as_ref().map_or(0, |i| app().plays_small(&i.song.key) as i32),
+                small: s.current.as_ref().filter(|_| device.is_empty()).map_or(0, |i| app().plays_small(&i.song.key) as i32),
+                device,
                 error: s.error,
             };
             if sink.add(v).is_err() || rx.changed().await.is_err() {
@@ -625,72 +632,79 @@ pub struct QueueItem {
 }
 
 pub fn queue() -> Vec<QueueItem> {
-    app().player().queue().iter().map(|i| QueueItem { uid: i.uid as i64, song: view(&i.song) }).collect()
+    app().shown_queue().iter().map(|i| QueueItem { uid: i.uid as i64, song: view(&i.song) }).collect()
 }
 
 /// Audiobooks continue where they stopped when `at_ms` is not given.
 #[frb(sync)]
 pub fn play(keys: Vec<String>, index: u32, at_ms: Option<i32>) {
-    app().play(&keys, index as usize, at_ms.map(i64::from));
+    app().start(&keys, index as usize, at_ms.map(i64::from));
 }
 
 #[frb(sync)]
 pub fn enqueue(keys: Vec<String>, next: bool) {
-    app().player().enqueue(keys.iter().filter_map(|k| app().song(k).filter(|s| app().is_available(s))).collect(), next);
+    app().enqueue(&keys, next);
 }
 
 #[frb(sync)]
 pub fn queue_remove(uid: i64) {
-    app().player().remove(uid as u64);
+    app().press(json!({"action": "remove", "uid": uid}));
 }
 
 #[frb(sync)]
 pub fn queue_move(uid: i64, to: u32) {
-    app().player().move_to(uid as u64, to as usize);
+    app().press(json!({"action": "move", "uid": uid, "to": to}));
 }
 
 #[frb(sync)]
 pub fn queue_jump(uid: i64) {
-    app().player().jump(uid as u64);
+    app().press(json!({"action": "jump", "uid": uid}));
 }
 
 #[frb(sync)]
 pub fn set_playing(on: bool) {
+    app().press(json!({"action": if on { "resume" } else { "pause" }}));
+}
+
+/// Pauses or resumes this device's own player, also while another device is controlled.
+#[frb(sync)]
+pub fn set_playing_here(on: bool) {
     app().player().set_playing(on);
 }
 
 #[frb(sync)]
 pub fn next_song() {
-    app().player().next();
+    app().press(json!({"action": "next"}));
 }
 
 #[frb(sync)]
 pub fn previous_song() {
-    app().player().previous();
+    app().press(json!({"action": "previous"}));
 }
 
 #[frb(sync)]
 pub fn seek(ms: i32) {
-    app().player().seek(ms as i64);
+    app().press(json!({"action": "seek", "positionMs": ms.max(0)}));
 }
 
 #[frb(sync)]
 pub fn set_volume(volume: f64) {
-    app().player().set_volume(volume as f32);
+    app().press(json!({"action": "volume", "volume": volume}));
 }
 
 #[frb(sync)]
 pub fn set_shuffle(on: bool) {
-    app().player().set_shuffle(on);
+    app().press(json!({"action": "shuffle", "on": on}));
 }
 
 #[frb(sync)]
 pub fn set_repeat(mode: RepeatMode) {
-    app().player().set_repeat(match mode {
+    let mode = match mode {
         RepeatMode::Off => Repeat::Off,
         RepeatMode::All => Repeat::All,
         RepeatMode::One => Repeat::One,
-    });
+    };
+    app().press(json!({"action": "repeat", "mode": mode}));
 }
 
 /// How the sound is shaped.
@@ -716,6 +730,12 @@ pub fn set_sound(sound: SoundView) -> Result<()> {
     app().set_sound(Sound { crossfade: sound.crossfade.clamp(0.0, 12.0), level: sound.level, bands, speed: sound.speed.clamp(0.5, 3.5) })
 }
 
+/// Speed of audiobooks and podcasts, on the device that is controlled or else here.
+#[frb(sync)]
+pub fn set_speed(speed: f64) {
+    app().press(json!({"action": "speed", "speed": speed}));
+}
+
 /// Middle of each equaliser band in Hz.
 #[frb(sync)]
 pub fn equalizer_bands() -> Vec<i32> {
@@ -725,13 +745,13 @@ pub fn equalizer_bands() -> Vec<i32> {
 /// Stops the music after some minutes. Without minutes, the timer is turned off.
 #[frb(sync)]
 pub fn set_sleep(minutes: Option<u32>) {
-    app().player().set_sleep(minutes.map(|m| Sleep::At(Instant::now() + Duration::from_secs(m as u64 * 60))));
+    app().press(json!({"action": "sleep", "minutes": minutes}));
 }
 
 /// Stops the music at the end of the chapter, or of the song when it has no chapters.
 #[frb(sync)]
 pub fn sleep_at_end() {
-    app().sleep_at_end();
+    app().press(json!({"action": "sleep_at_end"}));
 }
 
 pub struct Progress {
@@ -790,6 +810,7 @@ pub async fn add_speaker(address: String) -> Result<()> {
 
 /// Moves the music to a speaker.
 pub async fn use_speaker(id: String, password: Option<String>) -> Result<()> {
+    app().control(None)?;
     run(async move { app().use_speaker(&id, password.as_deref()).await }).await
 }
 
@@ -819,6 +840,10 @@ pub struct DeviceView {
     pub name: String,
     pub kind: String,
     pub this_device: bool,
+    /// This app is its remote control now.
+    pub controlled: bool,
+    /// It lets other devices control it, and knows how.
+    pub controllable: bool,
     pub playing: bool,
     pub title: String,
     pub artist: String,
@@ -838,17 +863,40 @@ pub fn devices() -> Vec<DeviceView> {
             name: d.name,
             kind: d.kind,
             this_device: d.this,
+            controlled: d.controlled,
+            controllable: d.controllable,
         })
         .collect()
 }
 
+/// Makes this app the remote control of another device, or without one shows its own player again.
+pub fn control(device: Option<String>) -> Result<()> {
+    app().control(device.as_deref())
+}
+
+/// Moves the music that is shown to another device, and controls it there.
 pub fn transfer(device: String) -> Result<()> {
     app().transfer(&device)
 }
 
+/// Moves the music of another device to this one.
+pub fn take_playback(device: String) -> Result<()> {
+    app().take(&device)
+}
+
+/// Whether the person's other devices may control this one.
+#[frb(sync)]
+pub fn controllable() -> bool {
+    app().controllable()
+}
+
+pub fn set_controllable(on: bool) -> Result<()> {
+    app().set_controllable(on)
+}
+
 /// `action` is pause, resume, next or previous.
 pub fn control_device(device: String, action: String) -> Result<()> {
-    app().send_command(&device, serde_json::json!({ "action": action }))
+    app().send_command(&device, json!({ "action": action }))
 }
 
 // ---- Updates ----

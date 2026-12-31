@@ -45,12 +45,11 @@ class _SpeedPicker extends StatefulWidget {
 }
 
 class _SpeedPickerState extends State<_SpeedPicker> {
-  double _speed = core.sound().speed;
+  double _speed = (store.player.value?.device ?? '').isEmpty ? core.sound().speed : store.player.value!.speed;
 
   void _set(double v) {
     setState(() => _speed = v);
-    final s = core.sound();
-    attempt(() => core.setSound(sound: core.SoundView(crossfade: s.crossfade, level: s.level, bands: s.bands, speed: v)));
+    core.setSpeed(speed: v);
   }
 
   @override

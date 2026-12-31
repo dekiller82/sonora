@@ -269,17 +269,30 @@ impl Player {
 
     /// Puts back an earlier queue without playing it. Each song comes with its place before shuffling.
     pub fn restore(&self, songs: Vec<(Arc<Song>, u64)>, index: usize, at_ms: i64, shuffle: bool, repeat: Repeat) {
-        let uid = {
+        if let Some(uid) = self.fill_queue(songs, index, shuffle, repeat) {
+            self.interrupt(Cmd::Restore { uid, at_ms });
+        }
+    }
+
+    /// Goes on with the queue of another device. Each song comes with its place before shuffling.
+    pub fn take_over(&self, songs: Vec<(Arc<Song>, u64)>, index: usize, at_ms: i64, shuffle: bool, repeat: Repeat) {
+        if let Some(uid) = self.fill_queue(songs, index, shuffle, repeat) {
+            self.shared.paused.store(false, Relaxed);
+            self.load(uid, at_ms);
+        }
+    }
+
+    fn fill_queue(&self, songs: Vec<(Arc<Song>, u64)>, index: usize, shuffle: bool, repeat: Repeat) -> Option<u64> {
+        {
             let mut q = lock(&self.queue);
-            let Some(uid) = songs.get(index).map(|s| q.next_uid + 1 + s.1) else { return };
+            let uid = songs.get(index).map(|s| q.next_uid + 1 + s.1)?;
             let first = q.next_uid + 1;
             q.next_uid = first + songs.iter().map(|s| s.1).max().unwrap_or(0);
             q.items = songs.into_iter().map(|(song, place)| Item { uid: first + place, song }).collect();
             (q.index, q.shuffle, q.repeat) = (index, shuffle, repeat);
             q.rev += 1;
-            uid
-        };
-        self.interrupt(Cmd::Restore { uid, at_ms });
+            Some(uid)
+        }
     }
 
     pub fn enqueue(&self, songs: Vec<Arc<Song>>, next: bool) {

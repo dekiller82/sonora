@@ -1,3 +1,6 @@
+mod connect;
+pub use connect::{Device, View};
+
 use crate::cache::{self, Cache};
 use crate::downloads;
 use crate::library::{self, Filter, Song, Source};
@@ -34,15 +37,8 @@ pub enum Event {
     UserData,
     Downloads,
     Devices,
-}
-
-#[derive(Clone, Debug)]
-pub struct Device {
-    pub id: String,
-    pub name: String,
-    pub kind: String,
-    pub this: bool,
-    pub state: Value,
+    /// Another device started music on this one.
+    Sent,
 }
 
 #[derive(Clone, Debug)]
@@ -64,6 +60,8 @@ struct Settings {
     output: Option<String>,
     sound: Sound,
     autoplay: bool,
+    /// Whether the person's other devices may control this one.
+    controllable: bool,
     /// Whether the app may look for new versions online. Unset until the person answers.
     check_updates: Option<bool>,
     /// Whether the app may find its servers over the public network when it is not at home. Unset until the person answers.
@@ -84,7 +82,7 @@ pub struct Quality {
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { device_id: String::new(), output: None, sound: Sound::default(), autoplay: true, check_updates: None, away: None, quality: Quality::default(), song_cache: None }
+        Self { device_id: String::new(), output: None, sound: Sound::default(), autoplay: true, controllable: true, check_updates: None, away: None, quality: Quality::default(), song_cache: None }
     }
 }
 
@@ -156,6 +154,7 @@ pub struct Sonora {
     pub(crate) queue: downloads::Queue,
     events: broadcast::Sender<Event>,
     player: std::sync::OnceLock<Player>,
+    connect: connect::Connect,
     pub(crate) home: Home,
     pub(crate) rt: tokio::runtime::Handle,
     metered: std::sync::atomic::AtomicBool,
@@ -211,6 +210,7 @@ impl Sonora {
             queue: downloads::Queue::open(dir, device_kind == "phone"),
             events: broadcast::channel(64).0,
             player: Default::default(),
+            connect: Default::default(),
             home: Default::default(),
             metered: Default::default(),
             joining: Default::default(),
@@ -246,6 +246,7 @@ impl Sonora {
         }));
         tokio::spawn(downloads::run(Arc::downgrade(&app)));
         tokio::spawn(report_state(Arc::downgrade(&app)));
+        tokio::spawn(connect::show(Arc::downgrade(&app)));
         Ok(app)
     }
 
@@ -1152,59 +1153,6 @@ impl Sonora {
         self.player().set_sound(sound);
         Ok(())
     }
-
-    // ---- Other devices ----
-
-    pub fn devices(&self) -> Vec<Device> {
-        let mut out: Vec<Device> = vec![];
-        for l in self.links.read().unwrap().iter() {
-            for d in l.devices.lock().unwrap().iter() {
-                if !out.iter().any(|o| o.id == d.id) {
-                    out.push(d.clone());
-                }
-            }
-        }
-        out
-    }
-
-    /// Sends a command to another device through a server that both use.
-    pub fn send_command(&self, device: &str, command: Value) -> Result<()> {
-        for l in self.links.read().unwrap().iter() {
-            if l.devices.lock().unwrap().iter().any(|d| d.id == device) {
-                l.outgoing.try_send(json!({"type": "command", "to": device, "command": command}))?;
-                return Ok(());
-            }
-        }
-        bail!("This device is no longer online.")
-    }
-
-    /// Moves what plays here to another device.
-    pub fn transfer(&self, device: &str) -> Result<()> {
-        let s = self.player().state().borrow().clone();
-        // Long queues are cut to the part around the current song, to keep the message small.
-        let from = s.index.saturating_sub(20);
-        let keys: Vec<_> = self.player().queue().into_iter().skip(from).take(500).map(|i| i.song.key.clone()).collect();
-        self.send_command(device, json!({"action": "play", "keys": keys, "index": s.index - from, "positionMs": s.position_ms}))?;
-        self.player().set_playing(false);
-        Ok(())
-    }
-
-    fn obey(&self, c: &Value) {
-        let p = self.player();
-        match c["action"].as_str().unwrap_or_default() {
-            "play" => {
-                let keys: Vec<String> = serde_json::from_value(c["keys"].clone()).unwrap_or_default();
-                self.play(&keys, c["index"].as_u64().unwrap_or(0) as usize, c["positionMs"].as_i64());
-            }
-            "pause" => p.set_playing(false),
-            "resume" => p.set_playing(true),
-            "next" => p.next(),
-            "previous" => p.previous(),
-            "seek" => p.seek(c["positionMs"].as_i64().unwrap_or(0)),
-            "volume" => p.set_volume(c["volume"].as_f64().unwrap_or(1.0) as f32),
-            other => tracing::warn!("unknown command {other}"),
-        }
-    }
 }
 
 /// Keeps a live connection to one server: fetches changes and passes messages between devices.
@@ -1231,6 +1179,7 @@ async fn link_loop(app: Weak<Sonora>, s: Arc<Server>, devices: Arc<Mutex<Vec<Dev
             app.hide_later(&s);
         }
         app.emit(Event::Servers);
+        app.refresh();
         app.emit(Event::Devices);
         drop(app);
         tokio::select! {
@@ -1286,7 +1235,7 @@ async fn link(
         let id = app.settings.lock().unwrap().device_id.clone();
         let hello = json!({"type": "hello", "device": {"id": id, "name": app.device_name, "kind": app.device_kind}});
         ws.send(Message::text(hello.to_string())).await?;
-        ws.send(Message::text(json!({"type": "state", "state": state_json(&app)}).to_string())).await?;
+        ws.send(Message::text(json!({"type": "state", "state": app.state_json()}).to_string())).await?;
         id
     };
     // After the link is up, so that no change can slip in between.
@@ -1309,14 +1258,24 @@ async fn link(
                 match v["type"].as_str().unwrap_or_default() {
                     "library" => sync(app, s).await?,
                     "devices" => {
+                        let now = std::time::Instant::now();
                         let list = v["devices"].as_array().into_iter().flatten().map(|d| {
                             let text = |k: &str| d[k].as_str().unwrap_or_default().to_owned();
-                            Device { id: text("id"), name: text("name"), kind: text("kind"), this: d["id"] == me.as_str(), state: d["state"].clone() }
+                            // Older servers do not tell the age, and then the clocks of both devices have to agree.
+                            let age = d["ageMs"].as_i64().unwrap_or_else(|| now_ms() - d["state"]["at"].as_i64().unwrap_or(i64::MAX)).max(0);
+                            Device {
+                                id: text("id"), name: text("name"), kind: text("kind"), this: d["id"] == me.as_str(), controlled: false,
+                                controllable: d["state"]["controllable"] == true, state: d["state"].clone(),
+                                seen: now.checked_sub(Duration::from_millis(age as u64)).unwrap_or(now),
+                            }
                         }).collect();
                         *devices.lock().unwrap() = list;
-                        if let Some(app) = app.upgrade() { app.emit(Event::Devices) }
+                        if let Some(app) = app.upgrade() {
+                            app.refresh();
+                            app.emit(Event::Devices);
+                        }
                     }
-                    "command" => if let Some(app) = app.upgrade() { app.obey(&v["command"]) },
+                    "command" => if let Some(app) = app.upgrade() { app.obey(v["from"].as_str().unwrap_or_default(), &v["command"]) },
                     _ => {}
                 }
             }
@@ -1328,16 +1287,6 @@ async fn link(
     }
 }
 
-fn state_json(app: &Sonora) -> Value {
-    let s = app.player().state().borrow().clone();
-    match &s.current {
-        Some(i) => json!({"playing": s.playing, "key": i.song.key, "title": i.song.track().title, "artist": i.song.track().artist,
-            "positionMs": s.position_ms, "durationMs": s.duration_ms, "at": now_ms(), "volume": s.volume}),
-        None => json!({"playing": false, "volume": s.volume}),
-    }
-}
-
-/// Tells other devices what plays here, and saves audiobook positions.
 /// Marks a song in a playlist that the playlist's own server does not have.
 const ELSEWHERE: &str = "key:";
 
@@ -1347,9 +1296,10 @@ fn playlist_body(name: Option<String>, items: Option<Vec<String>>, sharing: Opti
     json!({"name": name, "sharing": sharing, "tracks": tracks, "items": items})
 }
 
+/// Tells other devices what plays here, and saves audiobook positions.
 async fn report_state(app: Weak<Sonora>) {
     let Some(mut rx) = app.upgrade().map(|a| a.player().state()) else { return };
-    let (mut last, mut expected, mut saved_at) = (None, 0i64, 0i64);
+    let (mut last, mut told, mut saved_at) = (None, (0i64, 0i64), 0i64);
     let (mut kept, mut kept_at) = (None, 0i64);
     while rx.changed().await.is_ok() {
         let s = rx.borrow_and_update().clone();
@@ -1360,18 +1310,15 @@ async fn report_state(app: Weak<Sonora>) {
             (kept, kept_at) = (Some(queue), now_ms());
             app.save_queue(&s);
         }
-        let what = (s.playing, s.current.as_ref().map(|i| i.uid), s.volume.to_bits());
+        let what = (s.playing, s.current.as_ref().map(|i| i.uid), s.volume.to_bits(), queue, s.sleep, s.speed.to_bits(), s.error.is_some());
         let now = now_ms();
         // While a song simply plays on, other devices can work out the position themselves.
-        let jumped = (s.position_ms - expected - if s.playing { now } else { 0 }).abs() > 1500;
+        let expected = told.0 + if s.playing { ((now - told.1) as f64 * s.speed) as i64 } else { 0 };
         let changed = last != Some(what);
-        if (changed || jumped) && !s.loading {
-            expected = s.position_ms - if s.playing { now } else { 0 };
+        if (changed || (s.position_ms - expected).abs() > 1500) && !s.loading {
+            told = (s.position_ms, now);
             last = Some(what);
-            let msg = json!({"type": "state", "state": state_json(&app)});
-            for l in app.links.read().unwrap().iter() {
-                let _ = l.outgoing.try_send(msg.clone());
-            }
+            app.tell_state();
         }
         if let Some(i) = s.current.filter(|i| i.song.sources[0].audiobook)
             && !s.loading && (now - saved_at > 15_000 || (changed && !s.playing)) {
