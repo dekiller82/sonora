@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["media", "update", "server", "core", "speakers", "trust", "client/rust"]
+members = ["away", "media", "update", "server", "core", "speakers", "trust", "client/rust"]
 
 [workspace.package]
 version = "0.1.0"

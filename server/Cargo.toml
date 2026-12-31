@@ -6,6 +6,7 @@ edition.workspace = true
 [dependencies]
 sonora-media = { path = "../media" }
 sonora-update = { path = "../update" }
+sonora-away = { path = "../away" }
 sonora-trust = { path = "../trust" }
 anyhow = "1.0.105"
 argon2 = "0.6.0"

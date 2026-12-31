@@ -1,6 +1,8 @@
 //! The server's port. Apps and browsers use it encrypted. Without encryption it only serves this computer itself,
 //! song links for speakers, which cannot do better, and a pointer to the encrypted page.
 
+use crate::api::hash_token;
+use crate::{App, away};
 use axum::extract::connect_info::Connected;
 use axum::extract::{ConnectInfo, Request};
 use axum::http::{Method, StatusCode, header};
@@ -18,15 +20,26 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{Semaphore, mpsc};
 use tokio_rustls::{TlsAcceptor, server::TlsStream};
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct Peer {
     pub addr: SocketAddr,
     pub encrypted: bool,
+    /// Who it is, on a connection from elsewhere. At home this is not known before the request.
+    pub away: Option<Guest>,
+}
+
+#[derive(Clone, Debug)]
+pub enum Guest {
+    /// A signed-in device, by the hash of its token.
+    Device(Arc<str>),
+    /// Someone with an invitation or a recovery code, who can only use that.
+    Invited,
 }
 
 pub enum Io {
     Plain(TcpStream),
     Tls(Box<TlsStream<TcpStream>>),
+    Away(Box<TlsStream<crate::away::Stream>>),
 }
 
 pub struct Door {
@@ -35,10 +48,11 @@ pub struct Door {
 }
 
 impl Door {
-    pub fn new(listener: TcpListener, tls: rustls::ServerConfig) -> io::Result<Self> {
+    pub fn new(listener: TcpListener, tls: rustls::ServerConfig, app: Arc<App>) -> io::Result<Self> {
         let at = listener.local_addr()?;
         let (tx, ready) = mpsc::channel(64);
         let acceptor = TlsAcceptor::from(Arc::new(tls));
+        tokio::spawn(away::run(app, acceptor.clone(), tx.clone()));
         // Greeting happens outside the queue, so a slow or silent visitor holds up nobody else.
         let turns = Arc::new(Semaphore::new(256));
         tokio::spawn(async move {
@@ -65,7 +79,7 @@ impl Door {
                     });
                     if let Ok(Ok(io)) = greeted.await {
                         let encrypted = matches!(io, Io::Tls(_));
-                        let _ = tx.send((io, Peer { addr, encrypted })).await;
+                        let _ = tx.send((io, Peer { addr, encrypted, away: None })).await;
                     }
                     drop(turn);
                 });
@@ -87,18 +101,33 @@ impl Listener for Door {
     }
 
     fn local_addr(&self) -> io::Result<Peer> {
-        Ok(Peer { addr: self.at, encrypted: true })
+        Ok(Peer { addr: self.at, encrypted: true, away: None })
     }
 }
 
 impl Connected<IncomingStream<'_, Door>> for Peer {
     fn connect_info(s: IncomingStream<'_, Door>) -> Self {
-        *s.remote_addr()
+        s.remote_addr().clone()
     }
 }
 
 /// Keeps passwords, tokens and everything else off unencrypted connections from other devices.
 pub async fn guard(ConnectInfo(peer): ConnectInfo<Peer>, req: Request, next: Next) -> Response {
+    if let Some(who) = &peer.away {
+        // From elsewhere, a password is never enough: signing in takes a device that is known, or an invitation.
+        let ok = match (who, req.uri().path()) {
+            (_, "/api/v1/server") => true,
+            (Guest::Invited, path) => path == "/api/v1/join",
+            (Guest::Device(own), path) => {
+                let token = req.headers().get(header::AUTHORIZATION).and_then(|v| v.to_str().ok()).and_then(|v| v.strip_prefix("Bearer "));
+                path.starts_with("/api/v1/") && token.is_some_and(|t| *hash_token(t) == **own)
+            }
+        };
+        if !ok {
+            return (StatusCode::UNAUTHORIZED, axum::Json(serde_json::json!({"error": "Please sign in again."}))).into_response();
+        }
+        return next.run(req).await;
+    }
     if peer.encrypted || peer.addr.ip().to_canonical().is_loopback() {
         return next.run(req).await;
     }
@@ -119,6 +148,7 @@ macro_rules! each {
         match $s.get_mut() {
             Io::Plain(s) => { let $io = Pin::new(s); $e }
             Io::Tls(s) => { let $io = Pin::new(s.as_mut()); $e }
+            Io::Away(s) => { let $io = Pin::new(s.as_mut()); $e }
         }
     };
 }

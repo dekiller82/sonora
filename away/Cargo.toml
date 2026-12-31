@@ -1,0 +1,23 @@
+[package]
+name = "sonora-away"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+sonora-trust = { path = "../trust" }
+anyhow = "1.0.105"
+futures-util = "0.3.34"
+hex = "0.4.3"
+if-addrs = "0.16.0"
+mainline = "8.0.1"
+quinn = { version = "0.11.12", default-features = false, features = ["runtime-tokio", "rustls-ring"] }
+rand = "0.10.5"
+ring = "0.17.14"
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+socket2 = "0.6.1"
+tokio = { version = "1.55.1", features = ["full"] }
+tracing = "0.1.45"
+
+[dev-dependencies]
+tracing-subscriber = "0.3.24"

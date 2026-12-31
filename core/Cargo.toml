@@ -6,6 +6,7 @@ edition.workspace = true
 [dependencies]
 sonora-media = { path = "../media" }
 sonora-update = { path = "../update" }
+sonora-away = { path = "../away" }
 sonora-trust = { path = "../trust" }
 sonora-speakers = { path = "../speakers" }
 anyhow = "1.0.105"
@@ -26,3 +27,7 @@ bytes = "1.12.2"
 rustls = { version = "0.23.49", default-features = false, features = ["ring", "std", "tls12"] }
 webpki-roots = "1.0.12"
 reqwest = { version = "0.13.6", default-features = false, features = ["rustls-no-provider", "json", "stream", "gzip", "query"] }
+
+[dev-dependencies]
+mainline = "8.0.1"
+tracing-subscriber = { version = "0.3.24", features = ["env-filter"] }

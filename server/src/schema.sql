@@ -87,3 +87,19 @@ CREATE TABLE IF NOT EXISTS episode_plays(
   id TEXT NOT NULL, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   episode_id TEXT NOT NULL REFERENCES episodes(id) ON DELETE CASCADE,
   at INTEGER NOT NULL, ms INTEGER NOT NULL, device TEXT NOT NULL, PRIMARY KEY(user_id, id));
+
+-- What each app needs to find and enter this server from elsewhere.
+CREATE TABLE IF NOT EXISTS doors(
+  token_hash TEXT PRIMARY KEY REFERENCES sessions(token_hash) ON DELETE CASCADE,
+  door TEXT NOT NULL
+) WITHOUT ROWID;
+
+-- One code per user, for when no signed-in device is near.
+CREATE TABLE IF NOT EXISTS recovery(
+  user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+  code_hash TEXT NOT NULL,
+  door TEXT NOT NULL,
+  made INTEGER NOT NULL,
+  -- The device that made it. When that one is signed out, the code ends too.
+  maker TEXT NOT NULL
+);

@@ -61,6 +61,8 @@ struct Settings {
     autoplay: bool,
     /// Whether the app may look for new versions online. Unset until the person answers.
     check_updates: Option<bool>,
+    /// Whether the app may find its servers over the public network when it is not at home. Unset until the person answers.
+    away: Option<bool>,
     #[serde(flatten)]
     quality: Quality,
 }
@@ -75,7 +77,7 @@ pub struct Quality {
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { device_id: String::new(), output: None, sound: Sound::default(), autoplay: true, check_updates: None, quality: Quality::default() }
+        Self { device_id: String::new(), output: None, sound: Sound::default(), autoplay: true, check_updates: None, away: None, quality: Quality::default() }
     }
 }
 
@@ -122,6 +124,8 @@ pub struct Sonora {
     pub(crate) home: Home,
     pub(crate) rt: tokio::runtime::Handle,
     metered: std::sync::atomic::AtomicBool,
+    /// Goes up when this device changed networks.
+    network: tokio::sync::watch::Sender<u64>,
     /// Songs that were opened as a small copy.
     small: Mutex<HashMap<String, u32>>,
 }
@@ -170,6 +174,7 @@ impl Sonora {
             player: Default::default(),
             home: Default::default(),
             metered: Default::default(),
+            network: tokio::sync::watch::channel(0).0,
             small: Default::default(),
             rt: tokio::runtime::Handle::current(),
         });
@@ -190,10 +195,16 @@ impl Sonora {
         player.set_sound(app.settings.lock().unwrap().sound.clone());
         let _ = app.player.set(player);
         for c in configs {
-            app.connect(Arc::new(Server::new(c, &app.dir)?));
+            app.connect(Arc::new(Server::new(c, &app.dir, app.away() == Some(true))?));
         }
         app.rebuild();
         app.restore_queue();
+        let me = Arc::downgrade(&app);
+        tokio::spawn(crate::way::watch_network(move || {
+            let Some(app) = me.upgrade() else { return };
+            app.servers().iter().for_each(|s| s.network_changed());
+            app.network.send_modify(|n| *n += 1);
+        }));
         tokio::spawn(download_loop(Arc::downgrade(&app)));
         tokio::spawn(report_state(Arc::downgrade(&app)));
         Ok(app)
@@ -260,13 +271,18 @@ impl Sonora {
     /// `pin` is the key from [`Self::server_info`], once the person agreed that it is the right one.
     pub async fn add_server(self: &Arc<Self>, address: &str, pin: &str, username: &str, password: &str) -> Result<()> {
         let config = server::sign_in(address, pin, username, password, &self.device_name).await?;
-        self.signed_in(config).await
+        self.signed_in(config, false).await
     }
 
     /// Signs in with a QR code's link, without a password.
     pub async fn join(self: &Arc<Self>, link: &str) -> Result<()> {
         let config = server::join(link, &self.device_name).await?;
-        self.signed_in(config).await
+        // The link and what the app says about it count as the answer.
+        if self.away().is_none() && server::read_link(link).is_some_and(|l| l.door.is_some()) {
+            self.set_away(true)?;
+        }
+        let away = server::read_link(link).is_some_and(|l| l.door.is_some());
+        self.signed_in(config, away).await
     }
 
     /// Shows a code for a signed-in device to scan. Then [`Self::wait_for_approval`] signs this one in.
@@ -278,7 +294,7 @@ impl Sonora {
     pub async fn wait_for_approval(self: &Arc<Self>, w: &server::Waiting) -> Result<()> {
         for _ in 0..150 {
             if let Some(config) = w.ask().await? {
-                return self.signed_in(config).await;
+                return self.signed_in(config, false).await;
             }
             tokio::time::sleep(Duration::from_secs(2)).await;
         }
@@ -301,7 +317,8 @@ impl Sonora {
         Ok(())
     }
 
-    async fn signed_in(self: &Arc<Self>, config: Config) -> Result<()> {
+    /// `away` says that the server can be reached from elsewhere, before it could tell so itself.
+    async fn signed_in(self: &Arc<Self>, config: Config, away: bool) -> Result<()> {
         // A server must not take the place of another one by using its id.
         if let Ok(old) = self.server(&config.id)
             && old.config.pin.is_some() && old.config.pin != config.pin
@@ -310,8 +327,16 @@ impl Sonora {
         }
         self.unlink(&config.id); // signing in again replaces the old entry
         let _ = std::fs::remove_file(self.dir.join("servers").join(&config.id).join("address.json"));
-        let s = Arc::new(Server::new(config, &self.dir)?);
-        s.sync().await?;
+        let s = Arc::new(Server::new(config, &self.dir, self.away() == Some(true))?);
+        if away {
+            s.user.write().unwrap().away = true;
+            s.allow_away(self.away() == Some(true));
+            // The code is used up, so the sign-in must be kept. The library comes when the server has left word for
+            // this new device, which takes a few seconds.
+        } else {
+            s.sync().await?;
+        }
+        s.allow_away(self.away() == Some(true));
         self.connect(s);
         self.save_servers()?;
         self.rebuild();
@@ -585,6 +610,17 @@ impl Sonora {
     pub fn set_autoplay(&self, on: bool) -> Result<()> {
         let mut s = self.settings.lock().unwrap();
         s.autoplay = on;
+        Ok(write_atomic(&self.dir.join("settings.json"), &serde_json::to_vec(&*s)?)?)
+    }
+
+    pub fn away(&self) -> Option<bool> {
+        self.settings.lock().unwrap().away
+    }
+
+    pub fn set_away(&self, on: bool) -> Result<()> {
+        self.servers().iter().for_each(|s| s.allow_away(on));
+        let mut s = self.settings.lock().unwrap();
+        s.away = Some(on);
         Ok(write_atomic(&self.dir.join("settings.json"), &serde_json::to_vec(&*s)?)?)
     }
 
@@ -962,26 +998,33 @@ impl Sonora {
 /// Keeps a live connection to one server: fetches changes and passes messages between devices.
 async fn link_loop(app: Weak<Sonora>, s: Arc<Server>, devices: Arc<Mutex<Vec<Device>>>, mut rx: tokio::sync::mpsc::Receiver<Value>) {
     let mut wait = Duration::from_secs(1);
+    let Some(mut network) = app.upgrade().map(|a| a.network.subscribe()) else { return };
     loop {
         let r = link(&app, &s, &devices, &mut rx, &mut wait).await;
         let Some(app) = app.upgrade() else { return };
-        *s.problem.write().unwrap() = r.err().map_or_else(|| "The connection was lost.".into(), |e| e.to_string());
+        *s.problem.write().unwrap() = r.err().map_or_else(|| "The connection was lost.".into(), |e| s.explain(e).to_string());
         devices.lock().unwrap().clear();
         app.emit(Event::Servers);
         app.emit(Event::Devices);
         drop(app);
-        tokio::time::sleep(wait).await;
-        if s.find_again().await {
-            wait = Duration::from_secs(1);
-            continue;
+        tokio::select! {
+            _ = tokio::time::sleep(wait) => {}
+            _ = network.changed() => {
+                wait = Duration::from_secs(1);
+                continue;
+            }
         }
         wait = (wait * 2).min(Duration::from_secs(60));
     }
 }
 
 async fn sync(app: &Weak<Sonora>, s: &Server) -> Result<()> {
+    let before = s.user.read().unwrap().away;
     let changed = s.sync().await?;
     if let Some(app) = app.upgrade() {
+        if s.user.read().unwrap().away != before {
+            s.allow_away(app.away() == Some(true));
+        }
         if changed {
             app.rebuild();
         }

@@ -37,7 +37,12 @@ fn spawn(dir: &Path, port: u16) -> Child {
         .expect("build the server first: cargo build -p sonora-server")
 }
 
+fn show() {
+    let _ = tracing_subscriber::fmt().with_env_filter("sonora_core::server=debug").with_test_writer().try_init();
+}
+
 async fn host(name: &str, files: &[(&str, &str)]) -> Host {
+    show();
     let dir = std::env::temp_dir().join(format!("sonora-test-{name}-{}", sonora_core::random_id()));
     let music = dir.join("music");
     std::fs::create_dir_all(&music).unwrap();

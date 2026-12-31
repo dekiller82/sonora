@@ -1,4 +1,4 @@
-use crate::{App, db::next_rev, door, hub::Device, lookup, now_ms, invite, network, podcasts, random_hex, scan, small, update};
+use crate::{App, away, db::next_rev, door, hub::Device, lookup, now_ms, invite, network, podcasts, random_hex, scan, small, update};
 use argon2::Argon2;
 use argon2::password_hash::{PasswordHasher, PasswordVerifier, phc::PasswordHash};
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
@@ -170,6 +170,14 @@ pub fn new_session(c: &Connection, user: i64, device: &str) -> rusqlite::Result<
     Ok(token)
 }
 
+/// What an app gets when it signs in. Browsers only need the token.
+pub fn signed_in(c: &Connection, user: i64, device: &str) -> rusqlite::Result<Value> {
+    let token = new_session(c, user, device)?;
+    let door = away::new_door(c, &hash_token(&token))?;
+    let name: String = c.query_row("SELECT name FROM users WHERE id=?", [user], |r| r.get(0))?;
+    Ok(json!({"token": token, "username": name, "door": door}))
+}
+
 fn has_users(c: &Connection) -> rusqlite::Result<bool> {
     c.query_row("SELECT EXISTS(SELECT 1 FROM users)", [], |r| r.get(0))
 }
@@ -194,6 +202,9 @@ struct Login {
     password: String,
     #[serde(default)]
     device: String,
+    /// Set by apps, which can also connect from elsewhere.
+    #[serde(default)]
+    app: bool,
     #[serde(default)]
     server_name: String,
 }
@@ -229,14 +240,15 @@ async fn setup(State(app): S, peer: Option<Extension<ConnectInfo<door::Peer>>>, 
             return Err(ApiError(StatusCode::CONFLICT, "This server is already set up. Sign in instead.".into()));
         }
         tx.execute("INSERT INTO users(name,pass,admin,created) VALUES(?,?,1,?)", params![name, hash, now_ms()])?;
-        let t = new_session(&tx, tx.last_insert_rowid(), &b.device)?;
+        let id = tx.last_insert_rowid();
+        let t = if b.app { signed_in(&tx, id, &b.device)? } else { json!({"token": new_session(&tx, id, &b.device)?}) };
         tx.commit()?;
         t
     };
     if !b.server_name.trim().is_empty() {
         app.db.set_setting("name", b.server_name.trim())?;
     }
-    Ok(Json(json!({"token": token})))
+    Ok(Json(token))
 }
 
 async fn login(State(app): S, Json(b): Json<Login>) -> Res {
@@ -262,8 +274,8 @@ async fn login(State(app): S, Json(b): Json<Login>) -> Res {
         return Err(ApiError(StatusCode::UNAUTHORIZED, "Wrong user name or password.".into()));
     }
     app.logins.lock().unwrap().remove(&key);
-    let token = new_session(&app.db.lock(), id, &b.device)?;
-    Ok(Json(json!({"token": token})))
+    let c = app.db.lock();
+    Ok(Json(if b.app { signed_in(&c, id, &b.device)? } else { json!({"token": new_session(&c, id, &b.device)?}) }))
 }
 
 async fn logout(State(app): S, u: User) -> Res<StatusCode> {
@@ -291,6 +303,7 @@ async fn change_password(State(app): S, u: User, Json(b): Json<NewPassword>) -> 
     let c = app.db.lock();
     c.execute("UPDATE users SET pass=? WHERE id=?", params![hash, u.id])?;
     c.execute("DELETE FROM sessions WHERE user_id=? AND token_hash<>?", params![u.id, u.token_hash])?;
+    c.execute("DELETE FROM recovery WHERE user_id=?", [u.id])?;
     app.invites.drop_user(u.id);
     app.hub.drop_user(u.id);
     Ok(StatusCode::NO_CONTENT)
@@ -528,6 +541,7 @@ async fn unlike(State(app): S, u: User, Path(id): Path<String>) -> Res<StatusCod
 
 /// Likes, playlists and listening positions in one request, so an app can start quickly.
 async fn user_data(State(app): S, u: User) -> Res {
+    let away = away::on(&app);
     let c = app.db.lock();
     let likes = c
         .prepare("SELECT track_id,at FROM likes WHERE user_id=?1 UNION ALL SELECT episode_id,at FROM episode_likes WHERE user_id=?1 ORDER BY 2 DESC")?
@@ -556,7 +570,7 @@ async fn user_data(State(app): S, u: User) -> Res {
         playlists.push(json!({"id": id, "name": r.get::<_, String>(1)?, "sharing": r.get::<_, i64>(2)?, "updated": r.get::<_, i64>(3)?,
             "mine": r.get::<_, bool>(4)?, "owner": r.get::<_, String>(5)?, "tracks": tracks, "items": items}));
     }
-    Ok(Json(json!({"mixedPlaylists": true, "likes": likes, "playlists": playlists, "progress": progress})))
+    Ok(Json(json!({"mixedPlaylists": true, "away": away, "likes": likes, "playlists": playlists, "progress": progress})))
 }
 
 /// Marks a song that is not on this server, before its key.
@@ -841,12 +855,13 @@ async fn admin_status(State(app): S, _a: Admin) -> Res {
     )?;
     let scan = app.scan_status.lock().unwrap().clone();
     // Until an administrator answers, none of these go online.
-    let ask = ["lookup", "podcast_directory", "update_check"].iter().any(|k| app.db.setting(k).is_none());
+    let ask = ["away", "lookup", "podcast_directory", "update_check"].iter().any(|k| app.db.setting(k).is_none());
     Ok(Json(json!({
         "name": server_name(&app), "version": env!("CARGO_PKG_VERSION"),
         "tracks": tracks, "durationMs": ms, "bytes": bytes, "devices": app.hub.online(), "scan": scan, "network": network::status(&app),
         "lookup": lookup::status(&app),
         "ask": ask,
+        "away": {"choice": away::choice(&app), "ready": app.away.ready.load(std::sync::atomic::Ordering::Relaxed)},
     })))
 }
 
@@ -854,6 +869,7 @@ async fn admin_status(State(app): S, _a: Admin) -> Res {
 struct Settings {
     name: Option<String>,
     lookup: Option<bool>,
+    away: Option<String>,
 }
 
 async fn admin_settings(State(app): S, _a: Admin, Json(b): Json<Settings>) -> Res<StatusCode> {
@@ -862,6 +878,15 @@ async fn admin_settings(State(app): S, _a: Admin, Json(b): Json<Settings>) -> Re
             return bad("Give the server a name.");
         }
         app.db.set_setting("name", n.trim())?;
+    }
+    if let Some(way) = b.away {
+        if !["direct", "tailscale", "home"].contains(&way.as_str()) {
+            return bad("Choose one of the ways to connect.");
+        }
+        app.db.set_setting("away", &way)?;
+        app.hub.library_changed(); // apps read there whether they may look for this server
+        app.away.changed.notify_waiters();
+        app.away.changed.notify_one();
     }
     if let Some(on) = b.lookup {
         app.db.set_setting("lookup", if on { "1" } else { "0" })?;
@@ -1014,6 +1039,7 @@ async fn edit_user(State(app): S, a: Admin, Path(id): Path<i64>, Json(b): Json<U
         }
         if hash.is_some() {
             tx.execute("DELETE FROM sessions WHERE user_id=? AND token_hash<>?", params![id, a.0.token_hash])?;
+            tx.execute("DELETE FROM recovery WHERE user_id=?", [id])?;
         }
         if let Some(libs) = b.libraries {
             tx.execute("DELETE FROM library_access WHERE user_id=?", [id])?;

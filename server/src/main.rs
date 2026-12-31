@@ -1,4 +1,5 @@
 mod api;
+mod away;
 mod db;
 mod door;
 mod feed;
@@ -32,6 +33,7 @@ pub struct App {
     pub link_key: [u8; 32],
     pub identity: sonora_trust::Identity,
     pub logins: Mutex<HashMap<String, (u32, i64)>>,
+    pub away: away::Away,
     pub invites: invite::Invites,
     pub lookup: lookup::Lookup,
     pub updates: update::Updates,
@@ -55,6 +57,7 @@ impl App {
             link_key: secret(&dir, "link.key")?,
             identity,
             lookup: lookup::Lookup::new(sites)?,
+            away: Default::default(),
             invites: Default::default(),
             dir,
             port,
@@ -162,7 +165,7 @@ async fn serve() -> Result<bool> {
     tokio::spawn(update::run(app.clone()));
     let (stop, stopped) = tokio::sync::oneshot::channel();
     let service = api::router(app.clone()).into_make_service_with_connect_info::<door::Peer>();
-    let server = axum::serve(door::Door::new(listener, app.identity.server()?)?, service).with_graceful_shutdown(async {
+    let server = axum::serve(door::Door::new(listener, app.identity.server()?, app.clone())?, service).with_graceful_shutdown(async {
         let _ = stopped.await;
     });
     let mut server = tokio::spawn(async move { server.await });

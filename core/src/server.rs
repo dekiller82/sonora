@@ -1,12 +1,14 @@
 //! One signed-in server: its address, its part of the library, and requests to it.
 
 use crate::library::{LibraryInfo, Track};
-use crate::{discover, write_atomic};
+use crate::way::Way;
+use crate::write_atomic;
 use anyhow::{Result, anyhow, bail, ensure};
 use reqwest::{Client, Method, Response};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+use sonora_away::Door;
 use sonora_trust::{Pin, Seen};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -24,6 +26,9 @@ pub struct Config {
     /// The server's key, or nothing when it has a public certificate. Sign-ins from before encryption have none.
     #[serde(default)]
     pub pin: Option<String>,
+    /// The secret with which this device finds the server from elsewhere.
+    #[serde(default)]
+    pub door: String,
 }
 
 /// An artist with a picture.
@@ -62,6 +67,9 @@ pub struct UserData {
     /// The server can keep songs from other servers in a playlist.
     #[serde(default, rename = "mixedPlaylists")]
     pub mixed_playlists: bool,
+    /// The server can be reached from elsewhere.
+    #[serde(default)]
+    pub away: bool,
     pub progress: Vec<Progress>,
 }
 
@@ -134,8 +142,8 @@ pub struct Server {
     pub plays: Mutex<Vec<Play>>,
     pub http: Client,
     pub tls: Arc<rustls::ClientConfig>,
-    /// Where the server is now, which can differ from the address it was added with.
-    address: RwLock<String>,
+    /// Leads to the server from anywhere. Servers with a public certificate need none.
+    way: Option<Way>,
     dir: PathBuf,
 }
 
@@ -159,6 +167,8 @@ pub async fn checked(r: Response) -> Result<Response> {
     bail!(msg.unwrap_or_else(|| format!("The server answered with an error ({status}).")))
 }
 
+pub const UNREACHABLE: &str = "The server cannot be reached.";
+
 /// Says why a connection failed, for people.
 pub fn unreachable(e: impl std::error::Error) -> anyhow::Error {
     let mut cause: Option<&dyn std::error::Error> = Some(&e);
@@ -168,7 +178,8 @@ pub fn unreachable(e: impl std::error::Error) -> anyhow::Error {
         }
         cause = c.source();
     }
-    anyhow!("The server cannot be reached.")
+    tracing::debug!("a connection failed: {e:?}");
+    anyhow!(UNREACHABLE)
 }
 
 pub fn client(tls: rustls::ClientConfig) -> Result<Client> {
@@ -196,7 +207,7 @@ pub async fn look(address: &str) -> Result<Info> {
     Ok(i)
 }
 
-async fn info(http: &Client, base: &str) -> Result<Info> {
+pub(crate) async fn info(http: &Client, base: &str) -> Result<Info> {
     let r = checked(http.get(format!("{base}/api/v1/server")).send().await.map_err(unreachable)?).await?;
     let i: Info = r.json().await.map_err(|_| anyhow!("This address does not lead to a Sonora server."))?;
     // The id becomes the name of a folder.
@@ -228,12 +239,13 @@ pub async fn sign_in(address: &str, pin: &str, username: &str, password: &str, d
     let path = if i.setup_required { "setup" } else { "login" };
     let r = http
         .post(format!("{base}/api/v1/{path}"))
-        .json(&json!({"username": username, "password": password, "device": device}))
+        .json(&json!({"username": username, "password": password, "device": device, "app": true}))
         .send()
         .await
         .map_err(unreachable)?;
-    let token = checked(r).await?.json::<Value>().await?["token"].as_str().unwrap_or_default().to_owned();
-    Ok(Config { id: i.id, name: i.name, address: address.trim().to_owned(), username: username.trim().to_owned(), token, pin: Some(pin.to_owned()) })
+    let v = checked(r).await?.json::<Value>().await?;
+    let text = |k: &str| v[k].as_str().unwrap_or_default().to_owned();
+    Ok(Config { id: i.id, name: i.name, address: address.trim().to_owned(), username: username.trim().to_owned(), token: text("token"), door: text("door"), pin: Some(pin.to_owned()) })
 }
 
 /// Shown by a new device, for a signed-in one to scan.
@@ -280,7 +292,7 @@ impl Waiting {
         }
         let v = checked(r).await?.json::<Value>().await?;
         let text = |k: &str| v[k].as_str().unwrap_or_default().to_owned();
-        Ok(Some(Config { id: self.info.id.clone(), name: self.info.name.clone(), address: self.address.clone(), username: text("username"), token: text("token"), pin: Some(self.info.pin.clone()) }))
+        Ok(Some(Config { id: self.info.id.clone(), name: self.info.name.clone(), address: self.address.clone(), username: text("username"), token: text("token"), door: text("door"), pin: Some(self.info.pin.clone()) }))
     }
 }
 
@@ -294,13 +306,15 @@ pub struct Link {
     pub address: String,
     pub code: String,
     pub pin: String,
+    /// Set when the server can be reached from elsewhere.
+    pub door: Option<String>,
 }
 
 /// Reads a sign-in link, from a QR code or pasted.
 pub fn read_link(link: &str) -> Option<Link> {
     let u = reqwest::Url::parse(link.trim()).ok().filter(|u| u.scheme() == "sonora" && u.host_str() == Some("join"))?;
     let get = |k: &str| u.query_pairs().find(|(n, _)| n == k).map(|(_, v)| v.into_owned());
-    let l = Link { address: get("address")?, code: get("code")?, pin: Pin::parse(&get("key")?)?.to_string() };
+    let l = Link { address: get("address")?, code: get("code")?, pin: Pin::parse(&get("key")?)?.to_string(), door: get("door") };
     // Only a host and a port, so that what the person sees is where the app goes.
     let plain = !l.address.is_empty() && l.address.bytes().all(|b| b.is_ascii_alphanumeric() || b".:-[]".contains(&b));
     (plain && l.code.len() == 32 && l.code.bytes().all(|b| b.is_ascii_hexdigit())).then_some(l)
@@ -308,13 +322,15 @@ pub fn read_link(link: &str) -> Option<Link> {
 
 /// Signs in with a link that another device showed.
 pub async fn join(link: &str, device: &str) -> Result<Config> {
-    let Link { address, code, pin } = read_link(link).ok_or_else(|| anyhow!("This is not a sign-in code of a Sonora server."))?;
-    let (base, http) = (resolve(&address), client(trust(&pin)?)?);
-    let i = info(&http, &base).await?;
+    let Link { address, code, pin, door } = read_link(link).ok_or_else(|| anyhow!("This is not a sign-in code of a Sonora server."))?;
+    let http = client(trust(&pin)?)?;
+    let way = Way::new(address.clone(), None, http.clone(), Pin::parse(&pin).expect("read before"), door.as_deref().and_then(Door::parse), true)?;
+    let base = way.base();
+    let i = info(&http, &base).await.map_err(|e| way.problem().map_or(e, |p| anyhow!(p)))?;
     let r = http.post(format!("{base}/api/v1/join")).json(&json!({"code": code, "device": device})).send().await.map_err(unreachable)?;
     let v = checked(r).await?.json::<Value>().await?;
     let text = |k: &str| v[k].as_str().unwrap_or_default().to_owned();
-    Ok(Config { id: i.id, name: i.name, address, username: text("username"), token: text("token"), pin: Some(pin) })
+    Ok(Config { id: i.id, name: i.name, address, username: text("username"), token: text("token"), door: text("door"), pin: Some(pin) })
 }
 
 fn load<T: for<'a> Deserialize<'a> + Default>(path: &Path) -> T {
@@ -323,7 +339,7 @@ fn load<T: for<'a> Deserialize<'a> + Default>(path: &Path) -> T {
 
 impl Server {
     /// `dir` keeps this server's library on the device, so it opens at once and also offline.
-    pub fn new(config: Config, dir: &Path) -> Result<Self> {
+    pub fn new(config: Config, dir: &Path, away: bool) -> Result<Self> {
         let dir = dir.join("servers").join(&config.id);
         let _ = std::fs::create_dir_all(&dir);
         // Without a key there is nothing to trust, so a sign-in from before encryption reaches no server.
@@ -333,51 +349,66 @@ impl Server {
         };
         let mut library: Library = load(&dir.join("library.json"));
         library.tracks.retain(|_, t| safe(t));
+        let user: UserData = load(&dir.join("user.json"));
+        let http = client(tls.clone())?;
+        let way = match config.pin.as_deref().and_then(Pin::parse) {
+            Some(pin) => {
+                let address = load::<Option<String>>(&dir.join("address.json")).unwrap_or_else(|| config.address.clone());
+                Some(Way::new(address, Some(config.id.clone()), http.clone(), pin, Door::parse(&config.door), away && user.away)?)
+            }
+            None => None,
+        };
         Ok(Self {
             library: RwLock::new(Arc::new(library)),
-            user: RwLock::new(load(&dir.join("user.json"))),
+            user: RwLock::new(user),
+            way,
             plays: Mutex::new(load(&dir.join("plays.json"))),
             problem: RwLock::new("Connecting".into()),
-            address: RwLock::new(load::<Option<String>>(&dir.join("address.json")).unwrap_or_else(|| config.address.clone())),
-            http: client(tls.clone())?,
+            http,
             tls: Arc::new(tls),
             config,
             dir,
         })
     }
 
+    /// Where the server is on its home network, which can differ from the address it was added with.
     pub fn address(&self) -> String {
-        self.address.read().unwrap().clone()
+        self.way.as_ref().map_or_else(|| self.config.address.clone(), Way::address)
     }
 
     pub fn base(&self) -> String {
-        resolve(&self.address.read().unwrap())
+        self.way.as_ref().map_or_else(|| resolve(&self.config.address), Way::base)
     }
 
-    /// Finds the server on the home network after its address changed there. Returns true when it moved.
-    pub async fn find_again(&self) -> bool {
-        if self.config.pin.is_none() {
-            return false;
+    /// Whether this device may look for the server over the public network, as its owner chose.
+    pub fn allow_away(&self, on: bool) {
+        if let Some(w) = &self.way {
+            w.allow(on && self.user.read().unwrap().away);
         }
-        for f in discover::servers().await.unwrap_or_default() {
-            if f.id == self.config.id && resolve(&f.address) != self.base() && self.is_ours(&f.address).await {
-                self.save("address.json", &Some(&f.address));
-                *self.address.write().unwrap() = f.address;
-                return true;
-            }
+    }
+
+    pub fn is_away(&self) -> bool {
+        self.way.as_ref().is_some_and(Way::is_away)
+    }
+
+    pub fn network_changed(&self) {
+        if let Some(w) = &self.way {
+            w.network_changed();
         }
-        false
     }
 
-    /// Anyone can claim to be this server on the network, but only the real one has its key.
-    async fn is_ours(&self, address: &str) -> bool {
-        self.config.pin.as_ref().is_some_and(|p| !p.is_empty()) && info(&self.http, &resolve(address)).await.is_ok_and(|i| i.id == self.config.id)
+    /// Adds why the connection from elsewhere failed.
+    pub fn explain(&self, e: anyhow::Error) -> anyhow::Error {
+        match self.way.as_ref().and_then(Way::problem) {
+            Some(p) if e.to_string() == UNREACHABLE => anyhow!(p),
+            _ => e,
+        }
     }
 
-    /// An address without encryption, for speakers that fetch a song with a signed link.
+    /// An address without encryption, for speakers that fetch a song with a signed link. Only at home.
     pub fn plain(&self) -> Option<String> {
-        self.config.pin.as_ref().filter(|p| !p.is_empty())?;
-        Some(self.base().replacen("https:", "http:", 1))
+        let w = self.way.as_ref().filter(|w| !w.is_away())?;
+        Some(resolve(&w.address()).replacen("https:", "http:", 1))
     }
 
     pub async fn request(&self, method: Method, path: &str, body: Option<Value>) -> Result<Response> {
@@ -411,6 +442,10 @@ impl Server {
         }
         self.sync_user().await?;
         self.send_plays().await?;
+        let now = self.address();
+        if now != load::<Option<String>>(&self.dir.join("address.json")).unwrap_or_else(|| self.config.address.clone()) {
+            self.save("address.json", &Some(now));
+        }
         Ok(changed)
     }
 
