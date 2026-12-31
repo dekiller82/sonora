@@ -823,11 +823,14 @@ async fn refresh_now(State(app): S, u: User, Path(id): Path<String>) -> Res<Stat
 
 /// Saves or removes an episode in "Your Episodes".
 pub fn set_liked(app: &App, u: &User, id: &str, on: bool) -> Res<()> {
-    if on {
+    let n = if on {
         can_see(app, u, id)?;
-        app.db.lock().execute("INSERT OR IGNORE INTO episode_likes VALUES(?,?,?)", params![u.id, id, now_ms()])?;
+        app.db.lock().execute("INSERT OR IGNORE INTO episode_likes VALUES(?,?,?)", params![u.id, id, now_ms()])?
     } else {
-        app.db.lock().execute("DELETE FROM episode_likes WHERE user_id=? AND episode_id=?", params![u.id, id])?;
+        app.db.lock().execute("DELETE FROM episode_likes WHERE user_id=? AND episode_id=?", params![u.id, id])?
+    };
+    if n > 0 {
+        app.hub.user_changed(u.id);
     }
     Ok(())
 }
