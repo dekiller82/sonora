@@ -3625,6 +3625,7 @@ dependencies = [
  "hyper",
  "hyper-util",
  "image",
+ "libc",
  "lofty",
  "mime_guess",
  "notify",
@@ -3651,6 +3652,7 @@ dependencies = [
  "tracing-subscriber",
  "walkdir 3.1.1",
  "webpki-roots 1.0.12",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

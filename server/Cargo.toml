@@ -44,5 +44,11 @@ tracing-subscriber = "0.3.24"
 walkdir = "3.1.1"
 webpki-roots = "1.0.12"
 
+[target.'cfg(unix)'.dependencies]
+libc = "0.2.192"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61.2", features = ["Win32_System_Threading"] }
+
 [dev-dependencies]
 reqwest = { version = "0.13.6", default-features = false, features = ["json"] }
