@@ -29,7 +29,8 @@ Future<void> watchLinks() async {
 Future<bool> openLink(String link) async {
   final address = core.linkAddress(link: link);
   if (address != null) {
-    final yes = await _ask('Sign in to this server?', 'The code leads to the server at $address. Only go on if you or someone you trust made it.', 'Sign in');
+    final away = core.linkAway(link: link) && core.away() == null ? '\n\nAway from home, this device finds the server through BitTorrent’s public network, where other computers can see its internet address. You can turn that off in Settings.' : '';
+    final yes = await _ask('Sign in to this server?', 'The code leads to the server at $address. Only go on if you or someone you trust made it.$away', 'Sign in');
     return yes && await attempt(() => core.joinServer(link: link), done: 'You are signed in');
   }
   final core.DeviceRequest r;
@@ -104,27 +105,31 @@ void watchAwayQuestion() {
   var asking = false;
   Future<void> look() async {
     if (asking || core.away() != null || !store.servers.any((s) => s.awayOffered)) return;
-    final context = rootNavigator.currentContext;
-    if (context == null) return;
     asking = true;
-    final yes = await showDialog<bool>(
-      context: context,
-      barrierDismissible: false,
-      builder: (c) => AlertDialog(
-        title: const Text('Listen away from home?'),
-        content: const Text(
-          'This device can connect straight to your server from anywhere. It finds the server through BitTorrent’s public network, where other computers can see this device’s internet address. '
-          'Your music and sign-in stay encrypted between this device and your server.\n\nYou can change this in Settings, under Servers.',
-        ),
-        actions: [TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('Only at home')), FilledButton(onPressed: () => Navigator.pop(c, true), child: const Text('Allow'))],
-      ),
-    );
-    if (yes != null) await attempt(() => core.setAway(on_: yes));
+    await inTurn(_askAway);
     asking = false;
   }
 
   store.addListener(look);
   unawaited(look());
+}
+
+Future<void> _askAway() async {
+  final context = rootNavigator.currentContext;
+  if (context == null) return;
+  final yes = await showDialog<bool>(
+    context: context,
+    barrierDismissible: false,
+    builder: (c) => AlertDialog(
+      title: const Text('Listen away from home?'),
+      content: const Text(
+        'This device can connect straight to your server from anywhere. It finds the server through BitTorrent’s public network, where other computers can see this device’s internet address. '
+        'Your music and sign-in stay encrypted between this device and your server.\n\nYou can change this in Settings, under Servers.',
+      ),
+      actions: [TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('Only at home')), FilledButton(onPressed: () => Navigator.pop(c, true), child: const Text('Allow'))],
+    ),
+  );
+  if (yes != null) await attempt(() => core.setAway(on_: yes));
 }
 
 /// Shows a code to keep, for when no signed-in device is near.

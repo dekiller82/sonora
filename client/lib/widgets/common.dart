@@ -642,3 +642,8 @@ CoverCard artistCard(Artist a) => CoverCard(
   onOpen: () => openPage(ArtistPage(a.key)),
   onPlay: () => store.playSongs([for (final x in a.albums) ...x.songs], from: a.name),
 );
+
+Future<void> _questions = Future.value();
+
+/// Shows questions that come up by themselves one after another, never on top of each other.
+Future<void> inTurn(Future<void> Function() ask) => _questions = _questions.then((_) => ask()).catchError((_) {});

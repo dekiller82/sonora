@@ -103,3 +103,6 @@ CREATE TABLE IF NOT EXISTS recovery(
   -- The device that made it. When that one is signed out, the code ends too.
   maker TEXT NOT NULL
 );
+CREATE TRIGGER IF NOT EXISTS recovery_ends AFTER DELETE ON sessions BEGIN
+  DELETE FROM recovery WHERE maker=OLD.token_hash;
+END;

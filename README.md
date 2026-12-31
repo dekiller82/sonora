@@ -43,8 +43,22 @@ server. Without encryption the port only serves the computer itself and signed s
 
 Podcasts need no folder. People find and follow them in the app, and the server fetches the episodes.
 
-Sonora does not use any other company's servers to connect your devices. Away from home, use your
-own VPN and sign in with the server's address in it. With Tailscale, the page shows that address.
+## Listening away from home
+
+The server's page asks how you want to do this, and nothing happens before you answer. No choice opens a port on your
+router.
+
+- **Straight to your computer.** The server and the app find each other through the public network of BitTorrent
+  ("mainline DHT") and then connect directly. The network only carries encrypted notes with their addresses. Its
+  computers can see your internet address, and your provider can see that you use it. Music and sign-in run end to end
+  encrypted over QUIC, and the app checks the server's key. From outside, a password is not enough: only signed-in
+  devices, one-time invitations and recovery codes get in. This does not work between every pair of networks. It
+  fails when the router at home uses a new outside port for every destination.
+- **Tailscale.** Your own private network, with an account at Tailscale. The apps use the server's address in it.
+- **Not at all.** Only your home network.
+
+For a time without another signed-in device, make a **recovery code** in the app: Settings, the menu of the server.
+Keep it like a password.
 
 ## Build and run the app
 
@@ -62,6 +76,7 @@ cd client && flutter run --release
 | `update` | Finding, checking and swapping in new versions, for the server and the app |
 | `server` | Scanning, accounts, streaming, statistics and the administration page |
 | `trust` | The server's key, and how the app checks it |
+| `away` | The direct connection from elsewhere. `tools/try/nat.sh` tries it between two pretend networks |
 | `core` | The app without screens: player, merged library, downloads, connections |
 | `speakers` | Playback on Cast, Sonos, DLNA and AirPlay speakers |
 | `client` | Flutter screens, and `client/rust`, the bridge to `core` |

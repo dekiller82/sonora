@@ -135,6 +135,12 @@ pub fn link_address(link: String) -> Option<String> {
     sonora_core::server::read_link(&link).map(|l| l.address)
 }
 
+/// Whether a sign-in link also lets this device connect from elsewhere.
+#[frb(sync)]
+pub fn link_away(link: String) -> bool {
+    sonora_core::server::read_link(&link).is_some_and(|l| l.door.is_some())
+}
+
 /// A new device that wants to join, from the code it shows.
 pub struct DeviceRequest {
     pub server: String,

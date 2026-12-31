@@ -41,8 +41,10 @@ impl Door {
     pub(crate) fn home(&self) -> Place {
         self.place(b"home")
     }
-    pub(crate) fn knock(&self) -> Place {
-        self.place(b"knock")
+    /// Where all apps leave their notes. This door is the shared one, and `own` belongs to the app that writes. Only
+    /// the server can read the note then, and not the other people on it.
+    pub(crate) fn knock(&self, own: &Door) -> Place {
+        Place { sign: self.place(b"knock").sign, secret: own.place(b"app").secret }
     }
 }
 
@@ -83,6 +85,8 @@ fn transport() -> Arc<TransportConfig> {
     // Routers forget a quiet connection after about half a minute.
     t.keep_alive_interval(Some(Duration::from_secs(10)));
     t.max_idle_timeout(Some(Duration::from_secs(25).try_into().expect("short")));
+    // The usual way takes every lost packet for a full line, and then lossless music stutters on mobile networks.
+    t.congestion_controller_factory(Arc::new(quinn::congestion::BbrConfig::default()));
     Arc::new(t)
 }
 
@@ -100,4 +104,91 @@ pub(crate) fn client_config(pin: Pin) -> Result<ClientConfig> {
     let mut c = ClientConfig::new(Arc::new(quic(quinn::crypto::rustls::QuicClientConfig::try_from(tls))?));
     c.transport_config(transport());
     Ok(c)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashMap;
+    use std::net::SocketAddr;
+    use std::time::Instant;
+    use tokio::net::UdpSocket;
+
+    /// Passes packets on like a bad mobile connection: late, one after another, and not all of them.
+    async fn bad_line(server: SocketAddr, delay: Duration, loss: f64, mbit: f64) -> SocketAddr {
+        let front = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
+        let at = front.local_addr().unwrap();
+        let way = move |out: Arc<UdpSocket>, to: SocketAddr| {
+            let (tx, mut rx) = tokio::sync::mpsc::channel::<(Instant, Vec<u8>)>(200);
+            tokio::spawn(async move {
+                while let Some((when, b)) = rx.recv().await {
+                    tokio::time::sleep_until(when.into()).await;
+                    let _ = out.send_to(&b, to).await;
+                }
+            });
+            let mut free = Instant::now();
+            move |b: &[u8]| {
+                if rand::random::<f64>() < loss {
+                    return;
+                }
+                free = free.max(Instant::now()) + Duration::from_secs_f64(b.len() as f64 * 8e-6 / mbit);
+                // A router keeps about a fifth of a second of packets, and drops the rest.
+                if free.duration_since(Instant::now()) < Duration::from_millis(200) {
+                    let _ = tx.try_send((free + delay, b.to_vec()));
+                }
+            }
+        };
+        tokio::spawn(async move {
+            let mut up = HashMap::new();
+            let mut b = [0; 2000];
+            loop {
+                let (n, from) = front.recv_from(&mut b).await.unwrap();
+                if let std::collections::hash_map::Entry::Vacant(e) = up.entry(from) {
+                    let back = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
+                    let mut down = way(front.clone(), from);
+                    e.insert(way(back.clone(), server));
+                    tokio::spawn(async move {
+                        let mut b = [0; 2000];
+                        while let Ok((n, _)) = back.recv_from(&mut b).await {
+                            down(&b[..n]);
+                        }
+                    });
+                }
+                up.get_mut(&from).unwrap()(&b[..n]);
+            }
+        });
+        at
+    }
+
+    /// Returns the speed in Mbit/s after the first second.
+    async fn speed(delay: u64, loss: f64, mbit: f64) -> f64 {
+        let me = Identity::new().unwrap();
+        let server = quinn::Endpoint::server(server_config(&me).unwrap(), "127.0.0.1:0".parse().unwrap()).unwrap();
+        let at = bad_line(server.local_addr().unwrap(), Duration::from_millis(delay), loss, mbit).await;
+        tokio::spawn(async move {
+            let c = server.accept().await.unwrap().await.unwrap();
+            let (mut tx, _rx) = c.accept_bi().await.unwrap();
+            while tx.write_all(&[7; 65536]).await.is_ok() {}
+        });
+        let client = quinn::Endpoint::client("127.0.0.1:0".parse().unwrap()).unwrap();
+        let c = client.connect_with(client_config(me.pin()).unwrap(), at, "sonora").unwrap().await.unwrap();
+        let (mut tx, mut rx) = c.open_bi().await.unwrap();
+        tx.write_all(b"go").await.unwrap();
+        let mut b = vec![0; 65536];
+        let start = Instant::now();
+        let mut n = 0;
+        while start.elapsed() < Duration::from_secs(8) {
+            let r = rx.read(&mut b).await.unwrap().unwrap();
+            n += if start.elapsed() > Duration::from_secs(1) { r } else { 0 };
+        }
+        n as f64 * 8e-6 / 7.0
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn lossless_music_gets_through_a_bad_line() {
+        let all = tokio::join!(speed(5, 0.0, 20.0), speed(30, 0.01, 20.0), speed(50, 0.03, 20.0));
+        println!("{all:?}");
+        // Studio quality needs about 5 Mbit/s. Cubic gets 0.8 here with 3% loss.
+        assert!(all.0 > 8.0 && all.1 > 3.0 && all.2 > 3.0, "{all:?}");
+    }
 }

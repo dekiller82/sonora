@@ -161,7 +161,6 @@ async fn devices(State(app): State<Arc<App>>, u: User) -> Res {
 async fn remove_device(State(app): State<Arc<App>>, u: User, Path(id): Path<String>) -> Res<StatusCode> {
     let n = {
         let c = app.db.lock();
-        c.execute("DELETE FROM recovery WHERE user_id=? AND substr(maker,1,16)=?", (u.id, &id))?;
         c.execute("DELETE FROM sessions WHERE user_id=? AND substr(token_hash,1,16)=?", (u.id, &id))?
     };
     app.invites.drop_user(u.id); // the device may have made one

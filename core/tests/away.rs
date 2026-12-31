@@ -120,10 +120,14 @@ async fn run() {
     until("the laptop's own way in", async || laptop.servers()[0].is_away() && !laptop.songs(&Filter::default()).is_empty()).await;
     assert!(app("thief").join(&recovery).await.is_err());
 
+    // A recovery code ends with the device that made it.
+    let code = ask(&phone, "POST", "/me/recovery", None).await.unwrap()["link"].as_str().unwrap().to_owned();
+
     // A device that was signed out cannot come back, and the others stay.
     let list = ask(&laptop, "GET", "/me/devices", None).await.unwrap();
     let id = list.as_array().unwrap().iter().find(|d| d["name"] == "phone").unwrap()["id"].as_str().unwrap().to_owned();
     ask(&laptop, "DELETE", &format!("/me/devices/{id}"), None).await.unwrap();
     until("the sign-out", async || !phone.servers()[0].is_away() && ask(&phone, "GET", "/me", None).await.is_err()).await;
     until("the laptop", async || ask(&laptop, "GET", "/me", None).await.is_ok()).await;
+    assert!(app("late").join(&code).await.is_err());
 }

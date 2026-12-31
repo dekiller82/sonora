@@ -23,10 +23,10 @@ pub struct Spot {
     pub knock: String,
 }
 
-fn read(place: &Place, value: &[u8]) -> Option<Spot> {
+pub fn read(place: &Place, value: &[u8]) -> Option<Spot> {
     let mut s: Spot = serde_json::from_slice(&place.open(value)?).ok()?;
     // A device that is let in must not be able to aim this one at just anything.
-    s.at.retain(|a| a.port() != 0 && !a.ip().is_multicast() && !a.ip().is_unspecified() && a.ip() != Ipv4Addr::BROADCAST);
+    s.at.retain(|a| a.port() != 0 && (cfg!(debug_assertions) || !a.ip().to_canonical().is_loopback()) && !a.ip().is_multicast() && !a.ip().is_unspecified() && a.ip() != Ipv4Addr::BROADCAST);
     s.at.truncate(12);
     Some(s)
 }
@@ -34,8 +34,10 @@ fn read(place: &Place, value: &[u8]) -> Option<Spot> {
 pub async fn leave(dht: &AsyncDht, place: &Place, here: &Spot, after: i64) -> Result<()> {
     let value = place.seal(&serde_json::to_vec(here)?);
     ensure!(value.len() <= 1000, "too many addresses");
-    // The clocks of two devices can differ, and the network only takes a higher number.
-    let item = MutableItem::new(place.sign.clone(), &value, now_ms().max(after + 1), None);
+    // The clocks of two devices can differ, and the network only takes a higher number. Any node can claim to have
+    // seen a number, so it must not lead far into the future.
+    let now = now_ms();
+    let item = MutableItem::new(place.sign.clone(), &value, now.max(after.min(now + 24 * 3_600_000) + 1), None);
     dht.put_mutable(item, None).await?;
     Ok(())
 }
@@ -47,9 +49,12 @@ pub async fn find(dht: &AsyncDht, place: &Place) -> Option<(i64, Spot)> {
 
 #[derive(Default, Debug)]
 pub struct Asked {
-    /// This device's outside addresses, as the nodes saw them. More than one means the router changes the port each time.
+    /// This device's outside address, as each node saw it.
     pub seen: Vec<SocketAddrV4>,
-    pub note: Option<(i64, Spot)>,
+    /// The highest number that a node claims to have for the note.
+    pub last: i64,
+    /// What the nodes hold. Nothing is known about it until it can be decrypted.
+    pub notes: Vec<Vec<u8>>,
 }
 
 /// Asks a few nodes for a note with small direct packets, and learns at which address they see this device.
@@ -76,16 +81,13 @@ pub async fn ask(socket: &Socket, nodes: &[SocketAddrV4], place: &Place, wait: D
         left -= 1;
         if let Some([a, b, c, d, p, q]) = field(&b, &[b"ip"]) {
             let me = SocketAddrV4::new(Ipv4Addr::new(*a, *b, *c, *d), u16::from_be_bytes([*p, *q]));
-            if !out.seen.contains(&me) {
-                out.seen.push(me);
-            }
+            out.seen.push(me);
         }
-        // The encryption proves who wrote it, so the signature needs no check here.
-        if let Some(addrs) = field(&b, &[b"r", b"v"]).and_then(|v| read(place, v))
-            && let Some(seq) = field(&b, &[b"r", b"seq"]).and_then(|s| std::str::from_utf8(s).ok()?.parse().ok())
-            && out.note.as_ref().is_none_or(|n| n.0 < seq)
-        {
-            out.note = Some((seq, addrs));
+        if let Some(v) = field(&b, &[b"r", b"v"]).filter(|v| v.len() <= 1000) {
+            out.last = out.last.max(field(&b, &[b"r", b"seq"]).and_then(|s| std::str::from_utf8(s).ok()?.parse().ok()).unwrap_or(0));
+            if !out.notes.iter().any(|n| n == v) {
+                out.notes.push(v.to_vec());
+            }
         }
     }
     out

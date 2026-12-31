@@ -25,7 +25,7 @@ Future<void> watchForUpdates() async {
   if (!core.updatesConfigured()) return;
   while (true) {
     // Not on the first screen of a new app, where the person is still signing in.
-    if (core.updateChecks() == null && store.servers.isNotEmpty) await _askToCheck();
+    if (core.updateChecks() == null && store.servers.isNotEmpty) await inTurn(_askToCheck);
     if (core.updateChecks() != true) {
       await Future<void>.delayed(const Duration(minutes: 1));
       continue;

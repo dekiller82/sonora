@@ -48,6 +48,10 @@ Future<void> joinServer({required String link}) =>
 String? linkAddress({required String link}) =>
     RustLib.instance.api.crateApiAppLinkAddress(link: link);
 
+/// Whether a sign-in link also lets this device connect from elsewhere.
+bool linkAway({required String link}) =>
+    RustLib.instance.api.crateApiAppLinkAway(link: link);
+
 DeviceRequest readRequest({required String link}) =>
     RustLib.instance.api.crateApiAppReadRequest(link: link);
 

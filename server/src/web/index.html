@@ -143,7 +143,7 @@ function dashboard() {
     const has = k => ask.includes(k), online = ask.some(k => k !== "away");
     const next = () => { if (online) askOnline(has); };
     if (!has("away")) return next();
-    open("How do you want to listen away from home?", () => [el("p", {}, "Nothing here opens a port on your router. You can change this later on this page."),
+    open("How do you want to listen away from home?", () => [el("p", {}, "Sonora never opens a port on your router. You can change this later on this page."),
       form(online ? "Next" : "Save", ways("direct"), async v => { await api("PUT", "/admin/settings", {away: v.away}); dlg.close(); status(); next(); })]);
   }
   function ways(now) {

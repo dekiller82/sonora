@@ -18,7 +18,7 @@ use quinn::{Connection, Endpoint, EndpointConfig};
 use futures_util::StreamExt;
 use socket::Socket;
 use sonora_trust::{Identity, Pin};
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::net::{SocketAddr, SocketAddrV4};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -36,6 +36,14 @@ fn outside(s: &Spot) -> Option<std::net::Ipv4Addr> {
         std::net::IpAddr::V4(v) => Some(v),
         _ => None,
     })
+}
+
+/// This device's outside address, from what each node says, and whether its router uses a new port for each of them.
+/// One node that lies changes nothing when others agree.
+fn agreed(seen: &[SocketAddrV4]) -> (Option<SocketAddrV4>, bool) {
+    let votes = |same: &dyn Fn(&SocketAddrV4) -> bool| seen.iter().filter(|s| same(s)).count();
+    let Some(best) = seen.iter().max_by_key(|a| (votes(&|b| b == *a), votes(&|b| b.ip() == a.ip()))) else { return (None, false) };
+    (Some(*best), votes(&|b| b == best) == 1 && votes(&|b| b.ip() == best.ip()) > 1)
 }
 
 pub struct Peer {
@@ -100,12 +108,8 @@ impl Peer {
     /// Every address this device may be reached at. The outside one is what several nodes say they see.
     fn spot(&self, seen: &[SocketAddrV4]) -> Spot {
         let port = self.socket.port();
-        let mut out: Vec<SocketAddr> = vec![];
-        for s in seen {
-            if !out.iter().any(|o| o.ip() == *s.ip()) {
-                out.push((*s).into());
-            }
-        }
+        let (mine, strict) = agreed(seen);
+        let mut out: Vec<SocketAddr> = mine.into_iter().map(Into::into).collect();
         for i in if_addrs::get_if_addrs().unwrap_or_default() {
             let ip = i.ip();
             let useful = match ip {
@@ -117,7 +121,6 @@ impl Peer {
             }
         }
         out.truncate(12);
-        let strict = seen.iter().any(|a| seen.iter().any(|b| a.ip() == b.ip() && a.port() != b.port()));
         Spot { at: out, strict, knock: String::new() }
     }
 
@@ -127,14 +130,15 @@ impl Peer {
         let (mut nodes, mut nodes_at) = (vec![], None::<Instant>);
         // What each device was told, and when.
         let mut told: HashMap<Door, (Spot, Instant)> = HashMap::new();
-        let mut last = 0;
+        // Notes from apps that were answered. Every note is different, even with the same content.
+        let mut answered = VecDeque::new();
         let mut place = None;
         loop {
             let g = guests();
             if place != Some(g.knock) {
                 (place, nodes_at) = (Some(g.knock), None);
             }
-            let knock = g.knock.knock();
+            let knock = g.knock.knock(&g.knock);
             if nodes.is_empty() || nodes_at.is_none_or(|t| t.elapsed() > REPEAT) {
                 nodes = self.nodes(knock.target()).await;
                 nodes_at = Some(Instant::now());
@@ -160,8 +164,16 @@ impl Peer {
                 }
             }
             status(told.len() == g.doors.len());
-            if let Some((seq, app)) = r.note.filter(|n| n.0 > last) {
-                last = seq;
+            for n in r.notes {
+                if answered.contains(&n) {
+                    continue;
+                }
+                let app = g.doors.iter().find_map(|d| note::read(&g.knock.knock(d), &n));
+                answered.push_back(n);
+                if answered.len() > 200 {
+                    answered.pop_front();
+                }
+                let Some(app) = app else { continue };
                 let socket = self.socket.clone();
                 tokio::spawn(async move {
                     if app.strict && let Some(ip) = outside(&app) {
@@ -180,7 +192,7 @@ impl Peer {
         let start = Instant::now();
         let mut steps = Steps::default();
         let (_, to) = note::find(&self.dht, &door.home()).await.context("The server cannot be found. It may be offline.")?;
-        let knock = Door::parse(&to.knock).context("The server's note cannot be read.")?.knock();
+        let knock = Door::parse(&to.knock).context("The server's note cannot be read.")?.knock(door);
         let nodes = self.nodes(knock.target()).await;
         let (to, strict_server) = (to.at, to.strict);
         steps.found_server = start.elapsed();
@@ -232,7 +244,7 @@ impl Peer {
                 }
             });
         }
-        let last = r.note.map_or(0, |n| n.0);
+        let last = r.last;
         let left = async {
             // Another app can overwrite the note, so leave it again when nothing happens.
             let mut version = last;
@@ -263,5 +275,21 @@ impl Peer {
         ensure!(ok == b"y", "The server does not know this device any more. Sign in again.");
         steps.connected = start.elapsed();
         Ok((c, steps))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::agreed;
+
+    #[test]
+    fn one_liar_changes_nothing() {
+        let a = |s: &str| s.parse().unwrap();
+        let me = a("192.0.2.1:5000");
+        assert_eq!(agreed(&[a("198.51.100.9:1"), me, a("192.0.2.1:7"), me]), (Some(me), false));
+        assert_eq!(agreed(&[me]), (Some(me), false));
+        assert_eq!(agreed(&[]), (None, false));
+        let (at, strict) = agreed(&[me, a("192.0.2.1:5001"), a("192.0.2.1:5002"), a("198.51.100.9:1")]);
+        assert!(strict && *at.unwrap().ip() == *me.ip());
     }
 }
