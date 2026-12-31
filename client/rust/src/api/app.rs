@@ -81,6 +81,8 @@ pub struct ServerView {
     pub username: String,
     /// Empty when online.
     pub problem: String,
+    /// It has been gone for a while, so its songs are hidden.
+    pub away: bool,
     pub tracks: u32,
 }
 
@@ -95,9 +97,16 @@ pub fn servers() -> Vec<ServerView> {
             address: s.address(),
             username: s.config.username.clone(),
             problem: s.problem.read().unwrap().clone(),
+            away: app().is_away(&s.config.id),
             tracks: s.library.read().unwrap().tracks.len() as u32,
         })
         .collect()
+}
+
+/// Tries the servers that are gone again now.
+#[frb(sync)]
+pub fn reconnect() {
+    app().reconnect();
 }
 
 pub struct ServerInfo {
@@ -239,6 +248,8 @@ pub struct SongView {
     /// Seconds since 1970.
     pub added: i32,
     pub downloaded: bool,
+    /// Can be played now, because it is downloaded or one of its servers can be reached.
+    pub available: bool,
     /// Audiobooks and podcasts, which have speed, chapters and a saved position.
     pub spoken: bool,
     pub chapters: Vec<ChapterView>,
@@ -279,6 +290,7 @@ pub(crate) fn view(s: &Song) -> SongView {
         servers,
         added: (t.added / 1000) as i32,
         downloaded: app().is_downloaded(s),
+        available: app().is_available(s),
         spoken: s.sources[0].audiobook,
         chapters: t.chapters.iter().map(|c| ChapterView { start_ms: c.start_ms as i32, title: c.title.clone() }).collect(),
     }
@@ -291,6 +303,8 @@ pub struct LibraryFilter {
     pub downloaded_only: bool,
     pub genre: Option<String>,
     pub audiobooks: bool,
+    /// Also gives songs that cannot be played now.
+    pub unavailable: bool,
 }
 
 pub fn songs(filter: LibraryFilter) -> Vec<SongView> {
@@ -302,6 +316,7 @@ pub fn songs(filter: LibraryFilter) -> Vec<SongView> {
         liked_only: false,
         genre: filter.genre,
         audiobooks: filter.audiobooks,
+        unavailable: filter.unavailable,
     };
     app().songs(&f).iter().map(view).collect()
 }
@@ -543,7 +558,7 @@ pub fn play(keys: Vec<String>, index: u32, at_ms: Option<i32>) {
 
 #[frb(sync)]
 pub fn enqueue(keys: Vec<String>, next: bool) {
-    app().player().enqueue(keys.iter().filter_map(|k| app().song(k)).collect(), next);
+    app().player().enqueue(keys.iter().filter_map(|k| app().song(k).filter(|s| app().is_available(s))).collect(), next);
 }
 
 #[frb(sync)]

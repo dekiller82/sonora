@@ -3,7 +3,7 @@ import 'dart:async';
 import 'package:material_ui/material_ui.dart';
 
 import '../src/rust/api/app.dart' as core;
-import '../src/rust/api/app.dart' show Picture, SongView;
+import '../src/rust/api/app.dart' show Picture, ServerView, SongView;
 import '../src/rust/api/podcasts.dart' show EpisodeList;
 import '../podcast_state.dart';
 import '../state.dart';
@@ -47,6 +47,9 @@ class FilterRow extends StatelessWidget {
     ),
   );
 }
+
+/// Why the songs of a server are missing.
+String serverProblem(ServerView s) => '${s.name}: ${s.problem == 'Connecting' ? 'connecting' : s.problem}${s.away && s.tracks > 0 ? ' Its songs are hidden until it is back.' : ''}';
 
 class ShelfTitle extends StatelessWidget {
   const ShelfTitle(this.text, {super.key, this.onAll});
@@ -142,7 +145,7 @@ class HomePage extends StatelessWidget {
         final recent = store.albums.toList()..sort((a, b) => b.added.compareTo(a.added));
         final tiles = <Widget>[
           if (!store.audiobooks) _Tile(title: 'Liked Songs', icon: Icons.favorite_rounded, open: () => openPage(const CollectionPage.liked()), play: () => store.playSongs(store.likedSongs, from: 'Liked Songs')),
-          for (final p in store.playlists.take(3))
+          for (final p in store.playlists.where((p) => p.songs.isEmpty || p.songs.any((k) => store.byKey[k]?.available ?? false)).take(3))
             _Tile(
               title: p.name,
               cover: p.songs.map((k) => store.byKey[k]).nonNulls.where((s) => s.art.isNotEmpty).firstOrNull,
@@ -174,7 +177,7 @@ class HomePage extends StatelessWidget {
               for (final s in offline)
                 Padding(
                   padding: EdgeInsets.fromLTRB(side, 0, side, 8),
-                  child: Row(children: [const Icon(Icons.cloud_off_rounded, size: 18), const SizedBox(width: 8), Expanded(child: Text('${s.name}: ${s.problem == 'Connecting' ? 'connecting' : s.problem}', style: const TextStyle(color: C.dim)))]),
+                  child: Row(children: [const Icon(Icons.cloud_off_rounded, size: 18), const SizedBox(width: 8), Expanded(child: Text(serverProblem(s), style: const TextStyle(color: C.dim)))]),
                 ),
               Padding(
                 padding: EdgeInsets.symmetric(horizontal: side),
@@ -190,7 +193,7 @@ class HomePage extends StatelessWidget {
                 Padding(
                   padding: const EdgeInsets.all(48),
                   child: Text(
-                    store.filtered ? 'Nothing matches these filters.' : (store.audiobooks ? 'There are no audiobooks on your servers yet.' : 'Your library is empty. Add a music folder in the web interface of your server.'),
+                    store.filtered ? 'Nothing matches these filters.' : store.servers.any((s) => s.away) ? 'Your music comes back by itself when your server can be reached. Songs that you download stay here.' : (store.audiobooks ? 'There are no audiobooks on your servers yet.' : 'Your library is empty. Add a music folder in the web interface of your server.'),
                     textAlign: TextAlign.center,
                     style: const TextStyle(color: C.dim, fontSize: 16),
                   ),

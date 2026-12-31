@@ -387,3 +387,21 @@ fn an_earlier_queue_comes_back_silently() {
     assert!(s.position_ms >= 400 && s.current.unwrap().song.key == "a.flac");
     wait(&r.player, "next song", |s| s.index == 1);
 }
+
+#[test]
+fn songs_that_are_gone_leave_the_queue() {
+    let r = rig(None);
+    let named = |n: &str| changed("a.flac", |s| s.track.title = n.into());
+    let titles = || r.player.queue().iter().map(|i| i.song.track().title.clone()).collect::<Vec<_>>();
+    r.player.play(["one", "two", "three", "four"].map(named).to_vec(), 1, 0);
+    wait(&r.player, "two", |s| s.playing && !s.loading && s.current.is_some());
+    r.player.retain(|s| s.track().title != "one");
+    let s = wait(&r.player, "the same song", |s| s.queue_len == 3);
+    assert_eq!((s.index, s.current.unwrap().song.track().title.as_str()), (0, "two"));
+    r.player.retain(|s| s.track().title == "four");
+    wait(&r.player, "the song that is left", |s| s.current.as_ref().is_some_and(|i| i.song.track().title == "four"));
+    assert_eq!(titles(), ["four"]);
+    r.player.retain(|_| false);
+    let s = wait(&r.player, "nothing", |s| s.current.is_none());
+    assert!(!s.playing && titles().is_empty());
+}

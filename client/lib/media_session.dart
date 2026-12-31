@@ -117,7 +117,7 @@ class SonoraHandler extends BaseAudioHandler with SeekHandler {
     'playlists' => [for (final p in store.playlists) _folder('playlist:${p.id}', p.name)],
     'podcasts' => [for (final MapEntry(:key, value: (name, _)) in _shows.entries) _folder(key, name)],
     'albums' => [for (final a in store.albums) _folder('album:${a.key}', a.title, a.artist)],
-    _ => [for (final s in _songsOf(parentMediaId)) _item(s, parent: parentMediaId)],
+    _ => [for (final s in _songsOf(parentMediaId)) if (s.available) _item(s, parent: parentMediaId)],
   };
 
   @override

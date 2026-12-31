@@ -7,6 +7,7 @@ use anyhow::{Result, anyhow, bail};
 use reqwest::Method;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock};
@@ -172,6 +173,15 @@ impl Store {
         self.changed();
     }
 
+    /// Drops the shows of a server that signed this device out.
+    pub(crate) fn forget(&self, server: &str) {
+        {
+            let mut data = self.data.write().unwrap();
+            *data = Arc::new(Data::new(data.shows.iter().filter(|s| s.server != server).cloned().collect()));
+        }
+        self.changed();
+    }
+
     fn on(&self, server: &str) -> Vec<Show> {
         self.data().shows.iter().filter(|s| s.server == server).map(|s| s.show.clone()).collect()
     }
@@ -218,23 +228,36 @@ impl Sonora {
     }
 
     /// Shows of all servers. One that several servers follow appears once.
+    /// While a server cannot be reached, only the downloaded episodes of its shows are there.
     pub fn shows(&self) -> Vec<ShowOn> {
         let d = self.podcasts.data();
         let online: HashSet<String> = self.online().iter().map(|s| s.config.id.clone()).collect();
         let known: HashSet<String> = self.servers().iter().map(|s| s.config.id.clone()).collect();
         let mut out: Vec<ShowOn> = vec![];
+        let mut downloaded = None;
         for s in d.shows.iter().filter(|s| known.contains(&s.server)) {
+            let s = &if self.is_away(&s.server) {
+                let have = downloaded.get_or_insert_with(|| self.downloaded_episodes());
+                let mut s = s.clone();
+                s.show.episodes.retain(|e| have.contains(&e.id));
+                if s.show.episodes.is_empty() {
+                    continue;
+                }
+                Cow::Owned(s)
+            } else {
+                Cow::Borrowed(s)
+            };
             match out.iter_mut().find(|o| o.show.id == s.show.id) {
                 Some(o) => {
                     let followed = o.show.followed.max(s.show.followed);
                     // The copy that knows most episodes, from a server that answers when there is a choice.
                     let rank = |x: &ShowOn| (online.contains(&x.server), x.show.episodes.len());
                     if rank(s) > rank(o) {
-                        *o = s.clone();
+                        *o = s.clone().into_owned();
                     }
                     o.show.followed = followed;
                 }
-                None => out.push(s.clone()),
+                None => out.push(s.clone().into_owned()),
             }
         }
         out.sort_by_key(|s| s.show.title.to_lowercase());

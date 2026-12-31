@@ -275,7 +275,7 @@ class QueueView extends StatelessWidget {
   const QueueView({super.key});
   @override
   Widget build(BuildContext context) => ListenableBuilder(
-    listenable: Listenable.merge([store.queue, store.player]),
+    listenable: Listenable.merge([store.queue, store.player, store]),
     builder: (context, _) {
       final items = store.queue.value;
       final now = items.indexWhere((i) => i.uid == store.player.value?.uid);
@@ -298,7 +298,7 @@ class QueueView extends StatelessWidget {
               child: Material(
                 color: Colors.transparent,
                 child: InkWell(
-                  onTap: () => core.queueJump(uid: next[i].uid),
+                  onTap: () => store.canPlay(next[i].song) ? core.queueJump(uid: next[i].uid) : say(store.whyNot(next[i].song)),
                   child: _QueueRow(next[i].song, onRemove: () => core.queueRemove(uid: next[i].uid), handle: ReorderableDragStartListener(index: i, child: const MouseRegion(cursor: SystemMouseCursors.grab, child: Padding(padding: EdgeInsets.all(12), child: Icon(Icons.drag_handle_rounded, size: 20))))),
                 ),
               ),
@@ -316,23 +316,26 @@ class _QueueRow extends StatelessWidget {
   final bool playing;
   final Widget? handle;
   final VoidCallback? onRemove;
+
+  /// Songs of a server that cannot be reached are greyed out.
+  double get _dim => playing || store.canPlay(s) ? 1 : .4;
   @override
   Widget build(BuildContext context) => SizedBox(
     height: 64,
     child: Row(
       children: [
         const SizedBox(width: 16),
-        Cover(s.picture, size: 48),
+        Opacity(opacity: _dim, child: Cover(s.picture, size: 48)),
         const SizedBox(width: 12),
         Expanded(
-          child: Column(
+          child: Opacity(opacity: _dim, child: Column(
             mainAxisAlignment: MainAxisAlignment.center,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Text(s.title, maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 16, color: playing ? C.accent : C.text)),
               Text(s.artist, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 13, color: C.dim)),
             ],
-          ),
+          )),
         ),
         if (onRemove != null && !isPhone(context)) IconButton(tooltip: 'Remove from queue', iconSize: 18, onPressed: onRemove, icon: const Icon(Icons.close_rounded)),
         ?handle,

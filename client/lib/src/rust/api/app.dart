@@ -25,6 +25,9 @@ Stream<AppEvent> events() => RustLib.instance.api.crateApiAppEvents();
 
 List<ServerView> servers() => RustLib.instance.api.crateApiAppServers();
 
+/// Tries the servers that are gone again now.
+void reconnect() => RustLib.instance.api.crateApiAppReconnect();
+
 Future<ServerInfo> serverInfo({required String address}) =>
     RustLib.instance.api.crateApiAppServerInfo(address: address);
 
@@ -454,6 +457,9 @@ class LibraryFilter {
   final String? genre;
   final bool audiobooks;
 
+  /// Also gives songs that cannot be played now.
+  final bool unavailable;
+
   const LibraryFilter({
     required this.text,
     required this.servers,
@@ -461,6 +467,7 @@ class LibraryFilter {
     required this.downloadedOnly,
     this.genre,
     required this.audiobooks,
+    required this.unavailable,
   });
 
   @override
@@ -470,7 +477,8 @@ class LibraryFilter {
       losslessOnly.hashCode ^
       downloadedOnly.hashCode ^
       genre.hashCode ^
-      audiobooks.hashCode;
+      audiobooks.hashCode ^
+      unavailable.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -482,7 +490,8 @@ class LibraryFilter {
           losslessOnly == other.losslessOnly &&
           downloadedOnly == other.downloadedOnly &&
           genre == other.genre &&
-          audiobooks == other.audiobooks;
+          audiobooks == other.audiobooks &&
+          unavailable == other.unavailable;
 }
 
 class MixView {
@@ -758,6 +767,9 @@ class ServerView {
 
   /// Empty when online.
   final String problem;
+
+  /// It has been gone for a while, so its songs are hidden.
+  final bool away;
   final int tracks;
 
   const ServerView({
@@ -766,6 +778,7 @@ class ServerView {
     required this.address,
     required this.username,
     required this.problem,
+    required this.away,
     required this.tracks,
   });
 
@@ -776,6 +789,7 @@ class ServerView {
       address.hashCode ^
       username.hashCode ^
       problem.hashCode ^
+      away.hashCode ^
       tracks.hashCode;
 
   @override
@@ -788,6 +802,7 @@ class ServerView {
           address == other.address &&
           username == other.username &&
           problem == other.problem &&
+          away == other.away &&
           tracks == other.tracks;
 }
 
@@ -818,6 +833,9 @@ class SongView {
   final int added;
   final bool downloaded;
 
+  /// Can be played now, because it is downloaded or one of its servers can be reached.
+  final bool available;
+
   /// Audiobooks and podcasts, which have speed, chapters and a saved position.
   final bool spoken;
   final List<ChapterView> chapters;
@@ -844,6 +862,7 @@ class SongView {
     required this.servers,
     required this.added,
     required this.downloaded,
+    required this.available,
     required this.spoken,
     required this.chapters,
   });
@@ -871,6 +890,7 @@ class SongView {
       servers.hashCode ^
       added.hashCode ^
       downloaded.hashCode ^
+      available.hashCode ^
       spoken.hashCode ^
       chapters.hashCode;
 
@@ -900,6 +920,7 @@ class SongView {
           servers == other.servers &&
           added == other.added &&
           downloaded == other.downloaded &&
+          available == other.available &&
           spoken == other.spoken &&
           chapters == other.chapters;
 }

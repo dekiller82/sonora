@@ -10,6 +10,7 @@ use sha2::{Digest, Sha256};
 use sonora_trust::{Pin, Seen};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
@@ -131,6 +132,8 @@ pub struct Server {
     pub user: RwLock<UserData>,
     /// Why the server cannot be used now. Empty when it is online.
     pub problem: RwLock<String>,
+    /// Counts how often the connection came up.
+    pub(crate) ups: AtomicU64,
     pub plays: Mutex<Vec<Play>>,
     pub http: Client,
     pub tls: Arc<rustls::ClientConfig>,
@@ -338,6 +341,7 @@ impl Server {
             user: RwLock::new(load(&dir.join("user.json"))),
             plays: Mutex::new(load(&dir.join("plays.json"))),
             problem: RwLock::new("Connecting".into()),
+            ups: AtomicU64::new(0),
             address: RwLock::new(load::<Option<String>>(&dir.join("address.json")).unwrap_or_else(|| config.address.clone())),
             http: client(tls.clone())?,
             tls: Arc::new(tls),
@@ -438,6 +442,19 @@ impl Server {
         plays.retain(|p| !batch.iter().any(|b| b.id == p.id));
         self.save("plays.json", &*plays);
         Ok(())
+    }
+
+    /// Deletes the saved lists after the server signed this device out. Returns false when there were none.
+    /// Plays that the server does not have yet stay, for when the person signs in again.
+    pub fn clear(&self) -> bool {
+        let mut any = false;
+        for f in ["library.json", "user.json", "heard.json", "podcasts.json"] {
+            any |= std::fs::remove_file(self.dir.join(f)).is_ok();
+        }
+        any |= !self.library.read().unwrap().tracks.is_empty();
+        *self.library.write().unwrap() = Default::default();
+        *self.user.write().unwrap() = Default::default();
+        any
     }
 
     pub fn forget(&self) {
