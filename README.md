@@ -1,3 +1,8 @@
+> [!CAUTION]
+> **Not ready for deployment.** Sonora is in active development. That applies to release 0.1.0 and to the code in this
+> repository. Expect bugs and breaking changes, and use it for testing only. It has had no independent security audit, and
+> [several parts are untested](#what-has-been-tried).
+
 <div align="center">
 
 <img src="docs/images/logo.svg" width="96" alt="">
@@ -117,6 +122,8 @@ system: [the details](speakers/README.md). These have not been tried with real s
 
 ## Install
 
+For testing only: Sonora is [not ready for deployment](#what-has-been-tried).
+
 Take the files from the [latest release](https://github.com/dekiller82/sonora/releases/latest). It has servers and apps for
 Windows, Linux and macOS, on x86-64 and ARM, and the Android app.
 
@@ -157,7 +164,7 @@ your router.
 
 ## What has been tried
 
-Sonora is young. This is where it stands:
+Sonora is in active development and not ready for deployment. Current state:
 
 | | |
 | --- | --- |
