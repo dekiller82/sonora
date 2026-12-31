@@ -167,7 +167,9 @@ async fn serve() -> Result<bool> {
     tokio::spawn(update::run(app.clone()));
     let (stop, stopped) = tokio::sync::oneshot::channel();
     let service = api::router(app.clone()).into_make_service_with_connect_info::<door::Peer>();
-    let server = axum::serve(door::Door::new(listener, app.identity.server()?, app.clone())?, service).with_graceful_shutdown(async {
+    let door = door::Door::new(listener, app.identity.server()?, app.clone())?;
+    db::keep_migration();
+    let server = axum::serve(door, service).with_graceful_shutdown(async {
         let _ = stopped.await;
     });
     let mut server = tokio::spawn(async move { server.await });

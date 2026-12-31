@@ -158,13 +158,7 @@ async fn replace(app: &Arc<App>, release: &up::Release) -> Result<()> {
     let runs = out.is_ok_and(|o| o.status.success() && String::from_utf8_lossy(&o.stdout).trim().ends_with(&format!(" {}", release.version)));
     ensure!(runs, "Sonora {} does not run on this computer, so nothing was changed.", release.version);
     let app = app.clone();
-    tokio::task::spawn_blocking(move || -> Result<()> {
-        let copy = app.dir.join("before-update.db");
-        let _ = std::fs::remove_file(&copy);
-        app.db.lock().execute("VACUUM INTO ?", [copy.to_string_lossy()])?;
-        Ok(())
-    })
-    .await??;
+    tokio::task::spawn_blocking(move || crate::db::save_copy(&app.db.lock(), &app.dir.join("before-update.db"))).await??;
     up::swap(&new, dir, &up::work_dir(dir).join("old"))
 }
 
@@ -222,6 +216,10 @@ pub fn roll_back(problem: anyhow::Error) -> anyhow::Error {
     let Some(dir) = exe.parent() else { return problem };
     tracing::error!("the new version cannot start, going back to the last one: {problem:#}");
     let work = up::work_dir(dir);
+    // The last version would refuse a database that this one has changed.
+    if let Err(e) = crate::db::undo_migration() {
+        return problem.context(format!("the database from before the update could not be put back: {e:#}"));
+    }
     match up::swap(&work.join("old"), dir, &work.join("failed")) {
         Ok(()) => start_again(&exe, (FAILED, up::VERSION.as_ref())),
         Err(e) => problem.context(format!("{e:#}")),
