@@ -1,8 +1,6 @@
 use crate::{App, away, db::next_rev, door, hub::Device, lookup, now_ms, invite, network, podcasts, random_hex, scan, small, update};
-use argon2::Argon2;
-use argon2::password_hash::{PasswordHasher, PasswordVerifier, phc::PasswordHash};
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
-use axum::extract::{ConnectInfo, FromRequestParts, Path, Query, Request, State};
+use axum::extract::{ConnectInfo, DefaultBodyLimit, FromRequestParts, Path, Query, Request, State};
 use axum::http::{HeaderMap, StatusCode, header, request::Parts};
 use axum::response::{Html, IntoResponse, Response};
 use axum::routing::{delete, get, post, put};
@@ -44,14 +42,19 @@ pub fn not_found<T>() -> Res<T> {
     Err(ApiError(StatusCode::NOT_FOUND, "Not found.".into()))
 }
 
+/// Requests with a password wait for their turn, so they must not take much memory.
+fn small_body() -> DefaultBodyLimit {
+    DefaultBodyLimit::max(16 << 10)
+}
+
 pub fn router(app: Arc<App>) -> Router {
     let api = Router::new()
         .route("/server", get(server_info))
-        .route("/setup", post(setup))
-        .route("/login", post(login))
+        .route("/setup", post(setup).layer(small_body()))
+        .route("/login", post(login).layer(small_body()))
         .route("/logout", post(logout))
         .route("/me", get(me))
-        .route("/me/password", put(change_password))
+        .route("/me/password", put(change_password).layer(small_body()))
         .route("/library", get(library))
         .route("/tracks/{id}/stream", get(stream))
         .route("/tracks/{id}/small", get(small_size))
@@ -147,22 +150,6 @@ impl FromRequestParts<Arc<App>> for Admin {
     }
 }
 
-async fn hash_password(pw: String) -> Res<String> {
-    if pw.chars().count() < 8 {
-        return bad("Use a password of at least 8 characters.");
-    }
-    let h = tokio::task::spawn_blocking(move || Argon2::default().hash_password(pw.as_bytes()).map(|h| h.to_string())).await?;
-    h.map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))
-}
-
-async fn password_ok(pw: String, stored: String) -> bool {
-    tokio::task::spawn_blocking(move || {
-        PasswordHash::new(&stored).is_ok_and(|h| Argon2::default().verify_password(pw.as_bytes(), &h).is_ok())
-    })
-    .await
-    .unwrap_or(false)
-}
-
 pub fn new_session(c: &Connection, user: i64, device: &str) -> rusqlite::Result<String> {
     let token = random_hex(32);
     let device: String = device.chars().take(80).collect();
@@ -232,12 +219,16 @@ async fn setup(State(app): S, peer: Option<Extension<ConnectInfo<door::Peer>>>, 
     if name.is_empty() {
         return bad("Choose a user name.");
     }
-    let hash = hash_password(b.password).await?;
+    let done = || ApiError(StatusCode::CONFLICT, "This server is already set up. Sign in instead.".into());
+    if has_users(&app.db.lock())? {
+        return Err(done());
+    }
+    let hash = app.logins.hash_password(b.password).await?;
     let token = {
         let mut c = app.db.lock();
         let tx = c.transaction()?;
         if has_users(&tx)? {
-            return Err(ApiError(StatusCode::CONFLICT, "This server is already set up. Sign in instead.".into()));
+            return Err(done());
         }
         tx.execute("INSERT INTO users(name,pass,admin,created) VALUES(?,?,1,?)", params![name, hash, now_ms()])?;
         let id = tx.last_insert_rowid();
@@ -251,29 +242,17 @@ async fn setup(State(app): S, peer: Option<Extension<ConnectInfo<door::Peer>>>, 
     Ok(Json(token))
 }
 
-async fn login(State(app): S, Json(b): Json<Login>) -> Res {
-    let key = b.username.trim().to_lowercase();
-    let now = now_ms();
-    {
-        // Count the attempt before checking it, so parallel guesses cannot slip past the limit.
-        let mut l = app.logins.lock().unwrap();
-        l.retain(|_, v| now - v.1 < 60_000);
-        let e = l.entry(key.clone()).or_insert((0, now));
-        if e.0 >= 10 {
-            return Err(ApiError(StatusCode::TOO_MANY_REQUESTS, "Too many attempts. Wait a minute and try again.".into()));
-        }
-        e.0 += 1;
-    }
+async fn login(State(app): S, ConnectInfo(peer): ConnectInfo<door::Peer>, Json(b): Json<Login>) -> Res {
+    let (from, name) = (peer.addr.ip().to_canonical(), b.username.trim());
+    app.logins.attempt(from, name)?;
     let row: Option<(i64, String)> =
-        app.db.lock().query_row("SELECT id,pass FROM users WHERE name=?", [b.username.trim()], |r| Ok((r.get(0)?, r.get(1)?))).optional()?;
-    // Check a dummy hash for unknown names, so response time does not reveal which names exist.
-    static DUMMY: std::sync::LazyLock<String> =
-        std::sync::LazyLock::new(|| Argon2::default().hash_password(b"unused").map(|h| h.to_string()).unwrap_or_default());
-    let (id, stored) = row.unwrap_or_else(|| (0, DUMMY.clone()));
-    if !password_ok(b.password, stored).await || id == 0 {
+        app.db.lock().query_row("SELECT id,pass FROM users WHERE name=?", [name], |r| Ok((r.get(0)?, r.get(1)?))).optional()?;
+    let (id, stored) = row.unzip();
+    let ok = app.logins.password_ok(b.password, stored).await?;
+    let Some(id) = id.filter(|_| ok) else {
         return Err(ApiError(StatusCode::UNAUTHORIZED, "Wrong user name or password.".into()));
-    }
-    app.logins.lock().unwrap().remove(&key);
+    };
+    app.logins.succeeded(from, name);
     let c = app.db.lock();
     Ok(Json(if b.app { signed_in(&c, id, &b.device)? } else { json!({"token": new_session(&c, id, &b.device)?}) }))
 }
@@ -296,10 +275,12 @@ struct NewPassword {
 
 async fn change_password(State(app): S, u: User, Json(b): Json<NewPassword>) -> Res<StatusCode> {
     let stored = app.db.lock().query_row("SELECT pass FROM users WHERE id=?", [u.id], |r| r.get(0))?;
-    if !password_ok(b.old, stored).await {
+    app.logins.attempt(&u.token_hash, &u.name)?;
+    if !app.logins.password_ok(b.old, Some(stored)).await? {
         return bad("The current password is not right.");
     }
-    let hash = hash_password(b.new).await?;
+    app.logins.succeeded(&u.token_hash, &u.name);
+    let hash = app.logins.hash_password(b.new).await?;
     let c = app.db.lock();
     c.execute("UPDATE users SET pass=? WHERE id=?", params![hash, u.id])?;
     c.execute("DELETE FROM sessions WHERE user_id=? AND token_hash<>?", params![u.id, u.token_hash])?;
@@ -1008,7 +989,7 @@ async fn add_user(State(app): S, a: Admin, Json(b): Json<UserBody>) -> Res<Statu
     if name.is_empty() {
         return bad("Choose a user name.");
     }
-    let hash = hash_password(b.password.clone().unwrap_or_default()).await?;
+    let hash = app.logins.hash_password(b.password.clone().unwrap_or_default()).await?;
     let id = {
         let c = app.db.lock();
         if c.query_row("SELECT EXISTS(SELECT 1 FROM users WHERE name=?)", [&name], |r| r.get(0))? {
@@ -1026,7 +1007,7 @@ async fn edit_user(State(app): S, a: Admin, Path(id): Path<i64>, Json(b): Json<U
         return bad("You cannot remove your own administrator access.");
     }
     let hash = match b.password {
-        Some(p) => Some(hash_password(p).await?),
+        Some(p) => Some(app.logins.hash_password(p).await?),
         None => None,
     };
     {

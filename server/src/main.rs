@@ -5,6 +5,7 @@ mod door;
 mod feed;
 mod hub;
 mod invite;
+mod logins;
 mod lookup;
 mod network;
 mod podcasts;
@@ -14,7 +15,6 @@ mod update;
 
 use anyhow::{Context, Result};
 use clap::Parser;
-use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, Sender};
@@ -32,7 +32,7 @@ pub struct App {
     pub small_turn: tokio::sync::Mutex<()>,
     pub link_key: [u8; 32],
     pub identity: sonora_trust::Identity,
-    pub logins: Mutex<HashMap<String, (u32, i64)>>,
+    pub logins: logins::Logins,
     pub away: away::Away,
     pub invites: invite::Invites,
     pub lookup: lookup::Lookup,
