@@ -1,3 +1,4 @@
+use crate::calm::{Paced, low_priority};
 use crate::{App, db::next_rev, now_ms, random_hex};
 use anyhow::{Context, Result, anyhow, bail};
 use lofty::config::ParseOptions;
@@ -10,9 +11,11 @@ use rusqlite::{OptionalExtension, params};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
+use std::panic::AssertUnwindSafe;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
-use std::sync::mpsc::{Receiver, RecvTimeoutError, TryRecvError};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
+use std::sync::mpsc::{Receiver, RecvTimeoutError};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Instant, Duration, UNIX_EPOCH};
 
 pub enum Msg {
@@ -399,17 +402,49 @@ pub fn drop_old_waves(app: &App) -> Result<()> {
 
 /// Returns the stored waveform of a track, making it on first use. Blocking.
 pub fn waveform(app: &App, id: &str) -> Result<Vec<u8>> {
-    let stored = |app: &App| {
-        app.db
-            .lock()
-            .query_row("SELECT w.wave FROM waves w JOIN tracks t ON t.id=w.track_id AND t.mtime=w.mtime WHERE t.id=?", [id], |r| r.get(0))
-            .optional()
-    };
-    if let Some(p) = stored(app)? {
+    if let Some(p) = stored_wave(app, id)? {
         return Ok(p);
     }
+    // Apps get one new song at a time, next to the ones that are measured in the background.
     let _one_at_a_time = app.wave_lock.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(p) = stored(app)? {
+    make_wave(app, id)
+}
+
+fn stored_wave(app: &App, id: &str) -> rusqlite::Result<Option<Vec<u8>>> {
+    app.db
+        .lock()
+        .query_row("SELECT w.wave FROM waves w JOIN tracks t ON t.id=w.track_id AND t.mtime=w.mtime WHERE t.id=?", [id], |r| r.get(0))
+        .optional()
+}
+
+/// The songs that are being measured now, so that no two threads do the same one.
+#[derive(Default)]
+pub struct Measuring {
+    ids: Mutex<HashSet<String>>,
+    done: Condvar,
+}
+
+struct Claim<'a>(&'a Measuring, &'a str);
+
+impl Measuring {
+    /// Waits while another thread has this song.
+    fn claim<'a>(&'a self, id: &'a str) -> Claim<'a> {
+        let ids = self.ids.lock().unwrap_or_else(|e| e.into_inner());
+        drop(self.done.wait_while(ids, |ids| !ids.insert(id.to_owned())).unwrap_or_else(|e| e.into_inner()));
+        Claim(self, id)
+    }
+}
+
+impl Drop for Claim<'_> {
+    fn drop(&mut self) {
+        self.0.ids.lock().unwrap_or_else(|e| e.into_inner()).remove(self.1);
+        self.0.done.notify_all();
+    }
+}
+
+fn make_wave(app: &App, id: &str) -> Result<Vec<u8>> {
+    let _claim = app.measuring.claim(id);
+    if let Some(p) = stored_wave(app, id)? {
         return Ok(p);
     }
     let (path, mtime, ms) = track_path(app, id)?.ok_or_else(|| anyhow!("no such track"))?;
@@ -436,7 +471,7 @@ pub fn waveform(app: &App, id: &str) -> Result<Vec<u8>> {
 /// silent, and the loudest sample.
 pub fn measure(path: &Path, duration_ms: i64) -> Result<(Vec<u8>, Option<f64>, f64)> {
     let ext = path.extension().unwrap_or_default().to_string_lossy();
-    let mut dec = sonora_media::Decoder::open(Box::new(std::fs::File::open(path)?), &ext)?;
+    let mut dec = sonora_media::Decoder::open(Box::new(Paced::open(path)?), &ext)?;
     let total = (duration_ms.max(1) as f64 / 1000.0 * dec.rate as f64).max(1.0);
     let channels = dec.channels.max(1);
     // Energy of each band and number of samples, for each slice.
@@ -527,20 +562,47 @@ fn fill_waveforms(app: &App, rx: &Receiver<Msg>) -> bool {
         };
         q.query_map([], |r| r.get(0)).map(|r| r.flatten().collect()).unwrap_or_default()
     };
-    for (i, id) in ids.iter().enumerate() {
-        app.scan_status.lock().unwrap().waveforms_left = ids.len() - i;
-        match rx.try_recv() {
-            Ok(Msg::Changed) => {
-                settle(rx);
-                return true;
+    app.scan_status.lock().unwrap().waveforms_left = ids.len();
+    let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).min(ids.len());
+    let (next, stop) = (AtomicUsize::new(0), AtomicBool::new(false));
+    let work = || {
+        low_priority();
+        while !stop.load(Relaxed)
+            && let Some(id) = ids.get(next.fetch_add(1, Relaxed))
+        {
+            // A damaged file must not end the measuring of the others.
+            match std::panic::catch_unwind(AssertUnwindSafe(|| make_wave(app, id))) {
+                Ok(Ok(_)) => {}
+                Ok(Err(e)) => report(app, format!("waveform: {e:#}")),
+                Err(_) => {
+                    let path = track_path(app, id).ok().flatten().map(|t| t.0).unwrap_or_default();
+                    report(app, format!("waveform: {} could not be read", path.display()));
+                }
             }
-            Ok(Msg::Scan) => return true,
-            Err(TryRecvError::Disconnected) => return false,
-            Err(TryRecvError::Empty) => {}
+            app.scan_status.lock().unwrap().waveforms_left -= 1;
         }
-        if let Err(e) = waveform(app, id) {
-            report(app, format!("waveform: {e:#}"));
+    };
+    let news = std::thread::scope(|s| {
+        let workers: Vec<_> = (0..threads).map(|_| s.spawn(work)).collect();
+        while !workers.iter().all(|w| w.is_finished()) {
+            match rx.recv_timeout(Duration::from_millis(100)) {
+                Err(RecvTimeoutError::Timeout) => {}
+                news => {
+                    stop.store(true, Relaxed);
+                    return Some(news);
+                }
+            }
         }
+        None
+    });
+    match news {
+        Some(Ok(Msg::Changed)) => {
+            settle(rx);
+            return true;
+        }
+        Some(Ok(Msg::Scan)) => return true,
+        Some(Err(_)) => return false,
+        None => {}
     }
     app.scan_status.lock().unwrap().waveforms_left = 0;
     match fill_album_gain(app) {
