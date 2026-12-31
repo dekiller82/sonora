@@ -68,8 +68,13 @@ async fn host(name: &str, files: &[(&str, &str)]) -> Host {
     h
 }
 
+/// Whether the server answers. A connection alone proves nothing: while another test starts a program, that one briefly
+/// holds a copy of the socket with which `free_port` tried the port.
 async fn reqwest_get(base: &str) -> bool {
-    tokio::net::TcpStream::connect(base.trim_start_matches("http://")).await.is_ok()
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let Ok(mut s) = tokio::net::TcpStream::connect(base.trim_start_matches("http://")).await else { return false };
+    let _ = s.write_all(b"GET /api/v1/server HTTP/1.1\r\nhost: localhost\r\nconnection: close\r\n\r\n").await;
+    s.read_u8().await.is_ok()
 }
 
 async fn until(what: &str, mut ok: impl AsyncFnMut() -> bool) {
