@@ -114,6 +114,8 @@ struct Queue {
     rev: u64,
     shuffle: bool,
     repeat: Repeat,
+    /// The order without shuffle, by `uid`. Only kept up while shuffled, see [`Queue::unshuffled`].
+    order: Vec<u64>,
 }
 
 impl Queue {
@@ -123,6 +125,28 @@ impl Queue {
     }
     fn find(&self, uid: u64) -> Option<usize> {
         self.items.iter().position(|i| i.uid == uid)
+    }
+    /// The entries in the order they have without shuffle. New entries get higher numbers, so those that
+    /// `order` does not know follow by number.
+    fn unshuffled(&self) -> Vec<u64> {
+        let mut all: Vec<u64> = self.items.iter().map(|i| i.uid).collect();
+        if self.shuffle {
+            let known: HashMap<u64, usize> = self.order.iter().enumerate().map(|(i, u)| (*u, i)).collect();
+            all.sort_by_key(|u| (known.get(u).copied().unwrap_or(usize::MAX), *u));
+        }
+        all
+    }
+    /// Adds songs after the current one or at the end, in the shuffled and in the normal order.
+    fn enqueue(&mut self, songs: Vec<Arc<Song>>, next: bool) {
+        let mut order = self.unshuffled();
+        let next = next && !self.items.is_empty();
+        let at = if next { self.index + 1 } else { self.items.len() };
+        let place = if next { order.iter().position(|u| *u == self.items[self.index].uid).map_or(order.len(), |i| i + 1) } else { order.len() };
+        let new: Vec<_> = songs.into_iter().map(|s| self.add(s)).collect();
+        order.splice(place..place, new.iter().map(|i| i.uid));
+        self.items.splice(at..at, new);
+        self.order = order;
+        self.rev += 1;
     }
     /// What plays on its own after the entry `uid`.
     fn after(&self, uid: u64) -> Option<Item> {
@@ -139,11 +163,13 @@ impl Queue {
             return;
         }
         let current = self.items[self.index].uid;
+        self.order = self.unshuffled();
         if on {
             self.items.swap(0, self.index);
             self.items[1..].shuffle(&mut rand::rng());
         } else {
-            self.items.sort_by_key(|i| i.uid);
+            let place: HashMap<u64, usize> = self.order.iter().enumerate().map(|(i, u)| (*u, i)).collect();
+            self.items.sort_by_key(|i| place[&i.uid]);
         }
         self.index = self.find(current).unwrap_or(0);
         self.shuffle = on;
@@ -207,6 +233,11 @@ impl Player {
         lock(&self.queue).items.clone()
     }
 
+    /// The place that each entry of the queue has without shuffle.
+    pub fn places(&self) -> HashMap<u64, u64> {
+        lock(&self.queue).unshuffled().into_iter().zip(0..).collect()
+    }
+
     fn interrupt(&self, c: Cmd) {
         self.interrupts.fetch_add(1, SeqCst);
         let _ = self.tx.send(c);
@@ -238,27 +269,34 @@ impl Player {
 
     /// Puts back an earlier queue without playing it. Each song comes with its place before shuffling.
     pub fn restore(&self, songs: Vec<(Arc<Song>, u64)>, index: usize, at_ms: i64, shuffle: bool, repeat: Repeat) {
-        let uid = {
+        if let Some(uid) = self.fill_queue(songs, index, shuffle, repeat) {
+            self.interrupt(Cmd::Restore { uid, at_ms });
+        }
+    }
+
+    /// Goes on with the queue of another device. Each song comes with its place before shuffling.
+    pub fn take_over(&self, songs: Vec<(Arc<Song>, u64)>, index: usize, at_ms: i64, shuffle: bool, repeat: Repeat) {
+        if let Some(uid) = self.fill_queue(songs, index, shuffle, repeat) {
+            self.shared.paused.store(false, Relaxed);
+            self.load(uid, at_ms);
+        }
+    }
+
+    fn fill_queue(&self, songs: Vec<(Arc<Song>, u64)>, index: usize, shuffle: bool, repeat: Repeat) -> Option<u64> {
+        {
             let mut q = lock(&self.queue);
-            let Some(uid) = songs.get(index).map(|s| q.next_uid + 1 + s.1) else { return };
+            let uid = songs.get(index).map(|s| q.next_uid + 1 + s.1)?;
             let first = q.next_uid + 1;
             q.next_uid = first + songs.iter().map(|s| s.1).max().unwrap_or(0);
             q.items = songs.into_iter().map(|(song, place)| Item { uid: first + place, song }).collect();
             (q.index, q.shuffle, q.repeat) = (index, shuffle, repeat);
             q.rev += 1;
-            uid
-        };
-        self.interrupt(Cmd::Restore { uid, at_ms });
+            Some(uid)
+        }
     }
 
     pub fn enqueue(&self, songs: Vec<Arc<Song>>, next: bool) {
-        {
-            let mut q = lock(&self.queue);
-            let at = if next && !q.items.is_empty() { q.index + 1 } else { q.items.len() };
-            let new: Vec<_> = songs.into_iter().map(|s| q.add(s)).collect();
-            q.items.splice(at..at, new);
-            q.rev += 1;
-        }
+        lock(&self.queue).enqueue(songs, next);
         let _ = self.tx.send(Cmd::Wake);
     }
 

@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       notes:
-        description: What is new, in a few words. People see this in the app.
+        description: What is new, in a few words. People see this in the app. The release page shows docs/releases/VERSION.md, if there is one.
         required: true
 permissions:
   contents: write
@@ -72,4 +72,6 @@ jobs:
         run: |
           tools/make-feed.sh "$VERSION" files "https://github.com/$HOME_REPO/releases/download/v$VERSION" "$RUNNER_TEMP/keys/update.pem" "$NOTES"
           # The files go up first and the release appears at once, so nobody sees half of it.
-          gh release create "v$VERSION" files/* --repo "$HOME_REPO" --target "$GITHUB_SHA" --title "Sonora $VERSION" --notes "$NOTES"
+          page=docs/releases/$VERSION.md
+          [ -f "$page" ] || { page=$RUNNER_TEMP/notes.md; printf '%s\n' "$NOTES" > "$page"; }
+          gh release create "v$VERSION" files/* --repo "$HOME_REPO" --target "$GITHUB_SHA" --title "Sonora $VERSION" --notes-file "$page"

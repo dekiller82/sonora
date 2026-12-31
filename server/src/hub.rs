@@ -5,6 +5,7 @@ use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Instant;
 use tokio::sync::mpsc::Sender;
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -18,6 +19,8 @@ struct Conn {
     user: i64,
     device: Device,
     state: Value,
+    /// When the state came.
+    since: Instant,
     tx: Sender<String>,
 }
 
@@ -30,7 +33,7 @@ pub struct Hub {
 impl Hub {
     pub fn join(&self, user: i64, device: Device, tx: Sender<String>) -> u64 {
         let key = self.next.fetch_add(1, Ordering::Relaxed);
-        self.conns.lock().unwrap().insert(key, Conn { user, device, state: Value::Null, tx });
+        self.conns.lock().unwrap().insert(key, Conn { user, device, state: Value::Null, since: Instant::now(), tx });
         self.announce(user);
         key
     }
@@ -47,6 +50,7 @@ impl Hub {
             let mut conns = self.conns.lock().unwrap();
             let Some(c) = conns.get_mut(&key) else { return };
             c.state = state;
+            c.since = Instant::now();
             c.user
         };
         self.announce(user);
@@ -57,17 +61,20 @@ impl Hub {
         let conns = self.conns.lock().unwrap();
         let Some(me) = conns.get(&from) else { return };
         let msg = json!({"type": "command", "from": me.device.id, "command": command}).to_string();
-        for c in conns.values().filter(|c| c.user == me.user && c.device.id == to) {
-            let _ = c.tx.try_send(msg.clone());
+        if let Some((_, c)) = conns.iter().filter(|(_, c)| c.user == me.user && c.device.id == to).max_by_key(|(k, _)| **k) {
+            let _ = c.tx.try_send(msg);
         }
     }
 
     fn announce(&self, user: i64) {
         let conns = self.conns.lock().unwrap();
         let mine: Vec<_> = conns.values().filter(|c| c.user == user).collect();
-        let list: Vec<_> = mine
+        // A device that lost its connection and came back is there twice for a while. Only the new one counts.
+        let newest = |k: &u64, c: &Conn| !conns.iter().any(|(j, d)| j > k && d.user == user && d.device.id == c.device.id);
+        let list: Vec<_> = conns
             .iter()
-            .map(|c| json!({"id": c.device.id, "name": c.device.name, "kind": c.device.kind, "state": c.state}))
+            .filter(|(k, c)| c.user == user && newest(k, c))
+            .map(|(_, c)| json!({"id": c.device.id, "name": c.device.name, "kind": c.device.kind, "state": c.state, "ageMs": c.since.elapsed().as_millis() as u64}))
             .collect();
         let msg = json!({"type": "devices", "devices": list}).to_string();
         for c in mine {

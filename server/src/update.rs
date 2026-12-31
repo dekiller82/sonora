@@ -1,7 +1,7 @@
 //! Replaces the server with a new version from the administration page, and restarts it.
 
 use crate::api::{Admin, ApiError};
-use crate::{App, now_ms};
+use crate::{App, Next, now_ms};
 use anyhow::{Result, anyhow, ensure};
 use axum::extract::State;
 use axum::http::StatusCode;
@@ -17,6 +17,8 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 use tokio::sync::Notify;
 
+/// Name of the running program in the downloads, which can hold more than one.
+pub static PROGRAM: OnceLock<&str> = OnceLock::new();
 /// Tells a freshly updated server which program to restore when it cannot start.
 const UPDATED: &str = "SONORA_UPDATED";
 /// Tells the restored server which version could not start.
@@ -30,17 +32,32 @@ pub struct Updates {
     busy: AtomicBool,
     received: AtomicU64,
     restart: Notify,
-    restarting: AtomicBool,
+    next: Mutex<Next>,
 }
 
 impl Updates {
-    /// Waits until a new version is in place.
+    /// Keeps updates away until the server starts again, or `release` is called. False when one is going on.
+    pub fn hold(&self) -> bool {
+        !self.busy.swap(true, Relaxed)
+    }
+
+    pub fn release(&self) {
+        self.busy.store(false, Relaxed);
+    }
+
+    /// Restarts the server for a reason other than a new version.
+    pub fn start_again(&self) {
+        *self.next.lock().unwrap() = Next::Restored;
+        self.restart.notify_one();
+    }
+
+    /// Waits until the server has to stop for a restart.
     pub async fn ready(&self) {
         self.restart.notified().await;
     }
 
-    pub fn restarting(&self) -> bool {
-        self.restarting.load(Relaxed)
+    pub fn next(&self) -> Next {
+        *self.next.lock().unwrap()
     }
 }
 
@@ -134,7 +151,7 @@ fn begin(app: Arc<App>) {
         match replace(&app, &release).await {
             Ok(()) => {
                 tracing::info!("Sonora {} is installed, restarting", release.version);
-                app.updates.restarting.store(true, Relaxed);
+                *app.updates.next.lock().unwrap() = Next::Updated;
                 app.updates.restart.notify_one();
             }
             Err(e) => {
@@ -152,19 +169,21 @@ async fn replace(app: &Arc<App>, release: &up::Release) -> Result<()> {
     let new = up::stage(&release.files[&name], &name, dir, |n| app.updates.received.store(n, Relaxed)).await?;
     // The installed program may have another name than the one in the download.
     let program = new.join(exe.file_name().unwrap_or_default());
-    std::fs::rename(new.join(format!("sonora-server{}", std::env::consts::EXE_SUFFIX)), &program)?;
+    let named = |n: &str| format!("{n}{}", std::env::consts::EXE_SUFFIX);
+    let own = named(PROGRAM.get().copied().unwrap_or("sonora-server"));
+    std::fs::rename(new.join(&own), &program)?;
+    // A Linux server without a desktop has no use for the program with the icon. On Windows, everyone gets it.
+    for other in ["sonora-server", "sonora-tray"].map(named) {
+        if !cfg!(windows) && other != own && !dir.join(&other).exists() {
+            let _ = std::fs::remove_file(new.join(&other));
+        }
+    }
     // Run it once first: a program for a newer system than this one must not replace a working one.
     let out = tokio::process::Command::new(&program).arg("--version").output().await;
     let runs = out.is_ok_and(|o| o.status.success() && String::from_utf8_lossy(&o.stdout).trim().ends_with(&format!(" {}", release.version)));
     ensure!(runs, "Sonora {} does not run on this computer, so nothing was changed.", release.version);
     let app = app.clone();
-    tokio::task::spawn_blocking(move || -> Result<()> {
-        let copy = app.dir.join("before-update.db");
-        let _ = std::fs::remove_file(&copy);
-        app.db.lock().execute("VACUUM INTO ?", [copy.to_string_lossy()])?;
-        Ok(())
-    })
-    .await??;
+    tokio::task::spawn_blocking(move || crate::db::save_copy(&app.db.lock(), &app.dir.join("before-update.db"))).await??;
     up::swap(&new, dir, &up::work_dir(dir).join("old"))
 }
 
@@ -191,10 +210,15 @@ pub async fn run(app: Arc<App>) {
     }
 }
 
+/// Whether this start follows an update, and not a person or the system starting it.
+pub fn just_updated() -> bool {
+    [UPDATED, FAILED].iter().any(|v| std::env::var_os(v).is_some())
+}
+
 /// Starts the program again with the same options. Returns only when that fails.
-fn start_again(exe: &Path, env: (&str, &std::ffi::OsStr)) -> anyhow::Error {
+fn start_again(exe: &Path, env: Option<(&str, &std::ffi::OsStr)>) -> anyhow::Error {
     let mut c = Command::new(exe);
-    c.args(std::env::args_os().skip(1)).env_remove(UPDATED).env_remove(FAILED).env(env.0, env.1);
+    c.args(std::env::args_os().skip(1)).env_remove(UPDATED).env_remove(FAILED).envs(env);
     #[cfg(unix)]
     {
         // Keeps the process id, so systemd and Docker see one server that never stopped.
@@ -208,10 +232,10 @@ fn start_again(exe: &Path, env: (&str, &std::ffi::OsStr)) -> anyhow::Error {
     }
 }
 
-/// Call when the old server has let go of its port.
-pub fn restart() -> anyhow::Error {
+/// Call when the old server has let go of its port. `updated` says whether a new version is in place.
+pub fn restart(updated: bool) -> anyhow::Error {
     match exe() {
-        Ok(e) => start_again(e, (UPDATED, e.as_os_str())),
+        Ok(e) => start_again(e, updated.then(|| (UPDATED, e.as_os_str()))),
         Err(e) => e,
     }
 }
@@ -222,8 +246,12 @@ pub fn roll_back(problem: anyhow::Error) -> anyhow::Error {
     let Some(dir) = exe.parent() else { return problem };
     tracing::error!("the new version cannot start, going back to the last one: {problem:#}");
     let work = up::work_dir(dir);
+    // The last version would refuse a database that this one has changed.
+    if let Err(e) = crate::db::undo_migration() {
+        return problem.context(format!("the database from before the update could not be put back: {e:#}"));
+    }
     match up::swap(&work.join("old"), dir, &work.join("failed")) {
-        Ok(()) => start_again(&exe, (FAILED, up::VERSION.as_ref())),
+        Ok(()) => start_again(&exe, Some((FAILED, up::VERSION.as_ref()))),
         Err(e) => problem.context(format!("{e:#}")),
     }
 }

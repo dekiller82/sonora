@@ -1,11 +1,14 @@
 //! Short encrypted notes in the public network: a list of addresses under a key.
 
-use crate::crypto::Place;
+use crate::crypto::{Place, sha};
+use crate::public;
 use crate::socket::Socket;
 use anyhow::{Result, ensure};
 use mainline::{MutableItem, async_dht::AsyncDht};
 use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
+use tokio::sync::broadcast::error::RecvError;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 fn now_ms() -> i64 {
@@ -21,6 +24,19 @@ pub struct Spot {
     /// Where apps leave their own notes, in the server's. It changes when a device is removed.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub knock: String,
+    /// In an app's note, the [`Spot::id`] of what it remembered about the server.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub used: String,
+}
+
+impl Spot {
+    /// The same for as long as an app that remembers this can still find the server with it.
+    pub fn id(&self) -> String {
+        // Home and IPv6 addresses change often, and do not matter while the usual way in stays the same.
+        let usual = self.at.iter().find(|a| public(**a)).filter(|_| !self.strict);
+        let way_in = usual.map_or_else(|| format!("{:?}", self.at), |a| a.to_string());
+        sha(&[b"sonora spot", self.knock.as_bytes(), way_in.as_bytes()]).iter().take(8).map(|b| format!("{b:02x}")).collect()
+    }
 }
 
 pub fn read(place: &Place, value: &[u8]) -> Option<Spot> {
@@ -31,14 +47,17 @@ pub fn read(place: &Place, value: &[u8]) -> Option<Spot> {
     Some(s)
 }
 
-pub async fn leave(dht: &AsyncDht, place: &Place, here: &Spot, after: i64) -> Result<()> {
+fn sealed(place: &Place, here: &Spot, after: i64) -> Result<MutableItem> {
     let value = place.seal(&serde_json::to_vec(here)?);
     ensure!(value.len() <= 1000, "too many addresses");
     // The clocks of two devices can differ, and the network only takes a higher number. Any node can claim to have
     // seen a number, so it must not lead far into the future.
     let now = now_ms();
-    let item = MutableItem::new(place.sign.clone(), &value, now.max(after.min(now + 24 * 3_600_000) + 1), None);
-    dht.put_mutable(item, None).await?;
+    Ok(MutableItem::new(place.sign.clone(), &value, now.max(after.min(now + 24 * 3_600_000) + 1), None))
+}
+
+pub async fn leave(dht: &AsyncDht, place: &Place, here: &Spot, after: i64) -> Result<()> {
+    dht.put_mutable(sealed(place, here, after)?, None).await?;
     Ok(())
 }
 
@@ -47,7 +66,7 @@ pub async fn find(dht: &AsyncDht, place: &Place) -> Option<(i64, Spot)> {
     Some((item.seq(), read(place, item.value())?))
 }
 
-#[derive(Default, Debug)]
+#[derive(Default)]
 pub struct Asked {
     /// This device's outside address, as each node saw it.
     pub seen: Vec<SocketAddrV4>,
@@ -55,10 +74,102 @@ pub struct Asked {
     pub last: i64,
     /// What the nodes hold. Nothing is known about it until it can be decrypted.
     pub notes: Vec<Vec<u8>>,
+    /// The nodes that answered.
+    pub from: Vec<Node>,
+    /// Nodes that these know near the note.
+    pub near: Vec<(NodeId, SocketAddrV4)>,
+}
+
+pub type NodeId = [u8; 20];
+
+/// A node that answered. The token lets this device leave a note with it for a few minutes.
+pub struct Node {
+    id: NodeId,
+    pub at: SocketAddrV4,
+    token: Vec<u8>,
+}
+
+/// How many nodes the server asks for notes from apps. Apps leave them with the 20 closest.
+pub const ASK: usize = 16;
+
+/// The nodes closest to a note, found by asking `start` and then only nodes that are closer. The same start leads to the
+/// same nodes, so repeating this shows this device's address to hardly anyone new, unlike joining the network again.
+/// `late` is how long to wait for slow nodes when half of them answered.
+pub async fn walk(socket: &Socket, start: &[SocketAddrV4], place: &Place, late: Duration) -> Vec<Node> {
+    let target: NodeId = *place.target().as_bytes();
+    let far = |id: &NodeId| -> NodeId { std::array::from_fn(|i| id[i] ^ target[i]) };
+    let (mut found, mut asked, mut next) = (Vec::<Node>::new(), HashSet::new(), start.to_vec());
+    for _ in 0..12 {
+        asked.extend(next.iter().copied());
+        let r = ask_for(socket, &next, place, Duration::from_millis(1500), late).await;
+        found.extend(r.from);
+        found.sort_by_key(|n| far(&n.id));
+        found.truncate(ASK);
+        let last = found.get(ASK - 1).map(|n| far(&n.id));
+        let mut near = r.near;
+        near.retain(|(id, a)| !asked.contains(a) && last.is_none_or(|l| far(id) < l) && a.port() != 0 && (cfg!(debug_assertions) || is_outside(*a.ip())));
+        near.sort_by_key(|n| far(&n.0));
+        near.dedup_by_key(|n| n.1);
+        next = near.into_iter().map(|n| n.1).take(ASK).collect();
+        if next.is_empty() {
+            break;
+        }
+    }
+    found
+}
+
+/// Leaves a note like [`leave`], but starts from known nodes and does not join the network. Fails when few take it,
+/// and otherwise returns who did: a good start for the next time.
+pub async fn leave_from(socket: &Socket, start: &[SocketAddrV4], place: &Place, here: &Spot) -> Result<Vec<SocketAddrV4>> {
+    let item = sealed(place, here, 0)?;
+    let nodes = walk(socket, start, place, Duration::from_millis(400)).await;
+    let (id, tag): ([u8; 20], [u8; 4]) = (rand::random(), rand::random());
+    let mut answers = socket.answers();
+    for n in nodes.iter().filter(|n| !n.token.is_empty()) {
+        let text = |q: &mut Vec<u8>, key: &str, v: &[u8]| {
+            q.extend(format!("{}:{key}{}:", key.len(), v.len()).bytes());
+            q.extend(v);
+        };
+        let mut q = b"d1:ad".to_vec();
+        text(&mut q, "id", &id);
+        text(&mut q, "k", item.key());
+        q.extend(format!("3:seqi{}e", item.seq()).bytes());
+        text(&mut q, "sig", item.signature());
+        text(&mut q, "target", item.target().as_bytes()); // not in the standard, but some nodes want it
+        text(&mut q, "token", &n.token);
+        text(&mut q, "v", item.value());
+        q.extend(b"e1:q3:put1:t4:");
+        q.extend(tag);
+        q.extend(b"1:y1:qe");
+        socket.send(&q, n.at.into());
+    }
+    let (mut took, end) = (HashSet::new(), tokio::time::Instant::now() + Duration::from_millis(1500));
+    while took.len() < nodes.len() {
+        match tokio::time::timeout_at(end, answers.recv()).await {
+            Ok(Ok((from, b))) => {
+                if nodes.iter().any(|n| SocketAddr::from(n.at) == from) && field(&b, &[b"t"]) == Some(&tag) && field(&b, &[b"y"]) == Some(b"r") {
+                    took.insert(from);
+                }
+            }
+            Ok(Err(RecvError::Lagged(_))) => {}
+            _ => break,
+        }
+    }
+    ensure!(took.len() >= ASK / 2, "only {} nodes took the note", took.len());
+    Ok(nodes.iter().map(|n| n.at).filter(|a| took.contains(&SocketAddr::from(*a))).collect())
+}
+
+fn is_outside(a: Ipv4Addr) -> bool {
+    !(a.is_private() || a.is_loopback() || a.is_link_local() || a.is_multicast() || a.is_unspecified() || a.is_broadcast())
 }
 
 /// Asks a few nodes for a note with small direct packets, and learns at which address they see this device.
 pub async fn ask(socket: &Socket, nodes: &[SocketAddrV4], place: &Place, wait: Duration) -> Asked {
+    ask_for(socket, nodes, place, wait, wait).await
+}
+
+/// `late` is how long to wait for the others when half of them answered.
+async fn ask_for(socket: &Socket, nodes: &[SocketAddrV4], place: &Place, wait: Duration, late: Duration) -> Asked {
     let mut out = Asked::default();
     let mut answers = socket.answers();
     let id: [u8; 20] = rand::random();
@@ -72,13 +183,27 @@ pub async fn ask(socket: &Socket, nodes: &[SocketAddrV4], place: &Place, wait: D
     q.extend(b"1:y1:qe");
     nodes.iter().for_each(|n| socket.send(&q, (*n).into()));
     let mut left = nodes.len();
-    let end = tokio::time::Instant::now() + wait;
+    let mut end = tokio::time::Instant::now() + wait;
     while left > 0 {
-        let Ok(Ok((from, b))) = tokio::time::timeout_at(end, answers.recv()).await else { break };
+        let (from, b) = match tokio::time::timeout_at(end, answers.recv()).await {
+            Ok(Ok(a)) => a,
+            Ok(Err(RecvError::Lagged(_))) => continue,
+            _ => break,
+        };
         if !nodes.iter().any(|n| SocketAddr::from(*n) == from) || field(&b, &[b"t"]) != Some(&tag) {
             continue;
         }
         left -= 1;
+        if left == nodes.len() / 2 {
+            end = end.min(tokio::time::Instant::now() + late);
+        }
+        if let (Some(id), SocketAddr::V4(a)) = (field(&b, &[b"r", b"id"]).and_then(|i| i.try_into().ok()), from) {
+            out.from.push(Node { id, at: a, token: field(&b, &[b"r", b"token"]).filter(|t| t.len() < 100).unwrap_or_default().to_vec() });
+        }
+        for n in field(&b, &[b"r", b"nodes"]).unwrap_or_default().as_chunks::<26>().0.iter().take(20) {
+            let at = SocketAddrV4::new(Ipv4Addr::new(n[20], n[21], n[22], n[23]), u16::from_be_bytes([n[24], n[25]]));
+            out.near.push((n[..20].try_into().expect("20 bytes"), at));
+        }
         if let Some([a, b, c, d, p, q]) = field(&b, &[b"ip"]) {
             let me = SocketAddrV4::new(Ipv4Addr::new(*a, *b, *c, *d), u16::from_be_bytes([*p, *q]));
             out.seen.push(me);

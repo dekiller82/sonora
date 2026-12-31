@@ -1,19 +1,26 @@
+//! The server without its start: `sonora-server` runs it in a terminal or as a service, `sonora-tray` with an icon.
+
 mod api;
-mod away;
+pub mod away;
+mod backup;
+mod calm;
+mod cue;
 mod db;
 mod door;
 mod feed;
-mod hub;
+pub mod hub;
 mod invite;
+mod logins;
 mod lookup;
 mod network;
 mod podcasts;
-mod scan;
+pub mod scan;
 mod small;
-mod update;
+mod tempo;
+mod unused;
+pub mod update;
 
 use anyhow::{Context, Result};
-use clap::Parser;
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -29,21 +36,31 @@ pub struct App {
     pub scan_tx: Sender<scan::Msg>,
     pub scan_status: Mutex<scan::Status>,
     pub wave_lock: Mutex<()>,
-    pub small_turn: tokio::sync::Mutex<()>,
+    pub measuring: scan::Measuring,
+    /// How long songs are to the sample, with the time of the file, for small copies.
+    pub lengths: Mutex<HashMap<String, (i64, sonora_media::small::Length)>>,
+    pub cues: Mutex<cue::Known>,
     pub link_key: [u8; 32],
     pub identity: sonora_trust::Identity,
-    pub logins: Mutex<HashMap<String, (u32, i64)>>,
+    pub logins: logins::Logins,
     pub away: away::Away,
     pub invites: invite::Invites,
     pub lookup: lookup::Lookup,
     pub updates: update::Updates,
+    pub backup: backup::Turn,
     pub podcasts: podcasts::Podcasts,
 }
 
 impl App {
+    /// Whether nobody has an account yet, so the setup page is next.
+    pub fn is_new(&self) -> bool {
+        self.db.lock().query_row("SELECT NOT EXISTS(SELECT 1 FROM users)", [], |r| r.get(0)).unwrap_or(false)
+    }
+
     /// The receiver goes to the scanner.
     pub fn new(dir: PathBuf, port: u16, sites: lookup::Sites) -> Result<(Arc<Self>, Receiver<scan::Msg>)> {
         let (scan_tx, scan_rx) = std::sync::mpsc::channel();
+        backup::apply(&dir)?;
         let db = db::Db::open(&dir.join("sonora.db"))?;
         // Before this server had a key, sign-ins crossed the network where others could read them, so they end here.
         let first = !dir.join("server.key").exists();
@@ -65,24 +82,27 @@ impl App {
             scan_tx,
             scan_status: Default::default(),
             wave_lock: Default::default(),
-            small_turn: Default::default(),
+            measuring: Default::default(),
+            lengths: Default::default(),
+            cues: Default::default(),
             logins: Default::default(),
             updates: Default::default(),
+            backup: Default::default(),
         };
         Ok((Arc::new(app), scan_rx))
     }
 }
 
-/// Self-hosted music server. Everything except these two options is set in the web interface.
-#[derive(Parser)]
-#[command(version)]
-struct Args {
+/// Where the server listens unless told otherwise.
+pub const LISTEN: &str = "0.0.0.0:4747";
+
+/// How a program runs the server.
+pub struct Options {
     /// Folder for the database and artwork
-    #[arg(long, default_value = "sonora-data")]
-    data: PathBuf,
-    /// Address and port to listen on
-    #[arg(long, default_value = "0.0.0.0:4747")]
-    listen: SocketAddr,
+    pub data: PathBuf,
+    pub listen: SocketAddr,
+    /// Name of the running program in the downloads, so that an update replaces it with its own successor.
+    pub program: &'static str,
 }
 
 pub fn now_ms() -> i64 {
@@ -104,35 +124,42 @@ pub fn secret(dir: &std::path::Path, name: &str) -> Result<[u8; 32]> {
     Ok(key)
 }
 
-fn main() -> Result<()> {
-    let runtime = tokio::runtime::Runtime::new()?;
-    let result = runtime.block_on(serve());
-    runtime.shutdown_timeout(std::time::Duration::from_secs(1));
-    match result {
-        Ok(true) => Err(update::restart()),
-        Ok(false) => Ok(()),
-        Err(e) => {
-            let e = update::roll_back(e);
-            // Started from its folder on Windows, the window would close before anyone can read this.
-            #[cfg(windows)]
-            if std::io::IsTerminal::is_terminal(&std::io::stdin()) {
-                eprintln!("Sonora could not start: {e:#}\n\nPress Enter to close this window.");
-                let _ = std::io::stdin().read_line(&mut String::new());
-            }
-            Err(e)
-        }
-    }
+/// What happens after the server has let go of its port.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Next {
+    #[default]
+    Stop,
+    /// Start again, as the new version.
+    Updated,
+    /// Start again, with the data of a backup.
+    Restored,
 }
 
-/// Runs the server until it is stopped. Returns true when it should start again as a new version.
-async fn serve() -> Result<bool> {
+/// Writes what the server reports to a terminal or a file.
+pub fn log_to<W>(to: W, colors: bool)
+where
+    W: for<'a> tracing_subscriber::fmt::MakeWriter<'a> + Send + Sync + 'static,
+{
     use tracing_subscriber::prelude::*;
     let filter = tracing_subscriber::filter::Targets::new()
         .with_default(tracing::Level::ERROR)
         .with_target("sonora_server", tracing::Level::INFO)
+        .with_target("sonora_tray", tracing::Level::INFO)
         .with_target("sonora_away", tracing::Level::INFO);
-    tracing_subscriber::registry().with(tracing_subscriber::fmt::layer()).with(filter).init();
-    let args = Args::parse();
+    tracing_subscriber::registry().with(tracing_subscriber::fmt::layer().with_ansi(colors).with_writer(to)).with(filter).init();
+}
+
+/// Runs the server until `stop` or Ctrl+C. Returns whether it should start again.
+/// `ready` gets the server as soon as it listens.
+pub fn run(options: Options, stop: impl Future<Output = ()>, ready: impl FnOnce(&Arc<App>)) -> Result<Next> {
+    let runtime = tokio::runtime::Runtime::new()?;
+    let result = runtime.block_on(serve(options, stop, ready));
+    runtime.shutdown_timeout(std::time::Duration::from_secs(1));
+    result
+}
+
+async fn serve(args: Options, stop_asked: impl Future<Output = ()>, ready: impl FnOnce(&Arc<App>)) -> Result<Next> {
+    let _ = update::PROGRAM.set(args.program);
     std::fs::create_dir_all(args.data.join("art")).with_context(|| format!("create {}", args.data.display()))?;
     #[cfg(unix)]
     {
@@ -143,6 +170,8 @@ async fn serve() -> Result<bool> {
         tokio::net::TcpListener::bind(args.listen).await.with_context(|| format!("cannot listen on {}", args.listen))?;
     let port = listener.local_addr()?.port();
     let elsewhere = !listener.local_addr()?.ip().is_loopback();
+    // Earlier test versions kept small copies here.
+    let _ = std::fs::remove_dir_all(args.data.join("small"));
     let (app, scan_rx) = App::new(args.data, port, Default::default())?;
     if app.db.setting("server_id").is_none() {
         app.db.set_setting("server_id", &random_hex(8))?;
@@ -152,36 +181,34 @@ async fn serve() -> Result<bool> {
     std::thread::Builder::new().name("scanner".into()).spawn(move || scan::run(scanner, scan_rx))?;
     tokio::spawn(lookup::run(app.clone()));
     tokio::spawn(podcasts::run(app.clone()));
+    tokio::spawn(unused::run(app.clone()));
     if elsewhere {
         tokio::spawn(network::answer(app.clone()));
     }
     tracing::info!("Sonora {} is ready: open http://localhost:{port} to set it up", env!("CARGO_PKG_VERSION"));
     tracing::info!("Security code of this server: {}", app.identity.pin().code());
-    // On Windows people start the program from its folder, and see only a black window.
-    #[cfg(windows)]
-    if std::io::IsTerminal::is_terminal(&std::io::stdout())
-        && app.db.lock().query_row("SELECT NOT EXISTS(SELECT 1 FROM users)", [], |r| r.get(0)).unwrap_or(false)
-    {
-        let _ = std::process::Command::new("explorer").arg(format!("http://localhost:{port}")).spawn();
-    }
+    ready(&app);
     tokio::spawn(update::run(app.clone()));
     let (stop, stopped) = tokio::sync::oneshot::channel();
     let service = api::router(app.clone()).into_make_service_with_connect_info::<door::Peer>();
-    let server = axum::serve(door::Door::new(listener, app.identity.server()?, app.clone())?, service).with_graceful_shutdown(async {
+    let door = door::Door::new(listener, app.identity.server()?, app.clone())?;
+    db::keep_migration();
+    let server = axum::serve(door, service).with_graceful_shutdown(async {
         let _ = stopped.await;
     });
     let mut server = tokio::spawn(async move { server.await });
     tokio::select! {
         r = &mut server => {
             r??;
-            return Ok(false);
+            return Ok(Next::Stop);
         }
         _ = tokio::signal::ctrl_c() => {}
+        _ = stop_asked => {}
         _ = app.updates.ready() => {}
     }
     let _ = stop.send(());
     // Apps keep a live link open, so waiting for every connection to end could take forever.
     let _ = tokio::time::timeout(std::time::Duration::from_secs(3), &mut server).await;
     server.abort();
-    Ok(app.updates.restarting())
+    Ok(app.updates.next())
 }

@@ -1,6 +1,8 @@
 //! Everything the Sonora apps share: servers, the merged library, downloads and playback.
 
+pub mod cache;
 pub mod discover;
+pub mod downloads;
 pub mod dsp;
 pub mod library;
 pub mod mixes;
@@ -8,8 +10,10 @@ pub mod output;
 pub mod player;
 pub mod podcasts;
 
+pub mod save;
 pub mod source;
 pub mod speakers;
+pub mod tempo;
 pub mod update;
 mod way;
 

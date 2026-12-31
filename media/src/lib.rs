@@ -3,6 +3,7 @@
 pub mod convert;
 pub mod small;
 mod chapters;
+pub mod cue;
 pub use chapters::{Chapter, chapters};
 
 use anyhow::{Context, Result, anyhow};
@@ -31,6 +32,8 @@ fn codecs() -> &'static CodecRegistry {
     })
 }
 
+type Jump = Box<dyn Fn(f64) -> Box<dyn MediaSource> + Send + Sync>;
+
 /// Decodes one file to interleaved `f32`, which holds 16-bit and 24-bit samples exactly.
 pub struct Decoder {
     format: Box<dyn FormatReader>,
@@ -41,6 +44,8 @@ pub struct Decoder {
     skip_until: Option<f64>,
     lead_in: f64,
     frames: Option<u64>,
+    /// Gives the file again from about a point in seconds, for files that are not searched but asked for anew.
+    jump: Option<Jump>,
     pub rate: u32,
     pub channels: usize,
 }
@@ -82,12 +87,19 @@ impl Decoder {
             skip_until: (lead_in > 0.0).then_some(0.0),
             lead_in,
             frames,
+            jump: None,
         };
         // Some containers only reveal the real format in the first packet.
         if d.rate == 0 || d.channels == 0 {
             d.next()?.ok_or_else(|| anyhow!("no audio"))?;
             d.seek(0.0)?;
         }
+        Ok(d)
+    }
+
+    fn jumping(jump: Jump) -> Result<Self> {
+        let mut d = Self::open(jump(0.0), "opus")?;
+        d.jump = Some(jump);
         Ok(d)
     }
 
@@ -135,8 +147,38 @@ impl Decoder {
         self.frames
     }
 
+    /// Counts the samples per channel from here to the end, without decoding.
+    fn count(&mut self) -> Result<u64> {
+        let mut time = 0u64;
+        loop {
+            match self.format.next_packet() {
+                Ok(Some(p)) if p.track_id == self.track => time += p.dur.get().saturating_sub(p.trim_start.get() + p.trim_end.get()),
+                Ok(Some(_)) => {}
+                Ok(None) | Err(Error::ResetRequired) => break,
+                Err(Error::IoError(e)) if e.kind() == std::io::ErrorKind::UnexpectedEof => break,
+                Err(e) => return Err(e.into()),
+            }
+        }
+        let seconds = time as f64 * self.time_base.numer.get() as f64 / self.time_base.denom.get() as f64;
+        Ok((seconds * self.rate as f64).round() as u64)
+    }
+
+    /// Like [`Self::seek`], but returns false when the file ends before that point.
+    fn seek_within(&mut self, seconds: f64) -> Result<bool> {
+        match self.seek(seconds) {
+            Err(e) if matches!(e.downcast_ref(), Some(Error::SeekError(_))) => Ok(false),
+            r => r.map(|()| true),
+        }
+    }
+
     /// Seeks to an exact sample position.
     pub fn seek(&mut self, seconds: f64) -> Result<()> {
+        if let Some(jump) = &self.jump {
+            let new = Self::open(jump(seconds), "opus")?;
+            let jump = self.jump.take();
+            *self = Self { jump, skip_until: Some(seconds.max(0.0)), ..new };
+            return Ok(());
+        }
         // Start a little early: MP3, AAC and Opus frames depend on the ones before them.
         let time = Time::try_from_secs_f64((seconds - 0.12).max(0.0)).ok_or_else(|| anyhow!("bad seek position"))?;
         self.format.seek(SeekMode::Accurate, SeekTo::Time { time, track_id: Some(self.track) })?;

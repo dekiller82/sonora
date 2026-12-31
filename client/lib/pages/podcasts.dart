@@ -404,7 +404,7 @@ List<Widget> _episodeActions(BuildContext context, EpisodeView e) {
     ),
     IconButton(
       tooltip: e.song.downloaded ? 'Remove download' : (busy ? 'Stop downloading' : 'Download'),
-      onPressed: () => e.song.downloaded || busy ? core.removeDownloads(keys: [e.id]) : core.download(keys: [e.id]),
+      onPressed: () => e.song.downloaded || busy ? removeDownloads([e.id]) : download([e.id]),
       icon: busy ? const SizedBox.square(dimension: 20, child: CircularProgressIndicator(strokeWidth: 2)) : Icon(e.song.downloaded ? Icons.arrow_circle_down_rounded : Icons.arrow_circle_down_outlined, color: e.song.downloaded ? C.accent : C.dim),
     ),
     Builder(builder: (c) => IconButton(tooltip: 'More options for ${e.song.title}', onPressed: () => episodeMenu(c, e), icon: Icon(isPhone(context) ? Icons.more_vert_rounded : Icons.more_horiz_rounded))),

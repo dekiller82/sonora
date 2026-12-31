@@ -1,10 +1,10 @@
-//! Chapter marks inside audiobook files.
+//! Chapter marks inside audiobooks, and lists of songs inside long mixes.
 
 use crate::Decoder;
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::path::Path;
-use symphonia::core::meta::{Chapter as Mark, ChapterGroup, ChapterGroupItem, StandardTag};
+use symphonia::core::meta::{Chapter as Mark, ChapterGroup, ChapterGroupItem, RawValue, StandardTag};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Chapter {
@@ -18,9 +18,13 @@ pub fn chapters(path: &Path) -> Vec<Chapter> {
     let mut out = if ["m4a", "m4b", "mp4"].contains(&ext.as_str()) {
         File::open(path).and_then(|mut f| mp4(&mut f)).unwrap_or_default()
     } else {
-        let dec = File::open(path).ok().and_then(|f| Decoder::open(Box::new(f), &ext).ok());
-        let mut v = vec![];
-        if let Some(g) = dec.as_ref().and_then(|d| d.format.chapters()) {
+        let mut dec = File::open(path).ok().and_then(|f| Decoder::open(Box::new(f), &ext).ok());
+        let mut v = dec.as_mut().and_then(sheet).unwrap_or_default();
+        if v.is_empty() && ext == "flac" {
+            v = File::open(path).and_then(|mut f| flac(&mut f)).unwrap_or_default();
+        } else if v.is_empty()
+            && let Some(g) = dec.as_ref().and_then(|d| d.format.chapters())
+        {
             flatten(g, &mut v);
         }
         v
@@ -34,6 +38,66 @@ pub fn chapters(path: &Path) -> Vec<Chapter> {
         }
     }
     if out.len() < 2 { vec![] } else { out }
+}
+
+/// A cue sheet that a program such as foobar2000 put into the tags.
+fn sheet(d: &mut Decoder) -> Option<Vec<Chapter>> {
+    let is = |s: &str| s.eq_ignore_ascii_case("cuesheet");
+    let mut log = d.format.metadata();
+    loop {
+        let r = log.current()?;
+        for t in r.media.tags.iter().chain(r.per_track.iter().flat_map(|t| &t.metadata.tags)) {
+            let named = t.raw.key.rsplit(':').next().is_some_and(is)
+                || t.raw.sub_fields.iter().flatten().any(|f| matches!(&f.value, RawValue::String(s) if is(s)));
+            if let (true, RawValue::String(text)) = (named, &t.raw.value) {
+                let files = crate::cue::parse(text);
+                if let [f] = &*files {
+                    return Some(f.songs.clone());
+                }
+            }
+        }
+        log.pop()?;
+    }
+}
+
+/// The cue sheet that FLAC has a place of its own for. It has no titles.
+fn flac(f: &mut File) -> io::Result<Vec<Chapter>> {
+    let mut head = [0; 4];
+    f.read_exact(&mut head)?;
+    let (mut rate, mut more) = (0, &head == b"fLaC");
+    while more {
+        f.read_exact(&mut head)?;
+        more = head[0] & 0x80 == 0;
+        let (kind, size) = (head[0] & 0x7f, be(&head[1..]));
+        if !matches!(kind, 0 | 5) {
+            f.seek(SeekFrom::Current(size as i64))?;
+            continue;
+        }
+        let mut b = vec![0; size as usize];
+        f.read_exact(&mut b)?;
+        if kind == 0 {
+            rate = be(b.get(10..13).unwrap_or_default()) >> 4;
+        } else if rate > 0 {
+            return Ok(flac_sheet(&b, rate).unwrap_or_default());
+        }
+    }
+    Ok(vec![])
+}
+
+fn flac_sheet(b: &[u8], rate: u64) -> Option<Vec<Chapter>> {
+    let mut out = vec![];
+    let tracks = *b.get(395)?;
+    let mut b = &b[396..];
+    // The last one only marks the end.
+    for _ in 1..tracks {
+        let (start, number, points) = (be(b.get(..8)?), b[8], *b.get(35)? as usize);
+        // 1 is where the song starts. 0 is the pause before it.
+        let points = b.get(36..36 + points * 12)?;
+        let song = points.as_chunks::<12>().0.iter().find(|p| p[8] == 1).map_or(0, |p| be(&p[..8]));
+        out.push(Chapter { start_ms: (start.saturating_add(song) as u128 * 1000 / rate as u128) as i64, title: format!("Track {number}") });
+        b = &b[36 + points.len()..];
+    }
+    Some(out)
 }
 
 fn flatten(g: &ChapterGroup, out: &mut Vec<Chapter>) {
@@ -240,5 +304,23 @@ mod tests {
         let sound = [boxed(b"tkhd", &n(&[0, 0, 0, 1, 0])), boxed(b"tref", &boxed(b"chap", &n(&[2])))].concat();
         let moov = boxed(b"moov", &[boxed(b"trak", &sound), boxed(b"trak", &text)].concat());
         assert_eq!(read(&[mdat, moov].concat()), expected());
+    }
+
+    #[test]
+    fn flac_sheet_of_a_cd() {
+        // Offsets count samples. The pause before a song is not where it starts, and the last track marks the end.
+        let track = |start: u64, number: u8, points: &[(u64, u8)]| {
+            let mut t = [&start.to_be_bytes()[..], &[number], &[0; 26], &[points.len() as u8]].concat();
+            for (at, n) in points {
+                t.extend([&at.to_be_bytes()[..], &[*n, 0, 0, 0]].concat());
+            }
+            t
+        };
+        let mut b = [vec![0; 395], vec![3], track(0, 1, &[(0, 1)]), track(44_100 * 60, 2, &[(0, 0), (22_050, 1)]), track(44_100 * 90, 170, &[])].concat();
+        let want = [(0, "Track 1"), (60_500, "Track 2")];
+        let got = |b: &[u8]| flac_sheet(b, 44_100).map(|v| v.into_iter().map(|c| (c.start_ms, c.title)).collect::<Vec<_>>());
+        assert_eq!(got(&b).unwrap(), want.map(|(a, t)| (a, t.to_owned())));
+        b.truncate(450);
+        assert_eq!(got(&b), None);
     }
 }

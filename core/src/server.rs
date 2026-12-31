@@ -4,11 +4,11 @@ use crate::library::{LibraryInfo, Track};
 use crate::way::Way;
 use crate::write_atomic;
 use anyhow::{Result, anyhow, bail, ensure};
-use reqwest::{Client, Method, Response};
+use reqwest::{Client, Method, Response, StatusCode};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use sonora_away::Door;
+use sonora_away::{Door, Spot};
 use sonora_trust::{Pin, Seen};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -47,7 +47,13 @@ pub struct Library {
     #[serde(default)]
     pub artists: Vec<Artist>,
     pub tracks: HashMap<String, Track>,
+    /// The [`KNOWS`] of the app that fetched this.
+    #[serde(default)]
+    pub knows: u32,
 }
+
+/// Goes up when songs get a new field. An older app dropped it from what it fetched, so everything is fetched again.
+const KNOWS: u32 = 1;
 
 #[derive(Deserialize)]
 struct Changes {
@@ -71,9 +77,15 @@ pub struct UserData {
     /// The server can be reached from elsewhere.
     #[serde(default)]
     pub away: bool,
+    /// This person may save songs as files outside the app.
+    #[serde(default, rename = "saveFiles")]
+    pub save_files: bool,
     /// Another address of the server, on its owner's Tailscale network.
     #[serde(default)]
     pub other: Option<String>,
+    /// Where the server is as seen from elsewhere. Kept in a file of its own.
+    #[serde(default, skip_serializing)]
+    pub spot: Option<Spot>,
     pub progress: Vec<Progress>,
 }
 
@@ -108,6 +120,18 @@ pub struct Progress {
     /// Only for episodes: heard to the end, or marked so.
     #[serde(default)]
     pub played: bool,
+}
+
+impl UserData {
+    /// Takes over the positions that are newer than its own.
+    fn add_positions(&mut self, all: &[Progress]) {
+        for p in all {
+            if !self.progress.iter().any(|x| x.track == p.track && x.at > p.at) {
+                self.progress.retain(|x| x.track != p.track);
+                self.progress.push(p.clone());
+            }
+        }
+    }
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -146,6 +170,8 @@ pub struct Server {
     /// Counts how often the connection came up.
     pub(crate) ups: AtomicU64,
     pub plays: Mutex<Vec<Play>>,
+    /// Listening positions that the server does not have yet, at most one for each track.
+    positions: Mutex<Vec<Progress>>,
     pub http: Client,
     pub tls: Arc<rustls::ClientConfig>,
     /// Leads to the server from anywhere. Servers with a public certificate need none.
@@ -373,13 +399,22 @@ impl Server {
         };
         let mut library: Library = load(&dir.join("library.json"));
         library.tracks.retain(|_, t| safe(t));
-        let user: UserData = load(&dir.join("user.json"));
+        if library.knows != KNOWS {
+            (library.rev, library.epoch) = (0, -1);
+        }
+        let mut user: UserData = load(&dir.join("user.json"));
+        let (whose, mut positions): (String, Vec<Progress>) = load(&dir.join("positions.json"));
+        if whose != config.username {
+            positions.clear(); // someone else was signed in here before
+        }
+        user.add_positions(&positions);
         let http = patient_client(tls.clone())?;
         let way = match config.pin.as_deref().and_then(Pin::parse) {
             Some(pin) => {
                 let address = load::<Option<String>>(&dir.join("address.json")).unwrap_or_else(|| config.address.clone());
                 let w = Way::new(address, Some(config.id.clone()), http.clone(), pin, Door::parse(&config.door), away && user.away)?;
                 w.set_other(user.other.clone().filter(|a| is_address(a)));
+                w.set_spot(load(&dir.join("spot.json")));
                 Some(w)
             }
             None => None,
@@ -389,6 +424,7 @@ impl Server {
             user: RwLock::new(user),
             way,
             plays: Mutex::new(load(&dir.join("plays.json"))),
+            positions: Mutex::new(positions),
             problem: RwLock::new("Connecting".into()),
             http,
             ups: AtomicU64::new(0),
@@ -444,10 +480,25 @@ impl Server {
     }
 
     pub async fn request(&self, method: Method, path: &str, body: Option<Value>) -> Result<Response> {
+        checked(self.send(method, path, body).await?).await
+    }
+
+    /// Like [`Self::request`], but an answer that says no is not an error.
+    pub(crate) async fn send(&self, method: Method, path: &str, body: Option<Value>) -> Result<Response> {
         ensure!(self.config.pin.is_some(), SIGN_IN);
         let mut r = self.http.request(method, format!("{}/api/v1{path}", self.base())).bearer_auth(&self.config.token);
         if let Some(b) = body {
             r = r.json(&b);
+        }
+        r.send().await.map_err(unreachable)
+    }
+
+    /// Asks for a file, or for the rest of it after `from` bytes.
+    pub async fn request_from(&self, path: &str, from: u64) -> Result<Response> {
+        ensure!(self.config.pin.is_some(), SIGN_IN);
+        let mut r = self.http.get(format!("{}/api/v1{path}", self.base())).bearer_auth(&self.config.token);
+        if from > 0 {
+            r = r.header("range", format!("bytes={from}-"));
         }
         checked(r.send().await.map_err(unreachable)?).await
     }
@@ -468,7 +519,7 @@ impl Server {
             let mut tracks = if c.full { HashMap::new() } else { old.tracks.clone() };
             c.removed.iter().for_each(|id| drop(tracks.remove(id)));
             tracks.extend(c.tracks.into_iter().filter(safe).map(|t| (t.id.clone(), t)));
-            let lib = Arc::new(Library { rev: c.rev, epoch: c.epoch, libraries: c.libraries, artists: c.artists, tracks });
+            let lib = Arc::new(Library { rev: c.rev, epoch: c.epoch, libraries: c.libraries, artists: c.artists, tracks, knows: KNOWS });
             self.save("library.json", &*lib);
             *self.library.write().unwrap() = lib;
         }
@@ -482,13 +533,68 @@ impl Server {
     }
 
     pub async fn sync_user(&self) -> Result<()> {
+        if let Err(e) = self.send_positions().await {
+            tracing::debug!("positions wait: {e:#}");
+        }
         let u: UserData = self.request(Method::GET, "/user-data", None).await?.json().await?;
         self.save("user.json", &u);
         if let Some(w) = &self.way {
             w.set_other(u.other.clone().filter(|a| is_address(a)));
+            if let Some(spot) = &u.spot {
+                self.keep_spot(w, spot).await;
+            }
         }
-        *self.user.write().unwrap() = u;
+        let mut user = self.user.write().unwrap();
+        *user = u;
+        user.add_positions(&self.positions.lock().unwrap());
         Ok(())
+    }
+
+    /// Shows a position at once, and keeps it on the device until the server has it.
+    pub fn add_position(&self, p: Progress) {
+        let now = p.clone();
+        let mut all = self.positions.lock().unwrap();
+        all.retain(|x| x.track != p.track);
+        all.push(p);
+        self.save("positions.json", &(&self.config.username, &*all));
+        drop(all);
+        self.user.write().unwrap().add_positions(&[now]); // last, so that a sync at this moment cannot lose it
+    }
+
+    /// The server keeps the newest position of each track, so a late one does no harm.
+    pub async fn send_positions(&self) -> Result<()> {
+        let waiting = self.positions.lock().unwrap().clone();
+        for p in waiting {
+            let r = self.send(Method::PUT, "/progress", Some(json!(p))).await?;
+            // A track that is gone from the server would be refused forever.
+            if r.status() != StatusCode::NOT_FOUND {
+                checked(r).await?;
+            }
+            let mut all = self.positions.lock().unwrap();
+            all.retain(|x| x.track != p.track || x.at != p.at);
+            self.save("positions.json", &(&self.config.username, &*all));
+        }
+        Ok(())
+    }
+
+    /// Remembers where the server is and says so, and then the server needs no note for this device.
+    async fn keep_spot(&self, w: &Way, spot: &Spot) {
+        let file = self.dir.join("spot.json");
+        if load::<Option<Spot>>(&file).as_ref() != Some(spot) {
+            // The server relies on this, so it must survive a power cut.
+            let kept = serde_json::to_vec(spot).map_err(anyhow::Error::from).and_then(|b| {
+                write_atomic(&file, &b)?;
+                Ok(std::fs::OpenOptions::new().write(true).open(&file)?.sync_all()?)
+            });
+            if let Err(e) = kept {
+                return tracing::warn!("cannot save where the server is: {e:#}");
+            }
+        }
+        w.set_spot(Some(spot.clone()));
+        // Without this, the server simply goes on leaving notes.
+        if let Err(e) = self.request(Method::POST, "/me/spot", Some(json!({"id": spot.id()}))).await {
+            tracing::debug!("cannot tell the server what is kept: {e:#}");
+        }
     }
 
     /// Plays are kept on the device until the server has them.
@@ -511,10 +617,10 @@ impl Server {
     }
 
     /// Deletes the saved lists after the server signed this device out. Returns false when there were none.
-    /// Plays that the server does not have yet stay, for when the person signs in again.
+    /// Plays and positions that the server does not have yet stay, for when the person signs in again.
     pub fn clear(&self) -> bool {
         let mut any = false;
-        for f in ["library.json", "user.json", "heard.json", "podcasts.json"] {
+        for f in ["library.json", "user.json", "heard.json", "podcasts.json", "spot.json"] {
             any |= std::fs::remove_file(self.dir.join(f)).is_ok();
         }
         any |= !self.library.read().unwrap().tracks.is_empty();

@@ -11,8 +11,10 @@ import '../state.dart';
 import '../theme.dart';
 import '../widgets/artwork.dart';
 import '../widgets/common.dart';
+import '../widgets/player.dart';
 import '../widgets/sideways.dart';
 import '../widgets/sort.dart';
+import '../widgets/tempo.dart';
 import 'artist.dart';
 import 'collection.dart';
 import 'podcasts.dart';
@@ -39,6 +41,7 @@ class FilterRow extends StatelessWidget {
           Container(width: 1, height: 20, color: C.raisedHover),
           FilterPill('Lossless', on: store.losslessOnly, onTap: () => store.setFilter(() => store.losslessOnly = !store.losslessOnly)),
           FilterPill('Downloaded', on: store.downloadedOnly, onTap: () => store.setFilter(() => store.downloadedOnly = !store.downloadedOnly)),
+          if (!store.audiobooks && (store.hasTempo || store.tempo.on)) FilterPill(store.tempo.label, on: store.tempo.on, onTap: () => pickTempo(context)),
           if (store.servers.length > 1)
             for (final s in store.servers)
               FilterPill(
@@ -175,6 +178,7 @@ class HomePage extends StatelessWidget {
                       const SizedBox(width: 4),
                     ],
                     const Expanded(child: FilterRow()),
+                    if (phone && store.others.isNotEmpty) IconButton(tooltip: 'Devices', onPressed: () => phoneSheet(context, const DeviceList()), icon: Icon(Icons.speaker_group_outlined, color: store.controlled != null ? C.accent : null)),
                     if (phone) IconButton(tooltip: 'Listening stats', onPressed: () => openPage(const StatsPage()), icon: const Icon(Icons.insights_rounded)),
                   ],
                 ),
@@ -435,7 +439,7 @@ class SearchField extends StatelessWidget {
 
 enum LibraryKind { playlists, albums, artists, podcasts, songs }
 
-enum LibrarySort { recent, name, creator }
+enum LibrarySort { recent, name, creator, bpm, key }
 
 /// Kept here because the page is made again each time its tab opens.
 final _librarySort = ValueNotifier((LibrarySort.recent, false));
@@ -444,6 +448,7 @@ List<SortOption<LibrarySort>> _librarySorts(LibraryKind? kind) => [
   SortOption.date(LibrarySort.recent, switch (kind) { LibraryKind.playlists => 'Recently changed', LibraryKind.podcasts => 'Latest episode', _ => 'Recently added' }),
   const SortOption.text(LibrarySort.name, 'Alphabetical'),
   if (kind != LibraryKind.artists) SortOption.text(LibrarySort.creator, kind == LibraryKind.albums || kind == LibraryKind.songs ? 'Artist' : 'Creator'),
+  if (kind == LibraryKind.songs && store.hasTempo) ...const [SortOption(LibrarySort.bpm, 'BPM', 'Slowest first', 'Fastest first'), SortOption(LibrarySort.key, 'Key', '1A to 12B', '12B to 1A')],
 ];
 
 /// The library list: the left panel on desktop and a tab on phones.
@@ -476,13 +481,19 @@ class _LibraryViewState extends State<LibraryView> {
             final keyed = [for (final x in list) (x, name(x).toLowerCase(), creator(x).toLowerCase(), date(x))];
             final way = backward ? -1 : 1;
             keyed.sort((a, b) {
-              final c = switch (sort) { LibrarySort.recent => b.$4.compareTo(a.$4), LibrarySort.name => a.$2.compareTo(b.$2), LibrarySort.creator => a.$3.compareTo(b.$3) };
+              final c = switch (sort) { LibrarySort.recent => b.$4.compareTo(a.$4), LibrarySort.name => a.$2.compareTo(b.$2), LibrarySort.creator => a.$3.compareTo(b.$3), _ => 0 };
               return c != 0 ? c * way : a.$2.compareTo(b.$2);
             });
             return [for (final x in keyed) x.$1];
           }
 
-          final songs = k == LibraryKind.songs ? sorted(store.songs, (s) => s.title, (s) => s.artist, (s) => s.added) : const <SongView>[];
+          final byTempo = sort == LibrarySort.bpm || sort == LibrarySort.key;
+          final songs = k != LibraryKind.songs
+              ? const <SongView>[]
+              : byTempo
+              ? sortByTempo(store.songs, byKey: sort == LibrarySort.key, backward: backward)
+              : sorted(store.songs, (s) => s.title, (s) => s.artist, (s) => s.added);
+          final showTempo = byTempo || store.tempo.on;
           // Name, creator, date and row. Playlists arrive with the last changed one first.
           final playlists = [
             for (final (i, p) in store.playlists.indexed)
@@ -514,7 +525,7 @@ class _LibraryViewState extends State<LibraryView> {
               () => _row(null, 'Your Episodes', count(podcasts.saved.length, 'saved episode'), () => openPage(const EpisodeListPage(EpisodeList.saved)), Icons.bookmark_rounded),
             for (final g in groups) for (final r in sorted(g, (r) => r.$1, (r) => r.$2, (r) => r.$3)) r.$4,
             if (k == LibraryKind.podcasts) () => _row(null, 'Find podcasts', 'Search or paste a feed address', () => openPage(const PodcastsPage()), Icons.add_rounded),
-            if (k == LibraryKind.songs) for (final (i, s) in songs.indexed) () => widget.compact ? _row(s.picture, s.title, s.artist, () => store.playSongs(songs, index: i, from: 'Library'), Icons.music_note_rounded) : SongRow(song: s, onPlay: () => store.playSongs(songs, index: i, from: 'Library')),
+            if (k == LibraryKind.songs) for (final (i, s) in songs.indexed) () => widget.compact ? _row(s.picture, s.title, showTempo ? tempoAndArtist(s) : s.artist, () => store.playSongs(songs, index: i, from: 'Library'), Icons.music_note_rounded) : SongRow(song: s, showTempo: showTempo, onPlay: () => store.playSongs(songs, index: i, from: 'Library')),
           ];
           final list = Expanded(
             // A new order starts at the top.
@@ -563,7 +574,14 @@ class _LibraryViewState extends State<LibraryView> {
               if (!widget.compact) const FilterRow(padding: EdgeInsets.symmetric(horizontal: 16)),
               Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 8),
-                child: SortButton(options: sorts, value: sort, backward: backward, onChanged: (s, b) => _librarySort.value = (s, b)),
+                child: Row(
+                  children: [
+                    Flexible(child: SortButton(options: sorts, value: sort, backward: backward, onChanged: (s, b) => _librarySort.value = (s, b))),
+                    // What a filter found can become a playlist, a queue or a download.
+                    if (k == LibraryKind.songs && store.filtered && songs.isNotEmpty)
+                      Builder(builder: (c) => IconButton(tooltip: 'Options for these ${count(songs.length, 'song')}', onPressed: () => songMenu(c, songs), icon: const Icon(Icons.more_horiz_rounded))),
+                  ],
+                ),
               ),
               list,
             ],

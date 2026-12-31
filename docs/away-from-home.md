@@ -19,6 +19,17 @@ both routers let the answers in, and a QUIC connection runs directly between the
 it. It may look like torrent activity. They cannot read the notes, your music or your sign-in: all of that is encrypted, and
 the app checks the server's key.
 
+**How the server stays quiet.** Every computer it talks to there sees your address, so it talks to few:
+
+- It announces its address only for devices that do not know it: new devices, invitations and recovery codes, and
+  everyone after the server restarted or its internet address changed. Each device then remembers the address and says
+  so, at home or elsewhere, and the announcement for that device stops.
+- With nothing to announce, it only asks the same 16 computers every three seconds whether an app wants to connect. This
+  cannot stop: without an open port, the server has to send something to an app first. When some of them disappear, it asks
+  the others for replacements. It searches the whole network only at the start, after an outage, and every six hours.
+- An open recovery code keeps its announcement going. So does a device with an app from before this change, or one that
+  was not used for a week, in case it lost what it remembered.
+
 **Who gets in.** From outside, a password is not enough. Only signed-in devices, one-time invitations and recovery codes
 get in. Signing a device out also ends its connection.
 

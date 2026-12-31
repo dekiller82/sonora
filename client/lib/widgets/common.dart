@@ -3,14 +3,18 @@ import 'dart:async';
 import 'package:flutter/gestures.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../history.dart';
 import '../pages/collection.dart';
 import '../pages/artist.dart';
 import '../pages/podcasts.dart';
 import '../src/rust/api/app.dart' as core;
 import '../src/rust/api/app.dart' show MixView, Picture, SongView;
+import '../src/rust/api/downloads.dart' show downloadsWait;
 import '../state.dart';
 import '../theme.dart';
 import 'artwork.dart';
+import 'save_files.dart';
+import 'tempo.dart';
 
 String time(int ms) {
   final s = ms ~/ 1000, h = s ~/ 3600, m = s ~/ 60 % 60;
@@ -43,6 +47,17 @@ void say(String text) => messenger.currentState
   ?..hideCurrentSnackBar()
   ..showSnackBar(SnackBar(content: Text(text), duration: const Duration(seconds: 3)));
 
+/// Downloads songs, and says so when that has to wait.
+Future<void> download(List<String> keys) async {
+  await core.download(keys: keys);
+  if (downloadsWait()) say('Downloads start on Wi-Fi. Settings can allow mobile data.');
+}
+
+Future<void> removeDownloads(List<String> keys) async {
+  final stay = await core.removeDownloads(keys: keys);
+  if (stay > 0) say('${count(stay, 'song')} ${stay == 1 ? 'stays' : 'stay'} on this device for a downloaded playlist');
+}
+
 /// Runs something that can fail and shows why when it does.
 Future<bool> attempt(Future<void> Function() run, {String? done}) async {
   try {
@@ -69,7 +84,7 @@ VoidCallback? closePlayer;
 
 void openPage(Widget page) {
   closePlayer?.call();
-  pages.currentState?.push(pageRoute(page));
+  history.open(page);
 }
 
 Route<void> pageRoute(Widget page) => PageRouteBuilder(
@@ -266,8 +281,8 @@ class LikeButton extends StatelessWidget {
 
 typedef _Action = (IconData, String, VoidCallback);
 
-/// Menu for songs: at the pointer on desktop, from the bottom on phones.
-void songMenu(BuildContext context, List<SongView> songs, {Offset? at, List<(IconData, String, VoidCallback)> extra = const []}) {
+/// Menu for songs: at the pointer on desktop, from the bottom on phones. [folder] names the songs when they are not an album.
+void songMenu(BuildContext context, List<SongView> songs, {Offset? at, String? folder, List<(IconData, String, VoidCallback)> extra = const []}) {
   if (songs.isEmpty) return;
   final one = songs.length == 1 ? songs.first : null;
   final gone = !songs.any((s) => s.available);
@@ -285,10 +300,13 @@ void songMenu(BuildContext context, List<SongView> songs, {Offset? at, List<(Ico
             ? (Icons.check_circle, 'Remove from ${isEpisode(one) ? 'Your Episodes' : 'Liked Songs'}', () => attempt(() => store.toggleLike(one)))
             : (Icons.add_circle_outline, 'Add to ${isEpisode(one) ? 'Your Episodes' : 'Liked Songs'}', () => attempt(() => store.toggleLike(one))),
       if (down)
-        (Icons.delete_outline_rounded, 'Remove download', () => core.removeDownloads(keys: keys))
+        (Icons.delete_outline_rounded, 'Remove download', () => removeDownloads(keys))
       else
-        (Icons.arrow_circle_down_rounded, 'Download', () => core.download(keys: keys)),
+        (Icons.arrow_circle_down_rounded, 'Download', () => download(keys)),
+      if (songs.any((s) => s.servers.any(store.savable.contains)))
+        (Icons.save_alt_rounded, one != null ? 'Save as file' : 'Save as files', () => saveFiles(keys, folder: folder)),
       if (one == null || !one.spoken) (Icons.radio_rounded, 'Start radio', () => openRadio(one?.title ?? songs.first.album, songs)),
+      if (one != null && tempoText(one).isNotEmpty) (Icons.speed_rounded, 'Mix by BPM and key', () => openTempoMix(one)),
       if (one != null && isEpisode(one))
         (Icons.podcasts_rounded, 'Go to podcast', () => openAlbum(one.albumKey))
       else if (one != null) ...[
@@ -387,12 +405,15 @@ void playlistPicker(List<String> keys) {
 
 /// One song in a list. Phones play on tap, desktops on double click, as people expect there.
 class SongRow extends StatefulWidget {
-  const SongRow({super.key, required this.song, required this.onPlay, this.number, this.showCover = true, this.showAlbum = false, this.menu = const []});
+  const SongRow({super.key, required this.song, required this.onPlay, this.number, this.showCover = true, this.showAlbum = false, this.showTempo = false, this.menu = const []});
   final SongView song;
   final VoidCallback onPlay;
   final int? number;
   final bool showCover;
   final bool showAlbum;
+
+  /// Also on phones, where there is no column for it.
+  final bool showTempo;
   final List<(IconData, String, VoidCallback)> menu;
   @override
   State<SongRow> createState() => _SongRowState();
@@ -413,7 +434,7 @@ class _SongRowState extends State<SongRow> {
         final can = store.canPlay(s);
         void start() => can ? widget.onPlay() : say(store.whyNot(s));
         void play() => current ? core.setPlaying(on_: !playing) : start();
-        final row = Row(
+        Widget row(bool wide) => Row(
           children: [
             if (widget.number != null)
               SizedBox(
@@ -446,7 +467,7 @@ class _SongRowState extends State<SongRow> {
                   Row(
                     children: [
                       if (s.downloaded) const Padding(padding: EdgeInsets.only(right: 4), child: Icon(Icons.arrow_circle_down_rounded, size: 14, color: C.accent, semanticLabel: 'Downloaded'))
-                      else if (store.downloading.contains(s.key)) const Padding(padding: EdgeInsets.only(right: 4), child: Icon(Icons.downloading_rounded, size: 14, color: C.dim, semanticLabel: 'Downloading')),
+                      else if (store.downloading.contains(s.key)) Padding(padding: const EdgeInsets.only(right: 4), child: Icon(store.downloadsWait ? Icons.schedule_rounded : Icons.downloading_rounded, size: 14, color: C.dim, semanticLabel: store.downloadsWait ? 'Waiting for Wi-Fi' : 'Downloading')),
                       if (s.lossless && s.bitDepth > 16)
                         Container(
                           margin: const EdgeInsets.only(right: 6),
@@ -454,7 +475,7 @@ class _SongRowState extends State<SongRow> {
                           decoration: BoxDecoration(color: C.raisedHover, borderRadius: BorderRadius.circular(2)),
                           child: const Text('HI-RES', style: TextStyle(fontSize: 9, fontWeight: FontWeight.w700, color: C.dim)),
                         ),
-                      Flexible(child: Text(s.artist, maxLines: 1, overflow: TextOverflow.ellipsis, style: dim.copyWith(fontSize: phone ? 13 : 14))),
+                      Flexible(child: Text(phone && widget.showTempo ? tempoAndArtist(s) : s.artist, maxLines: 1, overflow: TextOverflow.ellipsis, style: dim.copyWith(fontSize: phone ? 13 : 14))),
                     ],
                   ),
                 ],
@@ -475,8 +496,17 @@ class _SongRowState extends State<SongRow> {
                 ),
               ),
             if (!phone) ...[
+              if (store.hasTempo && !s.spoken && !isEpisode(s) && wide)
+                SizedBox(
+                  width: MediaQuery.textScalerOf(context).scale(88),
+                  child: Semantics(
+                    label: tempoText(s),
+                    excludeSemantics: true,
+                    child: Row(children: [SizedBox(width: MediaQuery.textScalerOf(context).scale(40), child: Text(s.bpm == null ? '' : '${s.bpm!.round()}', textAlign: TextAlign.right, style: dim)), const SizedBox(width: 12), Expanded(child: Text(s.musicalKey ?? '', maxLines: 1, softWrap: false, style: dim))]),
+                  ),
+                ),
               if (_over) LikeButton(s, size: 18) else LikeButton(s, size: 18, hideWhenOff: true),
-              SizedBox(width: 52, child: Text(time(s.durationMs), textAlign: TextAlign.right, style: dim.copyWith(fontFeatures: const [FontFeature.tabularFigures()]))),
+              SizedBox(width: 60, child: Text(time(s.durationMs), textAlign: TextAlign.right, style: dim.copyWith(fontFeatures: const [FontFeature.tabularFigures()]))),
             ],
             Builder(
               builder: (c) => Opacity(
@@ -490,6 +520,7 @@ class _SongRowState extends State<SongRow> {
             ),
           ],
         );
+        final content = phone || !store.hasTempo ? row(false) : LayoutBuilder(builder: (_, box) => row(box.maxWidth > 560));
         final body = MouseRegion(
           onEnter: (_) => setState(() => _over = true),
           onExit: (_) => setState(() => _over = false),
@@ -504,7 +535,7 @@ class _SongRowState extends State<SongRow> {
               height: phone ? 64 : 56,
               padding: EdgeInsets.only(left: phone ? 16 : 8),
               decoration: BoxDecoration(color: _over && !phone ? Colors.white.withValues(alpha: .1) : null, borderRadius: BorderRadius.circular(4)),
-              child: can ? row : Semantics(enabled: false, hint: 'Not available now', child: Opacity(opacity: .4, child: row)),
+              child: can ? content : Semantics(enabled: false, hint: 'Not available now', child: Opacity(opacity: .4, child: content)),
             ),
           ),
         );
@@ -631,6 +662,13 @@ Future<void> openRadio(String name, List<SongView> seeds) => attempt(() async {
   final keys = await core.similar(keys: [for (final s in seeds) s.key], count: 50);
   if (keys.isEmpty) return say('There are no similar songs in your library yet.');
   openPage(CollectionPage.mix(MixView(id: 'radio', title: '$name radio', about: 'Songs that go well together', songs: [if (seeds.length == 1) seeds.first.key, ...keys])));
+});
+
+/// Opens songs at the tempo of this one, each in a key that fits the one before.
+Future<void> openTempoMix(SongView s) => attempt(() async {
+  final keys = await core.tempoMix(key: s.key, count: 50);
+  if (keys.isEmpty) return say('No other song in your library fits its BPM and key.');
+  openPage(CollectionPage.mix(MixView(id: 'tempo', title: '${s.title} mix', about: '${tempoText(s)}, in keys that fit', songs: keys)));
 });
 
 CoverCard albumCard(Album a) => CoverCard(

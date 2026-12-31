@@ -1,6 +1,7 @@
 //! Playlists made from what someone listens to. Everything is worked out on the device.
 
 use crate::library::Song;
+use crate::tempo;
 use rand::rngs::StdRng;
 use rand::{RngExt, SeedableRng};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -94,6 +95,27 @@ pub fn mixes(songs: &[Song], heard: &HashMap<String, Heard>, liked: &HashSet<Str
         add(&format!("daily-{}", i + 1), format!("Daily mix {}", i + 1), format!("{}, new every day", capital(g)), picked);
     }
 
+    // Around the tempos that are heard most.
+    let mut tagged: Vec<(f64, &Song)> = songs.iter().filter_map(|s| Some((s.bpm()?, *s))).collect();
+    for i in 1..=2 {
+        let near = |c: f64| tagged.iter().filter(move |x| tempo::apart(x.0, c, false) <= 0.03);
+        let steps: HashSet<i32> = tagged.iter().map(|x| x.0.round() as i32).collect();
+        let weigh = |c: i32| near(c as f64).map(|x| 0.2 + love(x.1)).sum::<f64>();
+        let Some((_, c)) = steps.into_iter().map(|c| (weigh(c), c)).max_by(|a, b| a.0.total_cmp(&b.0).then(b.1.cmp(&a.1))) else { break };
+        let group: Vec<&Song> = near(c as f64).map(|x| x.1).collect();
+        if group.len() < 15 {
+            break;
+        }
+        let middle = near(c as f64).map(|x| x.0).sum::<f64>() / group.len() as f64;
+        let mut rng = dice(&format!("tempo {c}"), day);
+        let picked: HashSet<String> = draw(group.iter().map(|s| (*s, 1.0 + love(s))).collect(), LENGTH, &mut rng).into_iter().collect();
+        let mut picked: Vec<&Song> = group.into_iter().filter(|s| picked.contains(&s.key)).collect();
+        let first = picked.swap_remove(rng.random_range(0..picked.len()));
+        let rest = tempo::chain(first, picked, LENGTH, &mut rng);
+        add(&format!("tempo-{i}"), format!("{} BPM mix", middle.round()), "One tempo and keys that fit, new every day".into(), std::iter::once(first).chain(rest).map(|s| s.key.clone()).collect());
+        tagged.retain(|x| tempo::apart(x.0, c as f64, false) > 0.06);
+    }
+
     let taste_of = |s: &Song| genres(s).filter_map(|g| taste.get(&g)).fold(0.0, |m: f64, t| m.max(*t));
     let unheard = songs.iter().filter(|s| get(s).last == 0).map(|s| (*s, 1.0 + taste_of(s))).collect();
     add("unheard", "Not played yet".into(), "From your own library, new every week".into(), draw(unheard, 30, &mut dice("unheard", day / 7)));
@@ -177,6 +199,18 @@ mod tests {
         let again = mixes(&songs, &heard, &HashSet::new(), now + 3_600_000);
         assert_eq!(all[1].songs, again[1].songs);
         assert_ne!(all[1].songs, mixes(&songs, &heard, &HashSet::new(), now + DAY)[1].songs);
+
+        // Most songs of one tempo make a mix of their own, and a few others do not.
+        let mut tagged = songs.clone();
+        for (i, s) in tagged.iter_mut().enumerate() {
+            s.sources[0].track.bpm = Some(if i < 25 { 172.0 + (i % 4) as f64 } else { 60.0 + i as f64 });
+            s.sources[0].track.musical_key = format!("{}A", i % 12 + 1);
+        }
+        let m = mixes(&tagged, &HashMap::new(), &HashSet::new(), now);
+        let fast: Vec<_> = m.iter().filter(|m| m.id.starts_with("tempo")).collect();
+        assert_eq!(fast[0].title, "173 BPM mix");
+        assert_eq!(fast[0].songs.len(), 25);
+        assert_eq!(m.iter().map(|m| &m.songs).collect::<Vec<_>>(), mixes(&tagged, &HashMap::new(), &HashSet::new(), now).iter().map(|m| &m.songs).collect::<Vec<_>>());
 
         let near = similar(&songs, &[&songs[0]], &heard, 20, &mut dice("x", 1));
         assert!(!near.contains(&songs[0].key) && near.len() == 20);

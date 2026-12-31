@@ -10,6 +10,8 @@ use std::time::Duration;
 
 #[derive(Clone, Copy, Default)]
 pub struct Traits {
+    /// The song ends right after an answer that it still plays.
+    pub ends_unseen: bool,
     pub sonos: bool,
     /// Takes the next song early.
     pub next: bool,
@@ -179,6 +181,11 @@ async fn control(State(p): State<Arc<Player>>, h: HeaderMap, body: String) -> (S
                 _ => "PAUSED_PLAYBACK",
             };
             out = format!("<CurrentTransportState>{s}</CurrentTransportState>");
+            if let Some(len) = i.song.as_ref().map(|s| s.duration()).filter(|_| p.traits.ends_unseen)
+                && i.clock.running() && i.clock.now() + Duration::from_millis(1500) > len
+            {
+                i.clock.set(len, true);
+            }
         }
         "GetPositionInfo" => out = format!("<TrackURI>{}</TrackURI><RelTime>{}</RelTime>", i.uri, clock(i.clock.now())),
         "GetVolume" | "GetGroupVolume" => out = format!("<CurrentVolume>{}</CurrentVolume>", i.volume),

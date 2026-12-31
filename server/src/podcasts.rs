@@ -528,11 +528,9 @@ pub async fn stream(app: &Arc<App>, id: &str, req: Request) -> Res<Response> {
         return Ok(ServeFile::new(path).try_call(req).await?.into_response());
     }
     let total = size(app, id).await?;
-    let range = req.headers().get(header::RANGE).and_then(|v| v.to_str().ok()).and_then(|v| wanted(v, total));
-    let (from, to) = match range {
-        Some(Some(r)) => r,
-        Some(None) => return Ok((StatusCode::RANGE_NOT_SATISFIABLE, [(header::CONTENT_RANGE, format!("bytes */{total}"))]).into_response()),
-        None => (0, total - 1),
+    let (partial, from, to) = match range(req.headers(), total) {
+        Ok(r) => r,
+        Err(refusal) => return Ok(*refusal),
     };
     let j = job(app, id);
     let now = j.state.borrow().clone();
@@ -550,11 +548,24 @@ pub async fn stream(app: &Arc<App>, id: &str, req: Request) -> Res<Response> {
         None => arriving(app, id, &j, from, to).await?,
     };
     let mime = mime_guess::from_path(format!("x.{}", ext(app, id)?)).first_or_octet_stream().to_string();
+    part(&mime, body, partial, from, to, total)
+}
+
+/// Which bytes a request asks for: whether it named them, and the first and the last one. Or the answer that says no.
+pub fn range(h: &HeaderMap, total: u64) -> Result<(bool, u64, u64), Box<Response>> {
+    match h.get(header::RANGE).and_then(|v| v.to_str().ok()).and_then(|v| wanted(v, total)) {
+        Some(Some((from, to))) => Ok((true, from, to)),
+        Some(None) => Err(Box::new((StatusCode::RANGE_NOT_SATISFIABLE, [(header::CONTENT_RANGE, format!("bytes */{total}"))]).into_response())),
+        None => Ok((false, 0, total - 1)),
+    }
+}
+
+pub fn part(mime: &str, body: Body, partial: bool, from: u64, to: u64, total: u64) -> Res<Response> {
     let mut res = Response::builder()
         .header(header::CONTENT_TYPE, mime)
         .header(header::ACCEPT_RANGES, "bytes")
         .header(header::CONTENT_LENGTH, to - from + 1);
-    if range.is_some() {
+    if partial {
         res = res.status(StatusCode::PARTIAL_CONTENT).header(header::CONTENT_RANGE, format!("bytes {from}-{to}/{total}"));
     }
     Ok(res.body(body)?)
@@ -823,11 +834,14 @@ async fn refresh_now(State(app): S, u: User, Path(id): Path<String>) -> Res<Stat
 
 /// Saves or removes an episode in "Your Episodes".
 pub fn set_liked(app: &App, u: &User, id: &str, on: bool) -> Res<()> {
-    if on {
+    let n = if on {
         can_see(app, u, id)?;
-        app.db.lock().execute("INSERT OR IGNORE INTO episode_likes VALUES(?,?,?)", params![u.id, id, now_ms()])?;
+        app.db.lock().execute("INSERT OR IGNORE INTO episode_likes VALUES(?,?,?)", params![u.id, id, now_ms()])?
     } else {
-        app.db.lock().execute("DELETE FROM episode_likes WHERE user_id=? AND episode_id=?", params![u.id, id])?;
+        app.db.lock().execute("DELETE FROM episode_likes WHERE user_id=? AND episode_id=?", params![u.id, id])?
+    };
+    if n > 0 {
+        app.hub.user_changed(u.id);
     }
     Ok(())
 }

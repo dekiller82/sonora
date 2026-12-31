@@ -1,3 +1,4 @@
+import 'dart:math' as math;
 import 'dart:ui' show PointerDeviceKind;
 
 import 'package:flutter/services.dart';
@@ -9,9 +10,11 @@ import '../src/rust/api/app.dart' show PlayerView, RepeatMode, SongView;
 import '../state.dart';
 import '../theme.dart';
 import 'artwork.dart';
+import 'chapters.dart';
 import 'common.dart';
 import 'lyrics.dart';
 import 'spoken.dart';
+import 'tempo.dart';
 import 'waveform.dart';
 
 void togglePlay() => core.setPlaying(on_: !(store.player.value?.playing ?? false));
@@ -50,7 +53,7 @@ class TransportButtons extends StatelessWidget {
 String signalPath(PlayerView p) {
   final s = p.song;
   if (s == null) return '';
-  if (p.remote) return quality(s);
+  if (p.remote || p.device.isNotEmpty) return s.codec.isEmpty ? '' : quality(s); // songs of other servers have no details
   final q = (p.small > 0 ? 'Opus ${p.small} kbps' : quality(s)) + (p.levelled ? ', volume levelled' : '');
   return p.outputRate > 0 && p.fileRate > 0 && p.outputRate != p.fileRate ? '$q, converted to ${(p.outputRate / 1000).toStringAsFixed(1)} kHz' : q;
 }
@@ -81,7 +84,7 @@ class PlayerBar extends StatelessWidget {
                         const SizedBox(width: 8),
                         GestureDetector(onTap: () => onPanel(SidePanelKind.playing), child: Cover(s.picture, size: 56)),
                         const SizedBox(width: 12),
-                        Flexible(child: _TitleArtist(s)),
+                        Flexible(child: s.chapters.isEmpty ? _TitleArtist(s) : Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [_TitleArtist(s), const SizedBox(height: 2), ChapterStrip(p)])),
                         LikeButton(s, size: 18),
                       ],
                     ),
@@ -112,7 +115,7 @@ class PlayerBar extends StatelessWidget {
                     builder: (_, on, _) => IconButton(iconSize: 20, tooltip: 'Lyrics', onPressed: toggleLyrics, icon: Icon(Icons.lyrics_outlined, color: on ? C.accent : C.dim)),
                   ),
                   for (final (kind, icon, name) in [if (width >= Sizes.rightPanelWidth) (SidePanelKind.playing, Icons.slideshow_rounded, 'Now playing'), (SidePanelKind.queue, Icons.queue_music_rounded, 'Queue'), (SidePanelKind.devices, Icons.speaker_group_outlined, 'Devices')])
-                    IconButton(iconSize: 20, tooltip: name, onPressed: () => onPanel(kind), icon: Icon(icon, color: panel == kind || (kind == SidePanelKind.devices && p.remote) ? C.accent : C.dim)),
+                    IconButton(iconSize: 20, tooltip: name, onPressed: () => onPanel(kind), icon: Icon(icon, color: panel == kind || (kind == SidePanelKind.devices && playingOn(p) != null) ? C.accent : C.dim)),
                   VolumeControl(p),
                   const SizedBox(width: 16),
                 ],
@@ -126,8 +129,11 @@ class PlayerBar extends StatelessWidget {
 }
 
 class VolumeControl extends StatefulWidget {
-  const VolumeControl(this.p, {super.key});
+  const VolumeControl(this.p, {super.key, this.wide = false});
   final PlayerView p;
+
+  /// Takes all the width there is.
+  final bool wide;
   @override
   State<VolumeControl> createState() => _VolumeControlState();
 }
@@ -149,16 +155,18 @@ class _VolumeControlState extends State<VolumeControl> {
       mainAxisSize: MainAxisSize.min,
       children: [
         IconButton(iconSize: 20, tooltip: v == 0 ? 'Unmute' : 'Mute', onPressed: toggleMute, icon: Icon(v == 0 ? Icons.volume_off_rounded : (shown < .5 ? Icons.volume_down_rounded : Icons.volume_up_rounded))),
-        SizedBox(
+        if (widget.wide) Expanded(child: _slider(shown)) else SizedBox(
           width: switch (MediaQuery.sizeOf(context).width) { < 900 => 48, < 1000 => 80, _ => 100 },
-          child: SliderTheme(
-            data: SliderThemeData(trackHeight: 4, thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 6), overlayShape: SliderComponentShape.noOverlay, activeTrackColor: C.text, inactiveTrackColor: Colors.white.withValues(alpha: .3), thumbColor: C.text, trackShape: const RectangularSliderTrackShape()),
-            child: Slider(value: shown, semanticFormatterCallback: (v) => 'Volume ${(v * 100).round()}%', onChanged: (x) => core.setVolume(volume: x > .995 ? 1 : x * x * x)),
-          ),
+          child: _slider(shown),
         ),
       ],
     );
   }
+
+  Widget _slider(double shown) => SliderTheme(
+    data: SliderThemeData(trackHeight: 4, thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 6), overlayShape: SliderComponentShape.noOverlay, activeTrackColor: C.text, inactiveTrackColor: Colors.white.withValues(alpha: .3), thumbColor: C.text, trackShape: const RectangularSliderTrackShape()),
+    child: Slider(value: shown, semanticFormatterCallback: (v) => 'Volume ${(v * 100).round()}%', onChanged: (x) => core.setVolume(volume: x > .995 ? 1 : x * x * x)),
+  );
 
   double _root(double v) {
     var x = v == 0 ? 0.0 : .5;
@@ -238,7 +246,7 @@ class SidePanel extends StatelessWidget {
               Row(children: [Expanded(child: _TitleArtist(s, titleSize: 24, artistSize: 16)), LikeButton(s)]),
               const SizedBox(height: 16),
               SongFacts(s, p!),
-              if (s.chapters.isNotEmpty) ...[const SizedBox(height: 24), const Text('Chapters', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700)), const SizedBox(height: 8), ChapterList(s)],
+              if (s.chapters.isNotEmpty) ...[const SizedBox(height: 24), Text(s.spoken ? 'Chapters' : 'Tracklist', style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700)), const SizedBox(height: 8), ChapterList(s)],
             ],
           );
         },
@@ -265,6 +273,8 @@ class SongFacts extends StatelessWidget {
           (isEpisode(s) ? 'Podcast' : (s.spoken ? 'Book' : 'Album'), s.album),
           if (s.year > 0) ('Year', '${s.year}'),
           if (s.genre.isNotEmpty) ('Genre', s.genre),
+          if (s.bpm != null) ('BPM', '${s.bpm!.round()}'),
+          if (s.musicalKey case final k?) ('Key', '$k (${keyName(k)})'),
           ('Quality', signalPath(p)),
           (s.servers.length > 1 ? 'Servers' : 'Server', s.servers.map(store.serverName).join(', ')),
         ])
@@ -304,7 +314,7 @@ class QueueView extends StatelessWidget {
               child: Material(
                 color: Colors.transparent,
                 child: InkWell(
-                  onTap: () => store.canPlay(next[i].song) ? core.queueJump(uid: next[i].uid) : say(store.whyNot(next[i].song)),
+                  onTap: () => store.canPlay(next[i].song) || (store.player.value?.device ?? '').isNotEmpty ? core.queueJump(uid: next[i].uid) : say(store.whyNot(next[i].song)),
                   child: _QueueRow(next[i].song, onRemove: () => core.queueRemove(uid: next[i].uid), handle: ReorderableDragStartListener(index: i, child: const MouseRegion(cursor: SystemMouseCursors.grab, child: Padding(padding: EdgeInsets.all(12), child: Icon(Icons.drag_handle_rounded, size: 20))))),
                 ),
               ),
@@ -324,7 +334,7 @@ class _QueueRow extends StatelessWidget {
   final VoidCallback? onRemove;
 
   /// Songs of a server that cannot be reached are greyed out.
-  double get _dim => playing || store.canPlay(s) ? 1 : .4;
+  double get _dim => playing || store.canPlay(s) || (store.player.value?.device ?? '').isNotEmpty ? 1 : .4;
   @override
   Widget build(BuildContext context) => SizedBox(
     height: 64,
@@ -361,6 +371,7 @@ class DeviceList extends StatefulWidget {
 class _DeviceListState extends State<DeviceList> {
   String? _busy;
   bool _searching = true;
+  bool _controllable = core.controllable();
 
   @override
   void initState() {
@@ -387,10 +398,12 @@ class _DeviceListState extends State<DeviceList> {
 
   @override
   Widget build(BuildContext context) => ListenableBuilder(
-    listenable: store,
+    listenable: Listenable.merge([store, store.player]),
     builder: (context, _) {
-      final others = store.devices.where((d) => !d.thisDevice).toList();
-      final here = store.speaker == null;
+      final others = store.others;
+      // Also set while that device is out of reach for a moment.
+      final controlled = store.player.value?.device ?? '';
+      final here = store.speaker == null && controlled.isEmpty;
       const heading = TextStyle(fontWeight: FontWeight.w700);
       const dim = TextStyle(color: C.dim);
       return ListView(
@@ -400,8 +413,12 @@ class _DeviceListState extends State<DeviceList> {
           ListTile(
             leading: Icon(here ? Icons.volume_up_rounded : (isPhone(context) ? Icons.smartphone_rounded : Icons.computer_rounded), color: here ? C.accent : null),
             title: Text('This device', style: here ? heading.copyWith(color: C.accent) : null),
-            onTap: here ? null : core.leaveSpeaker,
+            subtitle: controlled.isEmpty ? null : Text('Stop controlling $controlled', style: dim),
+            onTap: here ? null : () => controlled.isNotEmpty ? attempt(core.control) : core.leaveSpeaker(),
           ),
+          if (others.isNotEmpty) const Padding(padding: EdgeInsets.fromLTRB(16, 16, 16, 4), child: Text('Sonora on other devices', style: heading)),
+          for (final d in others) _OtherDevice(d),
+          if (others.isNotEmpty) const Padding(padding: EdgeInsets.fromLTRB(16, 16, 16, 4), child: Text('Speakers', style: heading)),
           for (final s in store.speakers)
             ListTile(
               leading: switch (s.kind) {
@@ -417,54 +434,103 @@ class _DeviceListState extends State<DeviceList> {
               trailing: s.needsPassword ? const Icon(Icons.lock_outline_rounded, size: 18) : null,
               onTap: s.active || _busy != null ? null : () => _use(s),
             ),
-          if (_searching && store.speakers.isEmpty) const ListTile(leading: SizedBox.square(dimension: 24, child: CircularProgressIndicator(strokeWidth: 2)), title: Text('Looking for speakers', style: dim)),
+          // The row stays when the search ends, so that nothing moves away from under a finger.
+          if (store.speakers.isEmpty)
+            ListTile(leading: _searching ? const SizedBox.square(dimension: 24, child: CircularProgressIndicator(strokeWidth: 2)) : const Icon(Icons.speaker_rounded, color: C.dim), title: Text(_searching ? 'Looking for speakers' : 'No speakers found', style: dim)),
           ListTile(leading: const Icon(Icons.add_rounded), title: const Text('Add a speaker by its address', style: dim), onTap: _add),
-          if (others.isNotEmpty) const Padding(padding: EdgeInsets.fromLTRB(16, 16, 16, 4), child: Text('Sonora on other devices', style: heading)),
-          for (final d in others)
-            ListTile(
-              leading: Icon(d.kind == 'phone' ? Icons.smartphone_rounded : Icons.computer_rounded),
-              title: Text(d.name),
-              subtitle: Text(d.title.isEmpty ? 'Tap to play there' : '${d.playing ? 'Playing' : 'Paused'}: ${d.title}', maxLines: 1, overflow: TextOverflow.ellipsis, style: dim),
-              trailing: d.title.isEmpty
-                  ? null
-                  : Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        IconButton(tooltip: d.playing ? 'Pause ${d.name}' : 'Resume ${d.name}', onPressed: () => attempt(() => core.controlDevice(device: d.id, action: d.playing ? 'pause' : 'resume')), icon: Icon(d.playing ? Icons.pause_rounded : Icons.play_arrow_rounded)),
-                        IconButton(tooltip: 'Next on ${d.name}', onPressed: () => attempt(() => core.controlDevice(device: d.id, action: 'next')), icon: const Icon(Icons.skip_next_rounded)),
-                      ],
-                    ),
-              onTap: store.player.value?.song == null ? null : () => attempt(() => core.transfer(device: d.id), done: 'Playing on ${d.name}'),
-            ),
+          SwitchListTile(
+            title: const Text('Allow control from my other devices'),
+            subtitle: const Text('Devices signed in as you can pause, pick songs and move the music.', style: dim),
+            value: _controllable,
+            onChanged: (on) async {
+              await attempt(() => core.setControllable(on_: on));
+              if (mounted) setState(() => _controllable = core.controllable());
+            },
+          ),
         ],
       );
     },
   );
 }
 
-/// Tells where the sound comes from while a speaker plays.
-class SpeakerStrip extends StatelessWidget {
-  const SpeakerStrip({super.key, required this.onTap});
+/// Another device of the same person: control it, take its music, or send it the music from here.
+class _OtherDevice extends StatelessWidget {
+  const _OtherDevice(this.d);
+  final core.DeviceView d;
+  @override
+  Widget build(BuildContext context) {
+    final p = store.player.value;
+    final has = d.title.isNotEmpty;
+    Widget button(IconData icon, String text, VoidCallback run) => OutlinedButton.icon(
+      onPressed: run,
+      style: OutlinedButton.styleFrom(foregroundColor: C.text, side: const BorderSide(color: C.faint), visualDensity: VisualDensity.compact, padding: const EdgeInsets.symmetric(horizontal: 12)),
+      icon: Icon(icon, size: 16),
+      label: Text(text, style: const TextStyle(fontSize: 13)),
+    );
+    final buttons = [
+      if (d.controllable && !d.controlled) button(Icons.settings_remote_rounded, 'Control', () => attempt(() => core.control(device: d.id))),
+      if (d.controllable && has) button(Icons.download_rounded, 'Play here', () => attempt(() => core.takePlayback(device: d.id), done: 'Playing on this device')),
+      if (!d.controlled && p?.song != null) button(Icons.upload_rounded, 'Move music there', () => attempt(() => core.transfer(device: d.id), done: 'Playing on ${d.name}')),
+    ];
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        ListTile(
+          leading: Icon(d.controlled ? Icons.volume_up_rounded : _deviceIcon(d), color: d.controlled ? C.accent : null),
+          title: Text(d.name, style: d.controlled ? const TextStyle(fontWeight: FontWeight.w700, color: C.accent) : null),
+          subtitle: Text(has ? '${d.playing ? 'Playing' : 'Paused'}: ${d.title}' : 'Nothing is playing', maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(color: C.dim)),
+          trailing: !has
+              ? null
+              : Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    IconButton(tooltip: d.playing ? 'Pause ${d.name}' : 'Resume ${d.name}', onPressed: () => attempt(() => core.controlDevice(device: d.id, action: d.playing ? 'pause' : 'resume')), icon: Icon(d.playing ? Icons.pause_rounded : Icons.play_arrow_rounded)),
+                    IconButton(tooltip: 'Next on ${d.name}', onPressed: () => attempt(() => core.controlDevice(device: d.id, action: 'next')), icon: const Icon(Icons.skip_next_rounded)),
+                  ],
+                ),
+          onTap: d.controllable && !d.controlled ? () => attempt(() => core.control(device: d.id)) : null,
+        ),
+        if (d.controlled && isPhone(context) && p != null) Padding(padding: const EdgeInsets.fromLTRB(56, 0, 16, 4), child: VolumeControl(p, wide: true)),
+        if (buttons.isNotEmpty) Padding(padding: const EdgeInsets.fromLTRB(56, 0, 16, 8), child: Wrap(spacing: 8, runSpacing: 4, children: buttons)),
+      ],
+    );
+  }
+}
+
+/// Tells where the music plays, when that is not on this device alone.
+class DeviceStrip extends StatelessWidget {
+  const DeviceStrip({super.key, required this.onTap, this.height = 24});
   final VoidCallback onTap;
+  final double height;
+
+  /// Height on phones, where fingers need more room.
+  static const phone = 40.0;
+
   @override
   Widget build(BuildContext context) => ListenableBuilder(
-    listenable: store,
+    listenable: Listenable.merge([store, store.player]),
     builder: (_, _) {
-      final s = store.speaker;
+      final on = playingOn(store.player.value), other = store.playingElsewhere;
+      final color = on == null ? C.text : C.onAccent;
       return AnimatedSize(
         duration: Motion.pageIn,
         curve: Motion.standard,
-        child: s == null
+        child: on == null && other == null
             ? const SizedBox(width: double.infinity)
             : Material(
-                color: C.accent,
+                color: on == null ? C.raised : C.accent,
                 child: InkWell(
                   onTap: onTap,
-                  child: SizedBox(
-                    height: 24,
+                  child: Container(
+                    height: height,
+                    padding: EdgeInsets.symmetric(horizontal: height > 24 ? 16 : 24),
                     child: Row(
-                      mainAxisAlignment: MainAxisAlignment.end,
-                      children: [const Icon(Icons.volume_up_rounded, size: 16, color: C.onAccent), const SizedBox(width: 6), Text('Playing on ${s.name}', style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: C.onAccent)), const SizedBox(width: 24)],
+                      mainAxisAlignment: height > 24 ? MainAxisAlignment.start : MainAxisAlignment.end,
+                      children: [
+                        Icon(on == null ? _deviceIcon(other!) : Icons.volume_up_rounded, size: 16, color: color),
+                        const SizedBox(width: 6),
+                        Flexible(child: Text(on == null ? 'Playing on ${other!.name}: ${other.title}' : 'Playing on $on', maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: color))),
+                      ],
                     ),
                   ),
                 ),
@@ -472,6 +538,15 @@ class SpeakerStrip extends StatelessWidget {
       );
     },
   );
+}
+
+IconData _deviceIcon(core.DeviceView d) => d.kind == 'phone' ? Icons.smartphone_rounded : Icons.computer_rounded;
+
+/// The speaker or the other device that the shown player belongs to, or null for this device.
+String? playingOn(PlayerView? p) {
+  if (p == null) return null;
+  if (p.device.isNotEmpty) return p.device;
+  return p.remote || store.speaker != null ? store.speaker?.name ?? 'a speaker' : null;
 }
 
 void phoneSheet(BuildContext context, Widget child, {bool tall = false}) => showModalBottomSheet<void>(
@@ -491,6 +566,7 @@ class MiniPlayer extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final s = p.song!;
+    final on = playingOn(p);
     return CoverColor(
       picture: s.picture,
       builder: (context, color, child) => GestureDetector(
@@ -522,11 +598,11 @@ class MiniPlayer extends StatelessWidget {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(s.title, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w700)),
-                    Text(p.remote ? 'Playing on ${store.speaker?.name ?? 'a speaker'}' : s.artist, maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 13, color: p.remote ? C.accent : const Color(0xccffffff))),
+                    Text(on == null ? s.artist : 'Playing on $on', maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 13, color: on != null ? C.accent : const Color(0xccffffff))),
                   ],
                 ),
               ),
-              IconButton(tooltip: 'Devices', onPressed: () => phoneSheet(context, const DeviceList()), icon: Icon(Icons.speaker_group_outlined, color: p.remote ? C.accent : C.text)),
+              IconButton(tooltip: 'Devices', onPressed: () => phoneSheet(context, const DeviceList()), icon: Icon(Icons.speaker_group_outlined, color: on != null ? C.accent : C.text)),
               LikeButton(s),
               IconButton(iconSize: 32, tooltip: p.playing ? 'Pause' : 'Play', onPressed: togglePlay, icon: Icon(p.playing ? Icons.pause_rounded : Icons.play_arrow_rounded, color: C.text)),
             ],
@@ -555,10 +631,14 @@ class _FullPlayerState extends State<FullPlayer> {
   final _past = ValueNotifier(false); // the controls are scrolled away
   bool _pulled = false;
 
+  /// How much of the first card shows below the controls. Tall enough to swipe
+  /// or tap above the area where the phone takes a swipe as its home gesture.
+  static double _peek(double height) => math.min(96, height * .12);
+
   /// Pulling down at the top closes the player.
   bool _scrolled(ScrollNotification n) {
     if (n.metrics.axis != Axis.vertical || n.depth != 0) return false;
-    _past.value = n.metrics.pixels > n.metrics.viewportDimension - 110;
+    _past.value = n.metrics.pixels > n.metrics.viewportDimension - _peek(n.metrics.viewportDimension) - 82;
     if (n is OverscrollNotification && n.dragDetails != null && n.overscroll < 0) {
       _pulled = true;
       widget.onDrag(n.dragDetails!);
@@ -632,7 +712,7 @@ class _FullPlayerState extends State<FullPlayer> {
                   padding: const EdgeInsets.only(bottom: 24),
                   children: [
                     // The first card peeks in below, so people know that there is more.
-                    SizedBox(height: box.maxHeight - 28, child: Column(children: [
+                    SizedBox(height: box.maxHeight - _peek(box.maxHeight), child: Column(children: [
                     Row(
                       children: [
                         IconButton(tooltip: 'Close player', color: C.text, iconSize: 32, onPressed: widget.onClose, icon: const Icon(Icons.keyboard_arrow_down_rounded)),
@@ -659,15 +739,15 @@ class _FullPlayerState extends State<FullPlayer> {
                       child: Column(
                         children: [
                           Row(children: [Expanded(child: _TitleArtist(s, titleSize: 22, artistSize: 16)), LikeButton(s, size: 28)]),
-                          const SizedBox(height: 16),
+                          if (s.chapters.isEmpty) const SizedBox(height: 16) else ChapterStrip(p, large: true),
                           const WaveformSeekBar(height: 48, timesBelow: true),
                           const SizedBox(height: 8),
                           TransportButtons(p, large: true),
                           const SizedBox(height: 8),
                           Row(
                             children: [
-                              IconButton(tooltip: 'Devices', onPressed: () => phoneSheet(context, const DeviceList()), icon: Icon(Icons.speaker_group_outlined, color: p.remote ? C.accent : null)),
-                              Expanded(child: Text(signalPath(p), textAlign: TextAlign.center, style: TextStyle(fontSize: 12, color: s.lossless ? C.text : C.dim))),
+                              IconButton(tooltip: 'Devices', onPressed: () => phoneSheet(context, const DeviceList()), icon: Icon(Icons.speaker_group_outlined, color: playingOn(p) != null ? C.accent : null)),
+                              Expanded(child: Text(playingOn(p) == null ? signalPath(p) : 'Playing on ${playingOn(p)}', maxLines: 2, overflow: TextOverflow.ellipsis, textAlign: TextAlign.center, style: TextStyle(fontSize: 12, color: playingOn(p) != null ? C.accent : (s.lossless ? C.text : C.dim)))),
                               if (s.spoken)
                                 IconButton(tooltip: 'Chapters', onPressed: s.chapters.isEmpty ? null : () => phoneSheet(context, SingleChildScrollView(child: ChapterList(s)), tall: true), icon: const Icon(Icons.toc_rounded))
                               else

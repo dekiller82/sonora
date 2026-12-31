@@ -2,12 +2,16 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:path_provider/path_provider.dart';
 
 import 'layout.dart';
 import 'media_session.dart' show setSpeakerLock;
 import 'src/rust/api/app.dart' as core;
 import 'src/rust/api/app.dart';
+import 'src/rust/api/downloads.dart' as keep;
+import 'src/rust/api/downloads.dart' show KeptPlaylist;
+import 'widgets/tempo.dart' show TempoFilter;
 
 class Album {
   Album(this.key, this.songs);
@@ -48,9 +52,28 @@ class Store extends ChangeNotifier {
   SpeakerView? get speaker => speakers.where((s) => s.active).firstOrNull;
   Map<String, int> liked = {};
 
+  /// The person's other devices.
+  List<DeviceView> get others => [for (final d in devices) if (!d.thisDevice) d];
+
+  /// The device whose player is shown and controlled here, unless it is this one.
+  DeviceView? get controlled => devices.where((d) => d.controlled).firstOrNull;
+
+  /// Another device that plays while nothing plays here.
+  DeviceView? get playingElsewhere => (player.value?.playing ?? false) || (player.value?.device ?? '').isNotEmpty ? null : others.where((d) => d.playing).firstOrNull;
+
   /// Where audiobook files stopped.
   Map<String, Progress> progress = {};
   Set<String> downloading = {};
+
+  /// Downloads are left, and they wait for Wi-Fi.
+  bool downloadsWait = false;
+
+  /// Playlists that stay downloaded.
+  List<KeptPlaylist> kept = [];
+
+  /// Servers that let this person save songs as files.
+  Set<String> savable = {};
+  KeptPlaylist? keeps(String server, String id) => kept.where((k) => k.server == server && k.id == id).firstOrNull;
   Map<String, SongView> byKey = {};
   Map<String, Album> albumByKey = {};
 
@@ -59,6 +82,10 @@ class Store extends ChangeNotifier {
   bool losslessOnly = false;
   bool downloadedOnly = false;
   bool audiobooks = false;
+  TempoFilter tempo = const TempoFilter();
+
+  /// Some song has a BPM or key tag, so sorting and filtering by them makes sense.
+  bool hasTempo = false;
 
   final player = ValueNotifier<PlayerView?>(null);
 
@@ -74,7 +101,7 @@ class Store extends ChangeNotifier {
     await layout.open(dir);
     await core.openApp(
       dir: dir,
-      deviceName: Platform.isAndroid ? 'Phone' : Platform.localHostname,
+      deviceName: Platform.isAndroid ? await _phoneName() : Platform.localHostname,
       deviceKind: Platform.isAndroid ? 'phone' : 'desktop',
     );
     core.events().listen((e) {
@@ -86,6 +113,9 @@ class Store extends ChangeNotifier {
         case AppEvent.servers:
           servers = core.servers();
           notifyListeners();
+        case AppEvent.sent:
+          playingFrom = '';
+          notifyListeners();
         case AppEvent.devices:
           devices = core.devices();
           speakers = core.speakers();
@@ -96,6 +126,7 @@ class Store extends ChangeNotifier {
     core.playerStates().listen((p) async {
       playerAge.reset();
       final rev = p.queueRev.toInt();
+      if (p.device != (player.value?.device ?? '')) playingFrom = '';
       player.value = p;
       if (rev != _queueRev) {
         _queueRev = rev;
@@ -106,6 +137,16 @@ class Store extends ChangeNotifier {
     await reload();
   }
 
+  /// The name that Android shows for this phone, so that two phones can be told apart.
+  static Future<String> _phoneName() async {
+    try {
+      final name = await const MethodChannel('sonora/network').invokeMethod<String>('deviceName');
+      return name == null || name.trim().isEmpty ? 'Phone' : name.trim();
+    } on Exception {
+      return 'Phone';
+    }
+  }
+
   LibraryFilter filter({String text = ''}) => LibraryFilter(
     text: text,
     servers: onServers.toList(),
@@ -113,9 +154,23 @@ class Store extends ChangeNotifier {
     downloadedOnly: downloadedOnly,
     audiobooks: audiobooks,
     unavailable: false,
+    tempo: !_byTempo
+        ? null
+        : TempoRange(
+            from: tempo.from <= TempoFilter.lowest ? null : tempo.from,
+            to: tempo.to >= TempoFilter.highest ? null : tempo.to,
+            halfDouble: tempo.halfDouble,
+            noBpm: tempo.noBpm,
+            keys: tempo.keys.toList(),
+            nearKeys: tempo.nearKeys,
+            noKey: tempo.noKey,
+          ),
   );
 
-  bool get filtered => onServers.isNotEmpty || losslessOnly || downloadedOnly;
+  /// Audiobooks have no tempo.
+  bool get _byTempo => tempo.on && !audiobooks;
+
+  bool get filtered => onServers.isNotEmpty || losslessOnly || downloadedOnly || _byTempo;
 
   void setFilter(VoidCallback change) {
     change();
@@ -132,8 +187,10 @@ class Store extends ChangeNotifier {
     final pictures = await core.artistPictures();
     if (load != _load) return; // a newer reload is running
     songs = list;
+    hasTempo = all.any((s) => s.bpm != null || s.musicalKey != null);
     byKey = {for (final s in all.followedBy(books)) s.key: s};
     downloading = core.downloading().toSet();
+    downloadsWait = keep.downloadsWait();
     final groups = <String, List<SongView>>{};
     for (final s in songs) {
       (groups[s.albumKey] ??= []).add(s);
@@ -175,6 +232,8 @@ class Store extends ChangeNotifier {
 
   Future<void> _reloadUserData() async {
     playlists = await core.playlists();
+    kept = keep.keptPlaylists();
+    savable = keep.serversToSaveFrom().toSet();
     progress = await core.progress();
     liked = {for (final e in (await core.liked()).entries) e.key: e.value.toInt()};
     notifyListeners();

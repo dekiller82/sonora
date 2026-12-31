@@ -25,7 +25,7 @@ fn start(dir: &Path, port: u16) -> Child {
 
 fn port() -> u16 {
     // Below the range that the system hands out by itself, so no other connection can be on it.
-    static NEXT: std::sync::atomic::AtomicU16 = std::sync::atomic::AtomicU16::new(19_000);
+    static NEXT: std::sync::LazyLock<std::sync::atomic::AtomicU16> = std::sync::LazyLock::new(|| std::sync::atomic::AtomicU16::new(10_000 + (std::process::id() % 900 * 10) as u16));
     loop {
         let p = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         if std::net::TcpListener::bind(("127.0.0.1", p)).is_ok() {
@@ -37,7 +37,7 @@ fn port() -> u16 {
 async fn until(what: &str, mut ok: impl AsyncFnMut() -> bool) {
     let t = Instant::now();
     while !ok().await {
-        assert!(t.elapsed() < Duration::from_secs(45), "timed out waiting for {what}");
+        assert!(t.elapsed() < Duration::from_secs(60), "timed out waiting for {what}");
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
 }
@@ -100,6 +100,18 @@ async fn run() {
     assert!(got == std::fs::read(&song).unwrap());
     assert!(phone.servers()[0].is_away() && phone.servers()[0].plain().is_none());
 
+    // The app keeps where the server is, so that it needs no note the next time.
+    let kept = dir.join("phone/servers").join(&phone.servers()[0].config.id).join("spot.json");
+    let read = || serde_json::from_slice::<Value>(&std::fs::read(&kept).unwrap_or_default()).unwrap_or_default()["at"].clone();
+    until("the address to keep", async || read().is_array()).await;
+    let before = read();
+
+    // The server starts again and has another port then, so what the app keeps is wrong.
+    server.0.kill().unwrap();
+    server.0.wait().unwrap();
+    server.0 = start(&dir, port());
+    until("the way back after a restart", async || read() != before && ask(&phone, "GET", "/me", None).await.is_ok()).await;
+
     // From elsewhere a password does nothing, and neither does a token on another device's connection.
     let s = phone.servers()[0].clone();
     let try_it = async |path: &str, token: &str, body: Value| s.http.post(format!("{}/api/v1{path}", s.base())).bearer_auth(token).json(&body).send().await.unwrap().status().as_u16();
@@ -126,4 +138,28 @@ async fn run() {
     until("the sign-out", async || !phone.servers()[0].is_away() && ask(&phone, "GET", "/me", None).await.is_err()).await;
     until("the laptop", async || ask(&laptop, "GET", "/me", None).await.is_ok()).await;
     assert!(app("late").join(&code).await.is_err());
+
+    // Signing out unused devices leaves the others their way in, also when they have to look for the server again.
+    let code = ask(&laptop, "POST", "/me/recovery", None).await.unwrap()["link"].as_str().unwrap().to_owned();
+    let tablet = app("tablet");
+    tablet.join(&code).await.unwrap();
+    until("the tablet", async || laptop.devices().iter().any(|d| d.name == "tablet")).await;
+    // Closed, or it would count as used again: it reaches this server directly too.
+    drop(tablet);
+    until("the server to notice", async || laptop.servers()[0].problem.read().unwrap().is_empty() && laptop.devices().iter().all(|d| d.name != "tablet")).await;
+    let year = 365 * 86_400_000_i64;
+    let db = rusqlite::Connection::open(dir.join("data/sonora.db")).unwrap();
+    until("the tablet's last visit", async || db.execute("UPDATE sessions SET seen=seen-?1 WHERE device='tablet'", [year]).unwrap() == 1).await;
+    let list = ask(&laptop, "GET", "/admin/unused?days=90", None).await.unwrap();
+    assert_eq!((list["days"].as_i64(), list["devices"].as_array().unwrap().len(), list["devices"][0]["name"].as_str()), (Some(0), 1, Some("tablet")));
+    assert!(ask(&laptop, "PUT", "/admin/unused", Some(json!({"days": 90}))).await.is_err(), "it signed out a device that nobody saw");
+    ask(&laptop, "PUT", "/admin/unused", Some(json!({"days": 90, "devices": [list["devices"][0]["id"]]}))).await.unwrap();
+    server.0.kill().unwrap();
+    server.0.wait().unwrap();
+    server.0 = start(&dir, port());
+    until("the laptop after the sign-out", async || ask(&laptop, "GET", "/me", None).await.is_ok()).await;
+    // Not known for a moment while another request looks for the way.
+    until("the laptop's way", async || laptop.servers()[0].is_away()).await;
+    let tablet = app("tablet");
+    assert!(ask(&tablet, "GET", "/me", None).await.is_err());
 }

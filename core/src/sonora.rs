@@ -1,8 +1,14 @@
+mod connect;
+pub use connect::{Device, View};
+
+use crate::cache::{self, Cache};
+use crate::downloads;
 use crate::library::{self, Filter, Song, Source};
 use crate::output::open_device;
 use crate::mixes::{self, Heard, Mix};
 use crate::player::{Listened, Player, Repeat, Sleep, Sound, State};
 use crate::podcasts;
+use crate::tempo;
 use crate::server::{self, Config, Play, Server};
 use crate::source::HttpSource;
 use crate::speakers::Home;
@@ -12,14 +18,14 @@ use futures_util::{SinkExt, StreamExt};
 use reqwest::Method;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use sonora_media::Decoder;
+use sonora_media::{Decoder, small::Shape};
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering::SeqCst;
 use std::sync::{Arc, Mutex, RwLock, Weak};
 use std::time::Duration;
-use tokio::sync::{Notify, broadcast, watch};
+use tokio::sync::{broadcast, watch};
 use tokio::task::JoinHandle;
 use tokio_tungstenite::tungstenite::{self, Message, client::IntoClientRequest};
 
@@ -31,15 +37,8 @@ pub enum Event {
     UserData,
     Downloads,
     Devices,
-}
-
-#[derive(Clone, Debug)]
-pub struct Device {
-    pub id: String,
-    pub name: String,
-    pub kind: String,
-    pub this: bool,
-    pub state: Value,
+    /// Another device started music on this one.
+    Sent,
 }
 
 #[derive(Clone, Debug)]
@@ -61,12 +60,16 @@ struct Settings {
     output: Option<String>,
     sound: Sound,
     autoplay: bool,
+    /// Whether the person's other devices may control this one.
+    controllable: bool,
     /// Whether the app may look for new versions online. Unset until the person answers.
     check_updates: Option<bool>,
     /// Whether the app may find its servers over the public network when it is not at home. Unset until the person answers.
     away: Option<bool>,
     #[serde(flatten)]
     quality: Quality,
+    /// Megabytes for songs that were streamed. Unset until the person chooses.
+    song_cache: Option<u32>,
 }
 
 /// Kilobits per second to stream with, or 0 for the original files.
@@ -79,7 +82,7 @@ pub struct Quality {
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { device_id: String::new(), output: None, sound: Sound::default(), autoplay: true, check_updates: None, away: None, quality: Quality::default() }
+        Self { device_id: String::new(), output: None, sound: Sound::default(), autoplay: true, controllable: true, check_updates: None, away: None, quality: Quality::default(), song_cache: None }
     }
 }
 
@@ -109,6 +112,16 @@ struct Link {
     devices: Arc<Mutex<Vec<Device>>>,
 }
 
+/// Megabytes for streamed songs until the person chooses. Only phones pay for data as a rule.
+fn default_cache(device_kind: &str) -> u32 {
+    if device_kind == "phone" { 2000 } else { 0 }
+}
+
+/// The name of a streamed song in the cache. The size of the original tells versions of a file apart.
+fn kept_name(c: &Source, kbps: u32) -> String {
+    format!("{}+{}-{kbps}", c.track.id, c.track.size)
+}
+
 /// How long a server may be gone before its songs are hidden, so that a short drop does not change the lists.
 const GRACE: Duration = Duration::from_secs(15);
 
@@ -133,19 +146,21 @@ pub struct Sonora {
     links: RwLock<Vec<Link>>,
     merged: RwLock<Arc<Merged>>,
     heard: RwLock<HashMap<String, Heard>>,
-    downloads: RwLock<HashSet<(String, String)>>,
+    pub(crate) downloads: RwLock<HashSet<(String, String)>>,
     /// Servers that cannot be reached, whose songs are hidden. Kept on disk, so that the app does not open with songs that vanish.
     away: RwLock<HashSet<String>>,
     /// Counts up to make every connection that is down try again at once.
     retry: watch::Sender<u64>,
-    wanted: Mutex<Vec<(Source, String)>>,
-    download_ready: Notify,
+    pub(crate) queue: downloads::Queue,
+    pub(crate) saving: crate::save::Saving,
     events: broadcast::Sender<Event>,
     player: std::sync::OnceLock<Player>,
+    connect: connect::Connect,
     pub(crate) home: Home,
     pub(crate) rt: tokio::runtime::Handle,
     metered: std::sync::atomic::AtomicBool,
     joining: RwLock<Arc<RwLock<String>>>,
+    songs: Cache,
     /// Songs that were opened as a small copy.
     small: Mutex<HashMap<String, u32>>,
 }
@@ -178,7 +193,10 @@ impl Sonora {
                     }
             }
         }
+        let limit = settings.song_cache.unwrap_or(default_cache(device_kind)) as u64 * 1_000_000;
+        let ids: Vec<&str> = configs.iter().map(|c| c.id.as_str()).collect();
         let app = Arc::new(Self {
+            songs: Cache::new(dir.join("songs"), limit, &ids),
             podcasts: podcasts::Store::open(dir, &configs),
             dir: dir.to_owned(),
             device_name: device_name.into(),
@@ -190,10 +208,11 @@ impl Sonora {
             downloads: RwLock::new(downloads),
             away: RwLock::new(read("away.json").and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()),
             retry: watch::channel(0).0,
-            wanted: Default::default(),
-            download_ready: Notify::new(),
+            queue: downloads::Queue::open(dir, device_kind == "phone"),
+            saving: Default::default(),
             events: broadcast::channel(64).0,
             player: Default::default(),
+            connect: Default::default(),
             home: Default::default(),
             metered: Default::default(),
             joining: Default::default(),
@@ -227,8 +246,9 @@ impl Sonora {
             app.servers().iter().for_each(|s| s.network_changed());
             app.reconnect();
         }));
-        tokio::spawn(download_loop(Arc::downgrade(&app)));
+        tokio::spawn(downloads::run(Arc::downgrade(&app)));
         tokio::spawn(report_state(Arc::downgrade(&app)));
+        tokio::spawn(connect::show(Arc::downgrade(&app)));
         Ok(app)
     }
 
@@ -244,10 +264,9 @@ impl Sonora {
 
     fn save_queue(&self, s: &State) {
         let songs = self.player().queue();
-        let mut uids: Vec<_> = songs.iter().map(|i| i.uid).collect();
-        uids.sort_unstable();
+        let places = self.player().places();
         let saved = SavedQueue {
-            songs: songs.iter().map(|i| (i.song.key.clone(), uids.partition_point(|u| *u < i.uid) as u64)).collect(),
+            songs: songs.iter().map(|i| (i.song.key.clone(), places.get(&i.uid).copied().unwrap_or(places.len() as u64))).collect(),
             index: s.index,
             position_ms: s.position_ms,
             shuffle: s.shuffle,
@@ -269,6 +288,10 @@ impl Sonora {
 
     pub(crate) fn emit(&self, e: Event) {
         let _ = self.events.send(e);
+        // A server came back, or a song or playlist changed.
+        if matches!(e, Event::Library | Event::Servers | Event::UserData) {
+            self.queue.look_again();
+        }
     }
 
     // ---- Servers ----
@@ -353,7 +376,9 @@ impl Sonora {
             bail!("You already have this server, with another key. If you set it up again, remove it here first.");
         }
         self.unlink(&config.id); // signing in again replaces the old entry
-        let _ = std::fs::remove_file(self.dir.join("servers").join(&config.id).join("address.json"));
+        for f in ["address.json", "spot.json"] {
+            let _ = std::fs::remove_file(self.dir.join("servers").join(&config.id).join(f));
+        }
         let s = Arc::new(Server::new(config, &self.dir, self.away() == Some(true))?);
         let old = s.library.read().unwrap().clone();
         if away {
@@ -385,9 +410,10 @@ impl Sonora {
         let Some(s) = self.unlink(id) else { return Ok(()) };
         self.save_servers()?;
         s.forget();
-        self.wanted.lock().unwrap().retain(|(w, _)| w.server != id);
+        self.queue.forget(id);
         self.downloads.write().unwrap().retain(|(server, _)| server != id);
         let _ = std::fs::remove_dir_all(self.dir.join("downloads").join(id));
+        self.songs.forget(id, |_| true);
         self.change_away(|a| a.remove(id));
         self.rebuild();
         self.tidy_queue();
@@ -459,23 +485,23 @@ impl Sonora {
         if !lost.is_empty() {
             let id = &s.config.id;
             let ids: HashSet<&str> = lost.iter().map(|t| t.id.as_str()).collect();
-            self.wanted.lock().unwrap().retain(|(c, _)| c.server != *id || !ids.contains(c.track.id.as_str()));
-            self.downloads.write().unwrap().retain(|(server, track)| server != id || !ids.contains(track.as_str()));
+            self.queue.retain(|server, track| server != id || !ids.contains(track));
             for t in lost {
-                let _ = std::fs::remove_file(self.dir.join("downloads").join(id).join(format!("{}.{}", t.id, t.ext)));
+                self.delete_download(id, t);
             }
+            self.songs.forget(id, |name| name.split_once('+').is_some_and(|(track, _)| ids.contains(track)));
             self.tidy_queue();
         }
     }
 
-    /// Forgets what a server has, after it signed this device out. Downloads stay on the disk but are not
-    /// listed, so a new password does not mean downloading everything again.
+    /// Forgets what a server has, after it signed this device out. Downloads and those that wait stay on the disk but
+    /// are not listed, so a new password does not mean downloading everything again.
     fn signed_out(&self, s: &Server) {
         if !s.clear() {
             return;
         }
-        self.wanted.lock().unwrap().retain(|(c, _)| c.server != s.config.id);
         self.podcasts.forget(&s.config.id);
+        self.songs.forget(&s.config.id, |_| true);
         self.rebuild();
         self.tidy_queue();
         self.emit(Event::UserData);
@@ -708,6 +734,12 @@ impl Sonora {
         mixes::similar(&self.available(&all.songs), &seeds, &self.heard.read().unwrap(), n, &mut rand::make_rng())
     }
 
+    /// Songs at the tempo of this one and in keys that fit, starting with itself.
+    pub fn tempo_mix(&self, key: &str, n: usize) -> Vec<String> {
+        let Some(seed) = self.song(key) else { return vec![] };
+        tempo::mix(&self.available(&self.all().songs), &seed, n, &mut rand::make_rng())
+    }
+
     pub fn autoplay(&self) -> bool {
         self.settings.lock().unwrap().autoplay
     }
@@ -724,9 +756,33 @@ impl Sonora {
         Ok(write_atomic(&self.dir.join("settings.json"), &serde_json::to_vec(&*s)?)?)
     }
 
+    /// Megabytes that streamed songs may take on this device, or 0 when they are not kept.
+    pub fn song_cache(&self) -> u32 {
+        self.settings.lock().unwrap().song_cache.unwrap_or(default_cache(&self.device_kind))
+    }
+
+    /// Less room deletes what does not fit any more.
+    pub fn set_song_cache(&self, mb: u32) -> Result<()> {
+        {
+            let mut s = self.settings.lock().unwrap();
+            s.song_cache = Some(mb);
+            write_atomic(&self.dir.join("settings.json"), &serde_json::to_vec(&*s)?)?;
+        }
+        self.songs.set_limit(mb as u64 * 1_000_000);
+        Ok(())
+    }
+
+    /// Bytes that streamed songs take now.
+    pub fn song_cache_used(&self) -> u64 {
+        self.songs.used()
+    }
+
     /// Tells whether the connection counts data, as mobile networks do.
     pub fn set_metered(&self, on: bool) {
         self.metered.store(on, std::sync::atomic::Ordering::Relaxed);
+        if self.queue.set_metered(on) {
+            self.emit(Event::Downloads);
+        }
     }
 
     /// Kilobits per second of the copy that plays, or 0 for the original file.
@@ -892,38 +948,54 @@ impl Sonora {
     }
 
     pub(crate) fn download_path(&self, c: &Source) -> PathBuf {
-        self.dir.join("downloads").join(&c.server).join(format!("{}.{}", c.track.id, c.track.ext))
+        self.track_path(&c.server, &c.track)
     }
 
-    fn open_song(&self, song: &Song, cancel: Arc<std::sync::atomic::AtomicUsize>) -> Result<Decoder> {
+    /// Opens a song from a download, from the cache, or from a server.
+    pub fn open_song(&self, song: &Song, cancel: Arc<std::sync::atomic::AtomicUsize>) -> Result<Decoder> {
         for c in &song.sources {
             if let Ok(f) = std::fs::File::open(self.download_path(c)) {
                 self.small.lock().unwrap().remove(&song.key);
                 return Decoder::open(Box::new(f), &c.track.ext);
             }
         }
+        let q = self.quality();
+        let kbps = if self.metered.load(std::sync::atomic::Ordering::Relaxed) { q.mobile } else { q.home };
+        if let Some(d) = self.open_kept(song, kbps) {
+            return Ok(d);
+        }
         // Prefer servers that are online, and fall back to the next copy when one fails.
         let mut copies: Vec<_> = song.sources.iter().filter_map(|c| Some((c, self.server(&c.server).ok()?))).collect();
         copies.sort_by_key(|(_, s)| !s.problem.read().unwrap().is_empty());
         let mut last = anyhow!("This song is not on any of your servers.");
-        let q = self.quality();
-        let kbps = if self.metered.load(std::sync::atomic::Ordering::Relaxed) { q.mobile } else { q.home };
         for (c, s) in copies {
             if cancel.load(std::sync::atomic::Ordering::Relaxed) > 0 {
                 break;
             }
-            // An older server cannot make small copies, and then the original plays.
-            if kbps > 0 && !podcasts::is_episode(&c.track.id) && c.track.size * 8 > c.track.duration_ms * kbps as i64 * 5 / 4
-                && let Ok(d) = self.open_small(c, &s, kbps, cancel.clone())
-            {
-                self.small.lock().unwrap().insert(song.key.clone(), kbps);
-                return Ok(d);
+            if kbps > 0 && !podcasts::is_episode(&c.track.id) && c.track.size * 8 > c.track.duration_ms * kbps as i64 * 5 / 4 {
+                match self.open_small(c, &s, kbps, cancel.clone()) {
+                    Ok(Some(d)) => {
+                        self.small.lock().unwrap().insert(song.key.clone(), kbps);
+                        return Ok(d);
+                    }
+                    // An older server cannot make small copies, and then the original plays.
+                    Ok(None) => {}
+                    // After any other problem the original would use far more data than was chosen.
+                    Err(e) => {
+                        last = e;
+                        continue;
+                    }
+                }
             }
             self.small.lock().unwrap().remove(&song.key);
             let r = self.rt.block_on(async { anyhow::Ok((s.base(), self.file_size(c).await?)) }).and_then(|(base, size)| {
                 let url = format!("{base}/api/v1/tracks/{}/stream", c.track.id);
                 let src = HttpSource::new(s.http.clone(), self.rt.clone(), url, s.config.token.clone(), size as u64, cancel.clone());
-                Decoder::open(Box::new(src), &c.track.ext)
+                let keep = || self.songs.keep(&c.server, &kept_name(c, 0), cache::Shape::file(size as u64));
+                match (!podcasts::is_episode(&c.track.id)).then(keep).flatten() {
+                    Some(k) => Decoder::open(Box::new(cache::Reader::new(k, Some(src), 0)), &c.track.ext),
+                    None => Decoder::open(Box::new(src), &c.track.ext),
+                }
             });
             match r {
                 Ok(d) => return Ok(d),
@@ -933,14 +1005,54 @@ impl Sonora {
         Err(last)
     }
 
-    fn open_small(&self, c: &Source, s: &Server, kbps: u32, cancel: Arc<std::sync::atomic::AtomicUsize>) -> Result<Decoder> {
-        let (base, v): (String, Value) = self.rt.block_on(async {
-            let made = s.request(Method::GET, &format!("/tracks/{}/small?kbps={kbps}", c.track.id), None).await?;
-            anyhow::Ok((s.base(), made.json().await?))
+    /// Opens a song that was streamed before in this quality or a better one. This needs no connection.
+    fn open_kept(&self, song: &Song, kbps: u32) -> Option<Decoder> {
+        let good = [0, 256, 160, 96].into_iter().filter(|k| *k == 0 || kbps > 0 && *k >= kbps);
+        for (k, c) in good.flat_map(|k| song.sources.iter().map(move |c| (k, c))) {
+            let Some(kept) = self.songs.complete(&c.server, &kept_name(c, k)) else { continue };
+            let d = if k == 0 {
+                Decoder::open(Box::new(cache::Reader::new(kept, None, 0)), &c.track.ext)
+            } else {
+                let shape = kept.shape().as_small();
+                sonora_media::small::play(shape, move |from| cache::Reader::new(kept.clone(), None, from))
+            };
+            match d {
+                Ok(d) => {
+                    let mut small = self.small.lock().unwrap();
+                    if k > 0 { small.insert(song.key.clone(), k) } else { small.remove(&song.key) };
+                    return Some(d);
+                }
+                Err(e) => {
+                    tracing::warn!("cannot play a kept song: {e:#}");
+                    let name = kept_name(c, k);
+                    self.songs.forget(&c.server, |n| n == name);
+                }
+            }
+        }
+        None
+    }
+
+    /// Returns nothing when the server cannot make small copies.
+    fn open_small(&self, c: &Source, s: &Server, kbps: u32, cancel: Arc<std::sync::atomic::AtomicUsize>) -> Result<Option<Decoder>> {
+        let answer: Option<Value> = self.rt.block_on(async {
+            let r = s.send(Method::GET, &format!("/tracks/{}/small?kbps={kbps}", c.track.id), None).await?;
+            if r.status() == reqwest::StatusCode::NOT_FOUND {
+                return Ok(None);
+            }
+            anyhow::Ok(Some(server::checked(r).await?.json().await?))
         })?;
-        let size = v["size"].as_u64().ok_or_else(|| anyhow!("no size"))?;
-        let url = format!("{base}/api/v1/tracks/{}/stream?kbps={kbps}", c.track.id);
-        Decoder::open(Box::new(HttpSource::new(s.http.clone(), self.rt.clone(), url, s.config.token.clone(), size, cancel)), "opus")
+        let Some(v) = answer else { return Ok(None) };
+        let (Some(size), Some(page), Some(head)) = (v["size"].as_u64(), v["page"].as_u64(), v["head"].as_str()) else { return Ok(None) };
+        let shape = Shape { size, page, head: hex::decode(head)? };
+        let first = shape.head.len() as u64;
+        let url = format!("{}/api/v1/tracks/{}/stream?kbps={kbps}", s.base(), c.track.id);
+        let (http, rt, token) = (s.http.clone(), self.rt.clone(), s.config.token.clone());
+        let kept = self.songs.keep(&c.server, &kept_name(c, kbps), cache::Shape::small(&shape));
+        let read = move |from| {
+            let net = HttpSource::new(http.clone(), rt.clone(), url.clone(), token.clone(), size, cancel.clone()).pages(first, page);
+            cache::Song::new(net, kept.clone(), from)
+        };
+        sonora_media::small::play(shape, read).map(Some)
     }
 
     pub fn is_downloaded(&self, song: &Song) -> bool {
@@ -950,57 +1062,6 @@ impl Sonora {
 
     pub(crate) fn downloaded_episodes(&self) -> HashSet<String> {
         self.downloads.read().unwrap().iter().filter(|(_, id)| podcasts::is_episode(id)).map(|(_, id)| id.clone()).collect()
-    }
-
-    /// Songs still waiting to be downloaded.
-    pub fn downloading(&self) -> Vec<String> {
-        self.wanted.lock().unwrap().iter().map(|(_, k)| k.clone()).collect()
-    }
-
-    pub fn download(&self, keys: &[String]) {
-        {
-            let mut w = self.wanted.lock().unwrap();
-            for song in keys.iter().filter_map(|k| self.song(k)) {
-                if !self.is_downloaded(&song) && !w.iter().any(|(_, k)| *k == song.key) {
-                    // The best copy that can be fetched now, or else the best one.
-                    let c = song.sources.iter().find(|c| !self.is_away(&c.server)).unwrap_or(&song.sources[0]);
-                    w.push((c.clone(), song.key.clone()));
-                }
-            }
-        }
-        self.download_ready.notify_one();
-        self.emit(Event::Downloads);
-    }
-
-    pub fn remove_downloads(&self, keys: &[String]) {
-        self.wanted.lock().unwrap().retain(|(_, k)| !keys.contains(k));
-        for c in keys.iter().filter_map(|k| self.song(k)).flat_map(|s| s.sources.clone()) {
-            let _ = std::fs::remove_file(self.download_path(&c));
-            self.downloads.write().unwrap().remove(&(c.server, c.track.id));
-        }
-        self.emit(Event::Downloads);
-    }
-
-    async fn fetch(&self, c: &Source) -> Result<()> {
-        let path = self.download_path(c);
-        let part = path.with_extension("part");
-        let expected = self.file_size(c).await?;
-        tokio::fs::create_dir_all(path.parent().expect("has a parent")).await?;
-        let r = self.server(&c.server)?.request(Method::GET, &format!("/tracks/{}/stream", c.track.id), None).await?;
-        let mut file = tokio::fs::File::create(&part).await?;
-        let (mut body, mut size) = (r.bytes_stream(), 0);
-        while let Some(b) = body.next().await {
-            let b = b?;
-            size += b.len() as i64;
-            tokio::io::AsyncWriteExt::write_all(&mut file, &b).await?;
-        }
-        file.sync_all().await?;
-        drop(file);
-        if size != expected {
-            bail!("the file changed on the server");
-        }
-        tokio::fs::rename(&part, &path).await?;
-        Ok(())
     }
 
     // ---- Listening ----
@@ -1046,7 +1107,7 @@ impl Sonora {
     /// Stops at the end of the chapter, or of the song when it has no chapters.
     pub fn sleep_at_end(&self) {
         let s = self.player().state().borrow().clone();
-        let next = s.current.as_ref().and_then(|i| i.song.track().chapters.iter().map(|c| c.start_ms).find(|c| *c > s.position_ms + 500));
+        let next = s.current.as_ref().and_then(|i| i.song.chapters().iter().map(|c| c.start_ms).find(|c| *c > s.position_ms + 500));
         self.player().set_sleep(Some(next.map_or(Sleep::EndOfTrack, Sleep::Position)));
     }
 
@@ -1054,13 +1115,8 @@ impl Sonora {
         let (ms, played) = podcasts::ended(song, ms);
         for c in song.sources.iter().filter(|c| c.audiobook) {
             let Ok(s) = self.server(&c.server) else { continue };
-            let p = server::Progress { track: c.track.id.clone(), position_ms: ms, at: now_ms(), played };
-            {
-                let mut u = s.user.write().unwrap();
-                u.progress.retain(|x| x.track != p.track);
-                u.progress.push(p.clone());
-            }
-            let _ = s.request(Method::PUT, "/progress", Some(json!(p))).await;
+            s.add_position(server::Progress { track: c.track.id.clone(), position_ms: ms, at: now_ms(), played });
+            let _ = s.send_positions().await; // or later, when the server is back
         }
         if podcasts::is_episode(&song.key) {
             self.podcasts.changed();
@@ -1101,59 +1157,6 @@ impl Sonora {
         self.player().set_sound(sound);
         Ok(())
     }
-
-    // ---- Other devices ----
-
-    pub fn devices(&self) -> Vec<Device> {
-        let mut out: Vec<Device> = vec![];
-        for l in self.links.read().unwrap().iter() {
-            for d in l.devices.lock().unwrap().iter() {
-                if !out.iter().any(|o| o.id == d.id) {
-                    out.push(d.clone());
-                }
-            }
-        }
-        out
-    }
-
-    /// Sends a command to another device through a server that both use.
-    pub fn send_command(&self, device: &str, command: Value) -> Result<()> {
-        for l in self.links.read().unwrap().iter() {
-            if l.devices.lock().unwrap().iter().any(|d| d.id == device) {
-                l.outgoing.try_send(json!({"type": "command", "to": device, "command": command}))?;
-                return Ok(());
-            }
-        }
-        bail!("This device is no longer online.")
-    }
-
-    /// Moves what plays here to another device.
-    pub fn transfer(&self, device: &str) -> Result<()> {
-        let s = self.player().state().borrow().clone();
-        // Long queues are cut to the part around the current song, to keep the message small.
-        let from = s.index.saturating_sub(20);
-        let keys: Vec<_> = self.player().queue().into_iter().skip(from).take(500).map(|i| i.song.key.clone()).collect();
-        self.send_command(device, json!({"action": "play", "keys": keys, "index": s.index - from, "positionMs": s.position_ms}))?;
-        self.player().set_playing(false);
-        Ok(())
-    }
-
-    fn obey(&self, c: &Value) {
-        let p = self.player();
-        match c["action"].as_str().unwrap_or_default() {
-            "play" => {
-                let keys: Vec<String> = serde_json::from_value(c["keys"].clone()).unwrap_or_default();
-                self.play(&keys, c["index"].as_u64().unwrap_or(0) as usize, c["positionMs"].as_i64());
-            }
-            "pause" => p.set_playing(false),
-            "resume" => p.set_playing(true),
-            "next" => p.next(),
-            "previous" => p.previous(),
-            "seek" => p.seek(c["positionMs"].as_i64().unwrap_or(0)),
-            "volume" => p.set_volume(c["volume"].as_f64().unwrap_or(1.0) as f32),
-            other => tracing::warn!("unknown command {other}"),
-        }
-    }
 }
 
 /// Keeps a live connection to one server: fetches changes and passes messages between devices.
@@ -1180,6 +1183,7 @@ async fn link_loop(app: Weak<Sonora>, s: Arc<Server>, devices: Arc<Mutex<Vec<Dev
             app.hide_later(&s);
         }
         app.emit(Event::Servers);
+        app.refresh();
         app.emit(Event::Devices);
         drop(app);
         tokio::select! {
@@ -1235,7 +1239,7 @@ async fn link(
         let id = app.settings.lock().unwrap().device_id.clone();
         let hello = json!({"type": "hello", "device": {"id": id, "name": app.device_name, "kind": app.device_kind}});
         ws.send(Message::text(hello.to_string())).await?;
-        ws.send(Message::text(json!({"type": "state", "state": state_json(&app)}).to_string())).await?;
+        ws.send(Message::text(json!({"type": "state", "state": app.state_json()}).to_string())).await?;
         id
     };
     // After the link is up, so that no change can slip in between.
@@ -1258,14 +1262,24 @@ async fn link(
                 match v["type"].as_str().unwrap_or_default() {
                     "library" => sync(app, s).await?,
                     "devices" => {
+                        let now = std::time::Instant::now();
                         let list = v["devices"].as_array().into_iter().flatten().map(|d| {
                             let text = |k: &str| d[k].as_str().unwrap_or_default().to_owned();
-                            Device { id: text("id"), name: text("name"), kind: text("kind"), this: d["id"] == me.as_str(), state: d["state"].clone() }
+                            // Older servers do not tell the age, and then the clocks of both devices have to agree.
+                            let age = d["ageMs"].as_i64().unwrap_or_else(|| now_ms() - d["state"]["at"].as_i64().unwrap_or(i64::MAX)).max(0);
+                            Device {
+                                id: text("id"), name: text("name"), kind: text("kind"), this: d["id"] == me.as_str(), controlled: false,
+                                controllable: d["state"]["controllable"] == true, state: d["state"].clone(),
+                                seen: now.checked_sub(Duration::from_millis(age as u64)).unwrap_or(now),
+                            }
                         }).collect();
                         *devices.lock().unwrap() = list;
-                        if let Some(app) = app.upgrade() { app.emit(Event::Devices) }
+                        if let Some(app) = app.upgrade() {
+                            app.refresh();
+                            app.emit(Event::Devices);
+                        }
                     }
-                    "command" => if let Some(app) = app.upgrade() { app.obey(&v["command"]) },
+                    "command" => if let Some(app) = app.upgrade() { app.obey(v["from"].as_str().unwrap_or_default(), &v["command"]) },
                     _ => {}
                 }
             }
@@ -1277,16 +1291,6 @@ async fn link(
     }
 }
 
-fn state_json(app: &Sonora) -> Value {
-    let s = app.player().state().borrow().clone();
-    match &s.current {
-        Some(i) => json!({"playing": s.playing, "key": i.song.key, "title": i.song.track().title, "artist": i.song.track().artist,
-            "positionMs": s.position_ms, "durationMs": s.duration_ms, "at": now_ms(), "volume": s.volume}),
-        None => json!({"playing": false, "volume": s.volume}),
-    }
-}
-
-/// Tells other devices what plays here, and saves audiobook positions.
 /// Marks a song in a playlist that the playlist's own server does not have.
 const ELSEWHERE: &str = "key:";
 
@@ -1296,9 +1300,10 @@ fn playlist_body(name: Option<String>, items: Option<Vec<String>>, sharing: Opti
     json!({"name": name, "sharing": sharing, "tracks": tracks, "items": items})
 }
 
+/// Tells other devices what plays here, and saves audiobook positions.
 async fn report_state(app: Weak<Sonora>) {
     let Some(mut rx) = app.upgrade().map(|a| a.player().state()) else { return };
-    let (mut last, mut expected, mut saved_at) = (None, 0i64, 0i64);
+    let (mut last, mut told, mut saved_at) = (None, (0i64, 0i64), 0i64);
     let (mut kept, mut kept_at) = (None, 0i64);
     while rx.changed().await.is_ok() {
         let s = rx.borrow_and_update().clone();
@@ -1309,18 +1314,15 @@ async fn report_state(app: Weak<Sonora>) {
             (kept, kept_at) = (Some(queue), now_ms());
             app.save_queue(&s);
         }
-        let what = (s.playing, s.current.as_ref().map(|i| i.uid), s.volume.to_bits());
+        let what = (s.playing, s.current.as_ref().map(|i| i.uid), s.volume.to_bits(), queue, s.sleep, s.speed.to_bits(), s.error.is_some());
         let now = now_ms();
         // While a song simply plays on, other devices can work out the position themselves.
-        let jumped = (s.position_ms - expected - if s.playing { now } else { 0 }).abs() > 1500;
+        let expected = told.0 + if s.playing { ((now - told.1) as f64 * s.speed) as i64 } else { 0 };
         let changed = last != Some(what);
-        if (changed || jumped) && !s.loading {
-            expected = s.position_ms - if s.playing { now } else { 0 };
+        if (changed || (s.position_ms - expected).abs() > 1500) && !s.loading {
+            told = (s.position_ms, now);
             last = Some(what);
-            let msg = json!({"type": "state", "state": state_json(&app)});
-            for l in app.links.read().unwrap().iter() {
-                let _ = l.outgoing.try_send(msg.clone());
-            }
+            app.tell_state();
         }
         if let Some(i) = s.current.filter(|i| i.song.sources[0].audiobook)
             && !s.loading && (now - saved_at > 15_000 || (changed && !s.playing)) {
@@ -1353,44 +1355,3 @@ async fn renew_waves(app: Weak<Sonora>, server: String) {
         }
     }
 }
-
-async fn download_loop(app: Weak<Sonora>) {
-    let mut failures = 0;
-    loop {
-        let Some(a) = app.upgrade() else { return };
-        let job = a.wanted.lock().unwrap().first().cloned();
-        let Some((c, key)) = job else {
-            a.download_ready.notified().await;
-            continue;
-        };
-        let result = a.fetch(&c).await;
-        let still_wanted = a.wanted.lock().unwrap().iter().any(|(_, k)| *k == key);
-        match result {
-            Ok(()) if still_wanted => {
-                a.downloads.write().unwrap().insert((c.server.clone(), c.track.id.clone()));
-                a.wanted.lock().unwrap().retain(|(_, k)| *k != key);
-                failures = 0;
-                // What belongs to the song is kept too, so that nothing is missing without a server.
-                let _ = tokio::join!(a.waveform(&key), a.lyrics(&key), a.artwork(&c.server, &c.track.art, 128), a.artwork(&c.server, &c.track.art, 640), a.artwork(&c.server, &c.track.art, 1200));
-            }
-            Ok(()) => drop(std::fs::remove_file(a.download_path(&c))),
-            Err(e) => {
-                tracing::warn!("download: {e:#}");
-                failures += 1;
-                // Try the other songs first, and slow down while the server is away.
-                {
-                    let mut w = a.wanted.lock().unwrap();
-                    if let Some(i) = w.iter().position(|(_, k)| *k == key) {
-                        let j = w.remove(i);
-                        w.push(j);
-                    }
-                }
-                drop(a);
-                tokio::time::sleep(Duration::from_secs((failures * 5).min(120))).await;
-                continue;
-            }
-        }
-        a.emit(Event::Downloads);
-    }
-}
-

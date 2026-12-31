@@ -160,6 +160,10 @@ Future<List<String>> similar({
   required int count,
 }) => RustLib.instance.api.crateApiAppSimilar(keys: keys, count: count);
 
+/// Keys of songs at the tempo of this one and in keys that fit, starting with itself. New each time.
+Future<List<String>> tempoMix({required String key, required int count}) =>
+    RustLib.instance.api.crateApiAppTempoMix(key: key, count: count);
+
 StreamQuality quality() => RustLib.instance.api.crateApiAppQuality();
 
 void setQuality({required StreamQuality q}) =>
@@ -191,7 +195,8 @@ String? songKey({required String trackId}) =>
 Future<void> download({required List<String> keys}) =>
     RustLib.instance.api.crateApiAppDownload(keys: keys);
 
-Future<void> removeDownloads({required List<String> keys}) =>
+/// Returns how many of these songs stay, because a playlist needs them that stays downloaded.
+Future<int> removeDownloads({required List<String> keys}) =>
     RustLib.instance.api.crateApiAppRemoveDownloads(keys: keys);
 
 List<String> downloading() => RustLib.instance.api.crateApiAppDownloading();
@@ -221,6 +226,10 @@ void queueJump({required PlatformInt64 uid}) =>
 void setPlaying({required bool on_}) =>
     RustLib.instance.api.crateApiAppSetPlaying(on_: on_);
 
+/// Pauses or resumes this device's own player, also while another device is controlled.
+void setPlayingHere({required bool on_}) =>
+    RustLib.instance.api.crateApiAppSetPlayingHere(on_: on_);
+
 void nextSong() => RustLib.instance.api.crateApiAppNextSong();
 
 void previousSong() => RustLib.instance.api.crateApiAppPreviousSong();
@@ -240,6 +249,10 @@ SoundView sound() => RustLib.instance.api.crateApiAppSound();
 
 Future<void> setSound({required SoundView sound}) =>
     RustLib.instance.api.crateApiAppSetSound(sound: sound);
+
+/// Speed of audiobooks and podcasts, on the device that is controlled or else here.
+void setSpeed({required double speed}) =>
+    RustLib.instance.api.crateApiAppSetSpeed(speed: speed);
 
 /// Middle of each equaliser band in Hz.
 Int32List equalizerBands() => RustLib.instance.api.crateApiAppEqualizerBands();
@@ -282,8 +295,23 @@ Future<void> setSoundDevice({String? name}) =>
 
 List<DeviceView> devices() => RustLib.instance.api.crateApiAppDevices();
 
+/// Makes this app the remote control of another device, or without one shows its own player again.
+Future<void> control({String? device}) =>
+    RustLib.instance.api.crateApiAppControl(device: device);
+
+/// Moves the music that is shown to another device, and controls it there.
 Future<void> transfer({required String device}) =>
     RustLib.instance.api.crateApiAppTransfer(device: device);
+
+/// Moves the music of another device to this one.
+Future<void> takePlayback({required String device}) =>
+    RustLib.instance.api.crateApiAppTakePlayback(device: device);
+
+/// Whether the person's other devices may control this one.
+bool controllable() => RustLib.instance.api.crateApiAppControllable();
+
+Future<void> setControllable({required bool on_}) =>
+    RustLib.instance.api.crateApiAppSetControllable(on_: on_);
 
 /// `action` is pause, resume, next or previous.
 Future<void> controlDevice({required String device, required String action}) =>
@@ -334,7 +362,16 @@ abstract class Approval implements RustOpaqueInterface {
   Future<void> wait();
 }
 
-enum AppEvent { library_, servers, userData, downloads, devices }
+enum AppEvent {
+  library_,
+  servers,
+  userData,
+  downloads,
+  devices,
+
+  /// Another device started music on this one.
+  sent,
+}
 
 class ChapterView {
   final int startMs;
@@ -378,6 +415,12 @@ class DeviceView {
   final String name;
   final String kind;
   final bool thisDevice;
+
+  /// This app is its remote control now.
+  final bool controlled;
+
+  /// It lets other devices control it, and knows how.
+  final bool controllable;
   final bool playing;
   final String title;
   final String artist;
@@ -387,6 +430,8 @@ class DeviceView {
     required this.name,
     required this.kind,
     required this.thisDevice,
+    required this.controlled,
+    required this.controllable,
     required this.playing,
     required this.title,
     required this.artist,
@@ -398,6 +443,8 @@ class DeviceView {
       name.hashCode ^
       kind.hashCode ^
       thisDevice.hashCode ^
+      controlled.hashCode ^
+      controllable.hashCode ^
       playing.hashCode ^
       title.hashCode ^
       artist.hashCode;
@@ -411,6 +458,8 @@ class DeviceView {
           name == other.name &&
           kind == other.kind &&
           thisDevice == other.thisDevice &&
+          controlled == other.controlled &&
+          controllable == other.controllable &&
           playing == other.playing &&
           title == other.title &&
           artist == other.artist;
@@ -476,6 +525,7 @@ class LibraryFilter {
 
   /// Also gives songs that cannot be played now.
   final bool unavailable;
+  final TempoRange? tempo;
 
   const LibraryFilter({
     required this.text,
@@ -485,6 +535,7 @@ class LibraryFilter {
     this.genre,
     required this.audiobooks,
     required this.unavailable,
+    this.tempo,
   });
 
   @override
@@ -495,7 +546,8 @@ class LibraryFilter {
       downloadedOnly.hashCode ^
       genre.hashCode ^
       audiobooks.hashCode ^
-      unavailable.hashCode;
+      unavailable.hashCode ^
+      tempo.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -508,7 +560,8 @@ class LibraryFilter {
           downloadedOnly == other.downloadedOnly &&
           genre == other.genre &&
           audiobooks == other.audiobooks &&
-          unavailable == other.unavailable;
+          unavailable == other.unavailable &&
+          tempo == other.tempo;
 }
 
 class MixView {
@@ -585,6 +638,9 @@ class PlayerView {
 
   /// Kilobits per second of a small copy, or 0 when the original file plays.
   final int small;
+
+  /// Name of the other device whose player this is, or empty for this device.
+  final String device;
   final String? error;
 
   const PlayerView({
@@ -607,6 +663,7 @@ class PlayerView {
     this.sleepMs,
     required this.remote,
     required this.small,
+    required this.device,
     this.error,
   });
 
@@ -631,6 +688,7 @@ class PlayerView {
       sleepMs.hashCode ^
       remote.hashCode ^
       small.hashCode ^
+      device.hashCode ^
       error.hashCode;
 
   @override
@@ -657,6 +715,7 @@ class PlayerView {
           sleepMs == other.sleepMs &&
           remote == other.remote &&
           small == other.small &&
+          device == other.device &&
           error == other.error;
 }
 
@@ -869,6 +928,12 @@ class SongView {
   final bool spoken;
   final List<ChapterView> chapters;
 
+  /// Beats per minute. Drum and bass that is tagged at half its tempo has the real one here.
+  final double? bpm;
+
+  /// In the Camelot notation, such as `8A`.
+  final String? musicalKey;
+
   const SongView({
     required this.key,
     required this.title,
@@ -894,6 +959,8 @@ class SongView {
     required this.available,
     required this.spoken,
     required this.chapters,
+    this.bpm,
+    this.musicalKey,
   });
 
   @override
@@ -921,7 +988,9 @@ class SongView {
       downloaded.hashCode ^
       available.hashCode ^
       spoken.hashCode ^
-      chapters.hashCode;
+      chapters.hashCode ^
+      bpm.hashCode ^
+      musicalKey.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -951,7 +1020,9 @@ class SongView {
           downloaded == other.downloaded &&
           available == other.available &&
           spoken == other.spoken &&
-          chapters == other.chapters;
+          chapters == other.chapters &&
+          bpm == other.bpm &&
+          musicalKey == other.musicalKey;
 }
 
 /// How the sound is shaped.
@@ -1056,6 +1127,61 @@ class StreamQuality {
           runtimeType == other.runtimeType &&
           home == other.home &&
           mobile == other.mobile;
+}
+
+/// Every part that is set must fit.
+class TempoRange {
+  /// Lowest and highest beats per minute.
+  final int? from;
+  final int? to;
+
+  /// Songs at half or double that tempo fit too.
+  final bool halfDouble;
+
+  /// Only songs without a tempo.
+  final bool noBpm;
+
+  /// Camelot keys. Empty means all.
+  final List<String> keys;
+
+  /// Keys that mix well with those fit too.
+  final bool nearKeys;
+
+  /// Only songs without a key.
+  final bool noKey;
+
+  const TempoRange({
+    this.from,
+    this.to,
+    required this.halfDouble,
+    required this.noBpm,
+    required this.keys,
+    required this.nearKeys,
+    required this.noKey,
+  });
+
+  @override
+  int get hashCode =>
+      from.hashCode ^
+      to.hashCode ^
+      halfDouble.hashCode ^
+      noBpm.hashCode ^
+      keys.hashCode ^
+      nearKeys.hashCode ^
+      noKey.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is TempoRange &&
+          runtimeType == other.runtimeType &&
+          from == other.from &&
+          to == other.to &&
+          halfDouble == other.halfDouble &&
+          noBpm == other.noBpm &&
+          keys == other.keys &&
+          nearKeys == other.nearKeys &&
+          noKey == other.noKey;
 }
 
 class UpdateView {

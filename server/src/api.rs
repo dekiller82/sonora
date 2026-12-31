@@ -1,8 +1,6 @@
-use crate::{App, away, db::next_rev, door, hub::Device, lookup, now_ms, invite, network, podcasts, random_hex, scan, small, update};
-use argon2::Argon2;
-use argon2::password_hash::{PasswordHasher, PasswordVerifier, phc::PasswordHash};
+use crate::{App, away, backup, db::next_rev, door, hub::Device, lookup, now_ms, invite, network, podcasts, random_hex, scan, small, update};
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
-use axum::extract::{ConnectInfo, FromRequestParts, Path, Query, Request, State};
+use axum::extract::{ConnectInfo, DefaultBodyLimit, FromRequestParts, Path, Query, Request, State};
 use axum::http::{HeaderMap, StatusCode, header, request::Parts};
 use axum::response::{Html, IntoResponse, Response};
 use axum::routing::{delete, get, post, put};
@@ -44,16 +42,22 @@ pub fn not_found<T>() -> Res<T> {
     Err(ApiError(StatusCode::NOT_FOUND, "Not found.".into()))
 }
 
+/// Requests with a password wait for their turn, so they must not take much memory.
+fn small_body() -> DefaultBodyLimit {
+    DefaultBodyLimit::max(16 << 10)
+}
+
 pub fn router(app: Arc<App>) -> Router {
     let api = Router::new()
         .route("/server", get(server_info))
-        .route("/setup", post(setup))
-        .route("/login", post(login))
+        .route("/setup", post(setup).layer(small_body()))
+        .route("/login", post(login).layer(small_body()))
         .route("/logout", post(logout))
         .route("/me", get(me))
-        .route("/me/password", put(change_password))
+        .route("/me/password", put(change_password).layer(small_body()))
         .route("/library", get(library))
         .route("/tracks/{id}/stream", get(stream))
+        .route("/tracks/{id}/file", get(whole_file))
         .route("/tracks/{id}/small", get(small_size))
         .route("/tracks/{id}/link", post(link))
         .route("/tracks/{id}/waveform", get(waveform))
@@ -61,6 +65,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/tracks/{id}/like", put(like).delete(unlike))
         .route("/art/{id}", get(art))
         .route("/user-data", get(user_data))
+        .route("/me/spot", post(keeps_spot))
         .route("/playlists", post(create_playlist))
         .route("/playlists/{id}", put(save_playlist).delete(delete_playlist))
         .route("/plays", post(add_plays))
@@ -79,9 +84,11 @@ pub fn router(app: Arc<App>) -> Router {
         .merge(update::routes())
         .merge(invite::routes())
         .merge(podcasts::routes())
+        .merge(backup::routes())
+        .merge(crate::unused::routes())
         .layer(CompressionLayer::new().compress_when(
             // Sound is compressed already, and apps need to know the size of what they download.
-            DefaultPredicate::new().and(NotForContentType::const_new("audio/")).and(NotForContentType::const_new("video/")),
+            DefaultPredicate::new().and(NotForContentType::const_new("audio/")).and(NotForContentType::const_new("video/")).and(NotForContentType::const_new(backup::MIME)),
         ));
     Router::new()
         .route("/", get(|| async { ([(header::CONTENT_SECURITY_POLICY, "default-src 'self' 'unsafe-inline'; frame-ancestors 'none'")], Html(include_str!("web/index.html"))) }))
@@ -145,22 +152,6 @@ impl FromRequestParts<Arc<App>> for Admin {
         u.must_be_admin()?;
         Ok(Admin(u))
     }
-}
-
-async fn hash_password(pw: String) -> Res<String> {
-    if pw.chars().count() < 8 {
-        return bad("Use a password of at least 8 characters.");
-    }
-    let h = tokio::task::spawn_blocking(move || Argon2::default().hash_password(pw.as_bytes()).map(|h| h.to_string())).await?;
-    h.map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))
-}
-
-async fn password_ok(pw: String, stored: String) -> bool {
-    tokio::task::spawn_blocking(move || {
-        PasswordHash::new(&stored).is_ok_and(|h| Argon2::default().verify_password(pw.as_bytes(), &h).is_ok())
-    })
-    .await
-    .unwrap_or(false)
 }
 
 pub fn new_session(c: &Connection, user: i64, device: &str) -> rusqlite::Result<String> {
@@ -232,12 +223,16 @@ async fn setup(State(app): S, peer: Option<Extension<ConnectInfo<door::Peer>>>, 
     if name.is_empty() {
         return bad("Choose a user name.");
     }
-    let hash = hash_password(b.password).await?;
+    let done = || ApiError(StatusCode::CONFLICT, "This server is already set up. Sign in instead.".into());
+    if has_users(&app.db.lock())? {
+        return Err(done());
+    }
+    let hash = app.logins.hash_password(b.password).await?;
     let token = {
         let mut c = app.db.lock();
         let tx = c.transaction()?;
         if has_users(&tx)? {
-            return Err(ApiError(StatusCode::CONFLICT, "This server is already set up. Sign in instead.".into()));
+            return Err(done());
         }
         tx.execute("INSERT INTO users(name,pass,admin,created) VALUES(?,?,1,?)", params![name, hash, now_ms()])?;
         let id = tx.last_insert_rowid();
@@ -251,29 +246,17 @@ async fn setup(State(app): S, peer: Option<Extension<ConnectInfo<door::Peer>>>, 
     Ok(Json(token))
 }
 
-async fn login(State(app): S, Json(b): Json<Login>) -> Res {
-    let key = b.username.trim().to_lowercase();
-    let now = now_ms();
-    {
-        // Count the attempt before checking it, so parallel guesses cannot slip past the limit.
-        let mut l = app.logins.lock().unwrap();
-        l.retain(|_, v| now - v.1 < 60_000);
-        let e = l.entry(key.clone()).or_insert((0, now));
-        if e.0 >= 10 {
-            return Err(ApiError(StatusCode::TOO_MANY_REQUESTS, "Too many attempts. Wait a minute and try again.".into()));
-        }
-        e.0 += 1;
-    }
+async fn login(State(app): S, ConnectInfo(peer): ConnectInfo<door::Peer>, Json(b): Json<Login>) -> Res {
+    let (from, name) = (peer.addr.ip().to_canonical(), b.username.trim());
+    app.logins.attempt(from, name)?;
     let row: Option<(i64, String)> =
-        app.db.lock().query_row("SELECT id,pass FROM users WHERE name=?", [b.username.trim()], |r| Ok((r.get(0)?, r.get(1)?))).optional()?;
-    // Check a dummy hash for unknown names, so response time does not reveal which names exist.
-    static DUMMY: std::sync::LazyLock<String> =
-        std::sync::LazyLock::new(|| Argon2::default().hash_password(b"unused").map(|h| h.to_string()).unwrap_or_default());
-    let (id, stored) = row.unwrap_or_else(|| (0, DUMMY.clone()));
-    if !password_ok(b.password, stored).await || id == 0 {
+        app.db.lock().query_row("SELECT id,pass FROM users WHERE name=?", [name], |r| Ok((r.get(0)?, r.get(1)?))).optional()?;
+    let (id, stored) = row.unzip();
+    let ok = app.logins.password_ok(b.password, stored).await?;
+    let Some(id) = id.filter(|_| ok) else {
         return Err(ApiError(StatusCode::UNAUTHORIZED, "Wrong user name or password.".into()));
-    }
-    app.logins.lock().unwrap().remove(&key);
+    };
+    app.logins.succeeded(from, name);
     let c = app.db.lock();
     Ok(Json(if b.app { signed_in(&c, id, &b.device)? } else { json!({"token": new_session(&c, id, &b.device)?}) }))
 }
@@ -288,6 +271,17 @@ async fn me(u: User) -> Json<Value> {
     Json(json!({"id": u.id, "name": u.name, "admin": u.admin}))
 }
 
+/// Asks a signed-in person for their password again.
+pub async fn own_password(app: &App, u: &User, password: String) -> Res<bool> {
+    let stored = app.db.lock().query_row("SELECT pass FROM users WHERE id=?", [u.id], |r| r.get(0))?;
+    app.logins.attempt(&u.token_hash, &u.name)?;
+    let ok = app.logins.password_ok(password, Some(stored)).await?;
+    if ok {
+        app.logins.succeeded(&u.token_hash, &u.name);
+    }
+    Ok(ok)
+}
+
 #[derive(Deserialize)]
 struct NewPassword {
     old: String,
@@ -295,11 +289,10 @@ struct NewPassword {
 }
 
 async fn change_password(State(app): S, u: User, Json(b): Json<NewPassword>) -> Res<StatusCode> {
-    let stored = app.db.lock().query_row("SELECT pass FROM users WHERE id=?", [u.id], |r| r.get(0))?;
-    if !password_ok(b.old, stored).await {
+    if !own_password(&app, &u, b.old).await? {
         return bad("The current password is not right.");
     }
-    let hash = hash_password(b.new).await?;
+    let hash = app.logins.hash_password(b.new).await?;
     let c = app.db.lock();
     c.execute("UPDATE users SET pass=? WHERE id=?", params![hash, u.id])?;
     c.execute("DELETE FROM sessions WHERE user_id=? AND token_hash<>?", params![u.id, u.token_hash])?;
@@ -346,6 +339,7 @@ fn track_json(r: &Row) -> rusqlite::Result<Value> {
         "albumGain": r.get::<_, Option<f64>>(18)?, "art": r.get::<_, String>(19)?, "added": r.get::<_, i64>(20)?,
         "size": r.get::<_, i64>(21)?, "ext": ext_of(&r.get::<_, String>(22)?), "peak": r.get::<_, Option<f64>>(23)?,
         "chapters": serde_json::from_str::<Value>(&r.get::<_, String>(24)?).unwrap_or_default(),
+        "bpm": r.get::<_, Option<f64>>(25)?, "musicalKey": r.get::<_, Option<String>>(26)?.unwrap_or_default(),
     }))
 }
 
@@ -370,7 +364,9 @@ async fn library(State(app): S, u: User, Query(q): Query<Since>) -> Res {
         let tracks = c
             .prepare(&format!(
                 "SELECT id,library_id,title,artist,album,album_artist,track_no,disc_no,year,genre,duration_ms,codec,sample_rate,bit_depth,
-                 channels,bitrate,lossless,gain,album_gain,art,added,size,relpath,peak,chapters FROM tracks t WHERE rev>?2 AND missing=0 AND {VISIBLE}"
+                 channels,bitrate,lossless,gain,album_gain,art,added,size,relpath,peak,
+                 COALESCE((SELECT chapters FROM tracklists WHERE track_id=t.id),chapters),
+                 (SELECT bpm FROM tempos WHERE track_id=t.id),(SELECT key FROM tempos WHERE track_id=t.id) FROM tracks t WHERE rev>?2 AND missing=0 AND {VISIBLE}"
             ))?
             .query_map(params![u.id, since], track_json)?
             .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -438,8 +434,12 @@ async fn stream(State(app): S, Path(id): Path<String>, Query(q): Query<Signed>, 
     let mut res = if podcasts::is_episode(&id) {
         podcasts::stream(&app, &id, req).await?
     } else if let Some(kbps) = q.kbps {
-        let Some(path) = small::copy(&app, &id, kbps).await? else { return not_found() };
-        ServeFile::new(path).try_call(req).await?.into_response()
+        let Some(copy) = small::copy(&app, &id, kbps).await? else { return not_found() };
+        let total = copy.plan.size();
+        match podcasts::range(req.headers(), total) {
+            Ok((partial, from, to)) => podcasts::part("audio/ogg", copy.read(from, to), partial, from, to, total)?,
+            Err(refusal) => *refusal,
+        }
     } else {
         let Some((path, ..)) = scan::track_path(&app, &id)? else { return not_found() };
         ServeFile::new(path).try_call(req).await?.into_response()
@@ -448,11 +448,24 @@ async fn stream(State(app): S, Path(id): Path<String>, Query(q): Query<Signed>, 
     Ok(res)
 }
 
-/// Makes the small copy of a song and tells its size.
+/// Whether a person may save songs as files. Administrators always may.
+fn may_save(c: &rusqlite::Connection, user: i64) -> rusqlite::Result<bool> {
+    c.query_row("SELECT EXISTS(SELECT 1 FROM users u WHERE u.id=?1 AND (u.admin OR EXISTS(SELECT 1 FROM file_savers f WHERE f.user_id=u.id)))", [user], |r| r.get(0))
+}
+
+/// The original file, for people who may keep it outside the app.
+async fn whole_file(app: S, u: User, id: Path<String>, req: Request) -> Res<Response> {
+    if !may_save(&app.0.db.lock(), u.id)? {
+        return Err(ApiError(StatusCode::FORBIDDEN, "An administrator of this server has to allow you to save files.".into()));
+    }
+    stream(app, id, Query(Signed { exp: None, sig: None, kbps: None }), req).await
+}
+
+/// Tells how the small copy of a song is laid out, so that an app can start at any second of it.
 async fn small_size(State(app): S, u: User, Path(id): Path<String>, Query(q): Query<Signed>) -> Res {
     can_see(&app, &u, &id)?;
-    let Some(path) = small::copy(&app, &id, q.kbps.unwrap_or(160)).await? else { return not_found() };
-    Ok(Json(json!({"size": tokio::fs::metadata(path).await?.len()})))
+    let Some(small::Copy { plan, .. }) = small::copy(&app, &id, q.kbps.unwrap_or(160)).await? else { return not_found() };
+    Ok(Json(json!({"size": plan.size(), "head": hex::encode(&plan.head), "page": plan.page()})))
 }
 
 async fn waveform(State(app): S, u: User, Path(id): Path<String>) -> Res<Response> {
@@ -528,7 +541,10 @@ async fn like(State(app): S, u: User, Path(id): Path<String>) -> Res<StatusCode>
         return Ok(StatusCode::NO_CONTENT);
     }
     can_see(&app, &u, &id)?;
-    app.db.lock().execute("INSERT OR IGNORE INTO likes VALUES(?,?,?)", params![u.id, id, now_ms()])?;
+    let n = app.db.lock().execute("INSERT OR IGNORE INTO likes VALUES(?,?,?)", params![u.id, id, now_ms()])?;
+    if n > 0 {
+        app.hub.user_changed(u.id);
+    }
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -537,14 +553,19 @@ async fn unlike(State(app): S, u: User, Path(id): Path<String>) -> Res<StatusCod
         podcasts::set_liked(&app, &u, &id, false)?;
         return Ok(StatusCode::NO_CONTENT);
     }
-    app.db.lock().execute("DELETE FROM likes WHERE user_id=? AND track_id=?", params![u.id, id])?;
+    let n = app.db.lock().execute("DELETE FROM likes WHERE user_id=? AND track_id=?", params![u.id, id])?;
+    if n > 0 {
+        app.hub.user_changed(u.id);
+    }
     Ok(StatusCode::NO_CONTENT)
 }
 
 /// Likes, playlists and listening positions in one request, so an app can start quickly.
 async fn user_data(State(app): S, u: User) -> Res {
-    let away = away::on(&app);
+    let (away, spot, other) = (away::on(&app), away::here(&app), away::tailscale(&app));
     let c = app.db.lock();
+    // Only for apps. A browser has no use for it.
+    let spot = spot.filter(|_| c.query_row("SELECT 1 FROM doors WHERE token_hash=?", [&u.token_hash], |_| Ok(())).is_ok());
     let likes = c
         .prepare("SELECT track_id,at FROM likes WHERE user_id=?1 UNION ALL SELECT episode_id,at FROM episode_likes WHERE user_id=?1 ORDER BY 2 DESC")?
         .query_map([u.id], |r| Ok(json!({"track": r.get::<_, String>(0)?, "at": r.get::<_, i64>(1)?})))?
@@ -572,7 +593,18 @@ async fn user_data(State(app): S, u: User) -> Res {
         playlists.push(json!({"id": id, "name": r.get::<_, String>(1)?, "sharing": r.get::<_, i64>(2)?, "updated": r.get::<_, i64>(3)?,
             "mine": r.get::<_, bool>(4)?, "owner": r.get::<_, String>(5)?, "tracks": tracks, "items": items}));
     }
-    Ok(Json(json!({"mixedPlaylists": true, "away": away, "other": away::tailscale(&app), "likes": likes, "playlists": playlists, "progress": progress})))
+    Ok(Json(json!({"mixedPlaylists": true, "saveFiles": may_save(&c, u.id)?, "away": away, "spot": spot, "other": other, "likes": likes, "playlists": playlists, "progress": progress})))
+}
+
+#[derive(Deserialize)]
+struct Keeps {
+    id: String,
+}
+
+/// An app says that it keeps where the server is, for when it is elsewhere.
+async fn keeps_spot(State(app): S, u: User, Json(b): Json<Keeps>) -> Res<StatusCode> {
+    away::knows(&app, &u.token_hash, b.id)?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 /// Marks a song that is not on this server, before its key.
@@ -648,9 +680,7 @@ fn write_playlist(app: &App, u: &User, id: &str, b: PlaylistBody) -> Res<()> {
         }
     }
     tx.commit()?;
-    if shared {
-        app.hub.library_changed();
-    }
+    if shared { app.hub.library_changed() } else { app.hub.user_changed(u.id) }
     Ok(())
 }
 
@@ -670,10 +700,14 @@ async fn save_playlist(State(app): S, u: User, Path(id): Path<String>, Json(b): 
 }
 
 async fn delete_playlist(State(app): S, u: User, Path(id): Path<String>) -> Res<StatusCode> {
-    match app.db.lock().execute("DELETE FROM playlists WHERE id=? AND user_id=?", params![id, u.id])? {
-        0 => not_found(),
-        _ => Ok(StatusCode::NO_CONTENT),
+    let shared: Option<bool> =
+        app.db.lock().query_row("DELETE FROM playlists WHERE id=? AND user_id=? RETURNING public>0", params![id, u.id], |r| r.get(0)).optional()?;
+    match shared {
+        None => return not_found(),
+        Some(true) => app.hub.library_changed(),
+        Some(false) => app.hub.user_changed(u.id),
     }
+    Ok(StatusCode::NO_CONTENT)
 }
 
 #[derive(Deserialize)]
@@ -839,6 +873,8 @@ async fn device_link(app: Arc<App>, u: User, mut ws: WebSocket) {
             },
             _ = ping.tick() => {
                 if !std::mem::take(&mut alive) || ws.send(Message::Ping(Default::default())).await.is_err() { break }
+                // A device can stay connected for months without asking for anything.
+                let _ = crate::unused::used(&app.db.lock(), &u.token_hash);
             }
         }
     }
@@ -988,7 +1024,7 @@ async fn admin_users(State(app): S, _a: Admin) -> Res {
         let id: i64 = r.get(0)?;
         let libs = access.query_map([id], |r| r.get(0))?.collect::<rusqlite::Result<Vec<i64>>>()?;
         out.push(json!({"id": id, "name": r.get::<_, String>(1)?, "admin": r.get::<_, bool>(2)?, "allLibraries": r.get::<_, bool>(3)?,
-            "libraries": libs, "seen": r.get::<_, Option<i64>>(4)?}));
+            "saveFiles": may_save(&c, id)?, "libraries": libs, "seen": r.get::<_, Option<i64>>(4)?}));
     }
     Ok(Json(json!(out)))
 }
@@ -1001,6 +1037,7 @@ struct UserBody {
     admin: Option<bool>,
     all_libraries: Option<bool>,
     libraries: Option<Vec<i64>>,
+    save_files: Option<bool>,
 }
 
 async fn add_user(State(app): S, a: Admin, Json(b): Json<UserBody>) -> Res<StatusCode> {
@@ -1008,7 +1045,7 @@ async fn add_user(State(app): S, a: Admin, Json(b): Json<UserBody>) -> Res<Statu
     if name.is_empty() {
         return bad("Choose a user name.");
     }
-    let hash = hash_password(b.password.clone().unwrap_or_default()).await?;
+    let hash = app.logins.hash_password(b.password.clone().unwrap_or_default()).await?;
     let id = {
         let c = app.db.lock();
         if c.query_row("SELECT EXISTS(SELECT 1 FROM users WHERE name=?)", [&name], |r| r.get(0))? {
@@ -1026,7 +1063,7 @@ async fn edit_user(State(app): S, a: Admin, Path(id): Path<i64>, Json(b): Json<U
         return bad("You cannot remove your own administrator access.");
     }
     let hash = match b.password {
-        Some(p) => Some(hash_password(p).await?),
+        Some(p) => Some(app.logins.hash_password(p).await?),
         None => None,
     };
     {
@@ -1042,6 +1079,11 @@ async fn edit_user(State(app): S, a: Admin, Path(id): Path<i64>, Json(b): Json<U
         if hash.is_some() {
             tx.execute("DELETE FROM sessions WHERE user_id=? AND token_hash<>?", params![id, a.0.token_hash])?;
             tx.execute("DELETE FROM recovery WHERE user_id=?", [id])?;
+        }
+        match b.save_files {
+            Some(true) => drop(tx.execute("INSERT OR IGNORE INTO file_savers VALUES(?)", [id])?),
+            Some(false) => drop(tx.execute("DELETE FROM file_savers WHERE user_id=?", [id])?),
+            None => {}
         }
         if let Some(libs) = b.libraries {
             tx.execute("DELETE FROM library_access WHERE user_id=?", [id])?;

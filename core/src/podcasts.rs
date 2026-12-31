@@ -217,7 +217,7 @@ fn source(on: &ShowOn, e: &Episode) -> Source {
             id: e.id.clone(), library: 0, title: e.title.clone(), artist: s.title.clone(), album: s.title.clone(), album_artist: s.title.clone(),
             track_no: e.number as i32, disc_no: e.season as i32, year: 0, genre: "Podcast".into(), duration_ms: e.duration_ms,
             codec: e.ext.clone(), sample_rate: 0, bit_depth: 0, channels: 2, bitrate: 0, lossless: matches!(e.ext.as_str(), "flac" | "wav"),
-            gain: None, album_gain: None, art: s.art.clone(), added: e.published, size: 0, ext: e.ext.clone(), peak: None, chapters: e.chapters.clone(),
+            gain: None, album_gain: None, art: s.art.clone(), added: e.published, size: 0, ext: e.ext.clone(), peak: None, chapters: e.chapters.clone(), bpm: None, musical_key: String::new(),
         },
     }
 }

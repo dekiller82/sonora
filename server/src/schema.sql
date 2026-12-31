@@ -6,6 +6,8 @@ CREATE TABLE IF NOT EXISTS users(
 CREATE TABLE IF NOT EXISTS sessions(
   token_hash TEXT PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   device TEXT NOT NULL, created INTEGER NOT NULL, seen INTEGER NOT NULL);
+-- People who are not administrators and may save songs as files outside the app.
+CREATE TABLE IF NOT EXISTS file_savers(user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE);
 CREATE TABLE IF NOT EXISTS libraries(
   id INTEGER PRIMARY KEY, name TEXT NOT NULL, path TEXT NOT NULL UNIQUE, kind TEXT NOT NULL DEFAULT 'music');
 CREATE TABLE IF NOT EXISTS library_access(
@@ -24,10 +26,14 @@ CREATE TABLE IF NOT EXISTS tracks(
 CREATE INDEX IF NOT EXISTS tracks_rev ON tracks(rev);
 CREATE INDEX IF NOT EXISTS tracks_moved ON tracks(library_id, size, mtime) WHERE missing=1;
 CREATE INDEX IF NOT EXISTS tracks_artist ON tracks(album_artist);
--- From versions up to 0.1.0.
-DROP TABLE IF EXISTS waveforms;
 CREATE TABLE IF NOT EXISTS waves(
   track_id TEXT PRIMARY KEY REFERENCES tracks(id) ON DELETE CASCADE, mtime INTEGER NOT NULL, wave BLOB NOT NULL);
+-- What the tags say. A song without a row has not been read yet.
+CREATE TABLE IF NOT EXISTS tempos(
+  track_id TEXT PRIMARY KEY REFERENCES tracks(id) ON DELETE CASCADE, bpm REAL, key TEXT NOT NULL);
+-- Songs in a long recording, from a cue sheet next to it. They replace the chapters inside of the file.
+CREATE TABLE IF NOT EXISTS tracklists(
+  track_id TEXT PRIMARY KEY REFERENCES tracks(id) ON DELETE CASCADE, chapters TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS likes(
   user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   track_id TEXT NOT NULL REFERENCES tracks(id) ON DELETE CASCADE,
@@ -108,3 +114,6 @@ CREATE TABLE IF NOT EXISTS recovery(
 CREATE TRIGGER IF NOT EXISTS recovery_ends AFTER DELETE ON sessions BEGIN
   DELETE FROM recovery WHERE maker=OLD.token_hash;
 END;
+
+-- The changes in db.rs that this database has had, and the version that made them.
+CREATE TABLE IF NOT EXISTS migrations(name TEXT PRIMARY KEY, version TEXT NOT NULL, at INTEGER NOT NULL);

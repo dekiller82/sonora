@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:math' show pow;
 
 import 'package:audio_service/audio_service.dart';
 import 'package:audio_session/audio_session.dart' as focus;
@@ -40,14 +41,14 @@ class SonoraHandler extends BaseAudioHandler with SeekHandler {
     _dir = '${(await getApplicationSupportDirectory()).path}/sonora/cache';
     _session = await focus.AudioSession.instance;
     await _session.configure(const focus.AudioSessionConfiguration.music());
-    _session.becomingNoisyEventStream.listen((_) => pause());
+    _session.becomingNoisyEventStream.listen((_) => core.setPlayingHere(on_: false));
     _session.interruptionEventStream.listen((e) {
       if (e.type == focus.AudioInterruptionType.duck) return; // Android lowers the volume itself
       if (e.begin) {
         _resume = _playing;
-        core.setPlaying(on_: false);
+        core.setPlayingHere(on_: false);
       } else if (_resume) {
-        core.setPlaying(on_: true);
+        core.setPlayingHere(on_: true);
       }
     });
     store.player.addListener(_changed);
@@ -67,8 +68,15 @@ class SonoraHandler extends BaseAudioHandler with SeekHandler {
   void _changed() {
     final PlayerView? p = store.player.value;
     if (p == null) return;
-    if (p.playing && !_playing) _session.setActive(true);
-    _playing = p.playing;
+    // Another device that is controlled from here makes its own sound.
+    final here = p.playing && p.device.isEmpty;
+    if (here && !_playing) _session.setActive(true);
+    _playing = here;
+    // The volume buttons of the phone then change the volume there.
+    final AndroidPlaybackInfo info = p.device.isEmpty
+        ? LocalAndroidPlaybackInfo()
+        : RemoteAndroidPlaybackInfo(volumeControlType: AndroidVolumeControlType.absolute, maxVolume: _steps, volume: _step(p.volume));
+    if (Platform.isAndroid && androidPlaybackInfo.valueOrNull != info) androidPlaybackInfo.add(info);
     final s = p.song;
     if (s != null && mediaItem.value?.id != s.key) mediaItem.add(_item(s));
     playbackState.add(
@@ -82,6 +90,20 @@ class SonoraHandler extends BaseAudioHandler with SeekHandler {
       ),
     );
   }
+
+  /// The slider follows the cube root of the volume, and so do the buttons.
+  static const _steps = 20;
+  static int _step(double volume) => (pow(volume.clamp(0, 1), 1 / 3) * _steps).round();
+
+  @override
+  Future<void> androidSetRemoteVolume(int volumeIndex) async {
+    if ((store.player.value?.device ?? '').isEmpty) return;
+    core.setVolume(volume: pow(volumeIndex.clamp(0, _steps) / _steps, 3).toDouble());
+  }
+
+  @override
+  Future<void> androidAdjustRemoteVolume(AndroidVolumeDirection direction) =>
+      androidSetRemoteVolume(_step(store.player.value?.volume ?? 1) + direction.index);
 
   MediaItem _item(SongView s, {String? parent}) {
     final art = File('$_dir/${s.art}-640');

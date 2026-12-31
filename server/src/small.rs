@@ -1,78 +1,64 @@
-//! Small copies of songs for mobile connections. They are made when asked for, and the least used go first.
+//! Small copies of songs for mobile connections. Each second is encoded when it is sent, so nothing is kept on the disk.
 
 use crate::{App, scan};
-use anyhow::{Result, anyhow, ensure};
-use std::path::{Path, PathBuf};
+use anyhow::{Result, ensure};
+use axum::body::{Body, Bytes};
+use sonora_media::small::{Length, Plan, RATES, Small};
+use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::SystemTime;
 
-const RATES: [u32; 3] = [96, 160, 256];
-/// Room for a few hundred hours.
-const KEEP: u64 = 4 << 30;
+pub struct Copy {
+    path: PathBuf,
+    pub plan: Plan,
+}
 
-/// The file with the small copy, or `None` when there is no such track.
-pub async fn copy(app: &Arc<App>, id: &str, kbps: u32) -> Result<Option<PathBuf>> {
+/// The copy of a track, or `None` when there is no such track.
+pub async fn copy(app: &Arc<App>, id: &str, kbps: u32) -> Result<Option<Copy>> {
     ensure!(RATES.contains(&kbps), "The server does not know this quality.");
-    let Some((song, mtime, _)) = scan::track_path(app, id)? else { return Ok(None) };
-    let dir = app.dir.join("small");
-    let file = dir.join(format!("{id}-{mtime}-{kbps}.opus"));
-    if used(&file) {
-        return Ok(Some(file));
-    }
-    // One at a time, so that a whole queue does not slow the computer down.
-    let _turn = app.small_turn.lock().await;
-    if used(&file) {
-        return Ok(Some(file));
-    }
-    let to = file.clone();
-    tokio::task::spawn_blocking(move || {
-        std::fs::create_dir_all(&dir)?;
-        let part = to.with_extension("part");
-        let mut out = std::io::BufWriter::new(std::fs::File::create(&part)?);
-        sonora_media::small::encode(&song, &mut out, kbps)?;
-        out.into_inner().map_err(|e| anyhow!("{e}"))?.sync_all()?;
-        std::fs::rename(&part, &to)?;
-        make_room(&dir, KEEP)
-    })
-    .await??;
-    Ok(Some(file))
-}
-
-/// Marks a copy as used now. False when it does not exist.
-fn used(file: &Path) -> bool {
-    std::fs::File::options().append(true).open(file).and_then(|f| f.set_modified(SystemTime::now())).is_ok()
-}
-
-fn make_room(dir: &Path, keep: u64) -> Result<()> {
-    let mut files: Vec<_> = std::fs::read_dir(dir)?.flatten().filter_map(|f| Some((f.metadata().ok()?, f.path()))).collect();
-    files.sort_by_key(|f| std::cmp::Reverse(f.0.modified().ok()));
-    let mut total = 0;
-    for (m, path) in files {
-        total += m.len();
-        if total > keep {
-            // Someone may be listening to it on Windows. Then it goes next time.
-            let _ = std::fs::remove_file(path);
+    let Some((path, mtime, _)) = scan::track_path(app, id)? else { return Ok(None) };
+    let known = app.lengths.lock().unwrap().get(id).filter(|l| l.0 == mtime).map(|l| l.1);
+    let length = match known {
+        Some(l) => l,
+        None => {
+            let file = path.clone();
+            let l = tokio::task::spawn_blocking(move || Length::of(&file)).await??;
+            app.lengths.lock().unwrap().insert(id.to_owned(), (mtime, l));
+            l
         }
-    }
-    Ok(())
+    };
+    Ok(Some(Copy { path, plan: Plan::new(length, kbps)? }))
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_least_used_copies_go_first() {
-        let dir = std::env::temp_dir().join(format!("sonora-small-{}", crate::random_hex(8)));
-        std::fs::create_dir_all(&dir).unwrap();
-        for (i, name) in ["a", "b", "c"].iter().enumerate() {
-            std::fs::write(dir.join(name), [0; 100]).unwrap();
-            let f = std::fs::File::options().append(true).open(dir.join(name)).unwrap();
-            f.set_modified(SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(i as u64 * 60)).unwrap();
-        }
-        assert!(used(&dir.join("a")) && !used(&dir.join("d")));
-        make_room(&dir, 250).unwrap();
-        assert!(dir.join("a").exists() && !dir.join("b").exists() && dir.join("c").exists());
-        std::fs::remove_dir_all(dir).unwrap();
+impl Copy {
+    /// The bytes `from..=to`. They are encoded no faster than the app takes them.
+    pub fn read(self, from: u64, to: u64) -> Body {
+        let head = self.plan.head.len() as u64;
+        let first = from.saturating_sub(head) / self.plan.page();
+        let start = if from < head { Bytes::from(self.plan.head.clone()) } else { Bytes::new() };
+        let at = if from < head { 0 } else { head + first * self.plan.page() };
+        let parts = futures_util::stream::try_unfold((self, None, start, at), move |(copy, small, ready, at)| async move {
+            if at > to {
+                return Ok::<_, anyhow::Error>(None);
+            }
+            let (copy, small, piece) = if ready.is_empty() {
+                tokio::task::spawn_blocking(move || {
+                    let mut s = match small {
+                        Some(s) => s,
+                        None => Small::open(&copy.path, copy.plan.clone(), first)?,
+                    };
+                    let page = s.next_page()?.unwrap_or_default();
+                    anyhow::Ok((copy, Some(s), Bytes::from(page)))
+                })
+                .await?
+                .inspect_err(|e| tracing::warn!("cannot make a small copy: {e:#}"))?
+            } else {
+                (copy, small, ready)
+            };
+            ensure!(!piece.is_empty(), "a small copy ended early");
+            let end = at + piece.len() as u64;
+            let part = piece.slice(from.saturating_sub(at).min(piece.len() as u64) as usize..(to + 1 - at).min(piece.len() as u64) as usize);
+            Ok(Some((part, (copy, small, Bytes::new(), end))))
+        });
+        Body::from_stream(parts)
     }
 }

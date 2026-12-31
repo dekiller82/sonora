@@ -4,6 +4,10 @@
 //! "mainline DHT"). The server leaves a note for each device, which says where the server is now. The app's note
 //! says where the app is, and the server looks for it every few seconds. Then both send to each other at once, so that each router takes what arrives
 //! as an answer, and a QUIC connection runs straight between them. The app checks the server's certificate.
+//!
+//! Every computer in that network that the server talks to sees its address, so it talks to few. An app remembers where
+//! the server is and says so, and the server leaves notes only for devices that do not know its present address. Without
+//! notes to leave, it only asks the same few computers for notes from apps.
 
 mod crypto;
 mod note;
@@ -13,20 +17,32 @@ mod socket;
 pub use crypto::Door;
 use anyhow::{Context, Result, bail, ensure};
 use mainline::{Dht, async_dht::AsyncDht};
-use note::Spot;
+pub use note::Spot;
 pub use quinn;
 use quinn::{Connection, Endpoint, EndpointConfig};
 use futures_util::StreamExt;
+use futures_util::stream::FuturesUnordered;
 use socket::Socket;
 use sonora_trust::{Identity, Pin};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::net::{SocketAddr, SocketAddrV4};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+use tokio::task::JoinSet;
 
 const POLL: Duration = Duration::from_secs(3);
 /// The network forgets notes after about two hours.
 const REPEAT: Duration = Duration::from_secs(30 * 60);
+/// How often to look for nodes that came closer to the notes from apps, and how soon when some stopped answering. An app
+/// leaves its note with 20 nodes, and one that both know is enough.
+const FOLLOW: Duration = Duration::from_secs(2 * 60 * 60);
+const REPLACE: Duration = Duration::from_secs(2 * 60);
+/// So many of the nodes have to answer.
+const ENOUGH: usize = 10;
+/// How often to search for those nodes all over again, in case the known ones lost touch with the rest.
+const SEARCH: Duration = Duration::from_secs(6 * 60 * 60);
+/// How long an app tries what it remembers before it looks for a note as well.
+const REMEMBERED: Duration = Duration::from_secs(5);
 
 fn public(a: SocketAddr) -> bool {
     matches!(a.ip(), std::net::IpAddr::V4(v) if !v.is_private())
@@ -50,15 +66,27 @@ fn agreed(seen: &[SocketAddrV4]) -> (Option<SocketAddrV4>, bool) {
 pub struct Peer {
     pub endpoint: Endpoint,
     socket: Arc<Socket>,
-    dht: AsyncDht,
+    bootstrap: Vec<String>,
 }
 
 /// Who may find the server.
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone)]
 pub struct Guests {
     pub doors: Vec<Door>,
     /// Shared by all of them, and replaced when one of them has to go.
     pub knock: Door,
+    /// The [`Spot::id`] that a device said it remembers. It needs no note while that is right.
+    pub know: HashMap<Door, String>,
+}
+
+/// The server's side of [`Peer::serve`].
+pub trait Host: Send {
+    /// Who may find the server at this moment.
+    fn guests(&mut self) -> Guests;
+    /// Whether everyone can find the server, and where it is, for the apps to remember.
+    fn status(&mut self, ready: bool, here: Option<&Spot>);
+    /// A device came with something else than it said it remembers.
+    fn forgot(&mut self, door: Door);
 }
 
 /// What [`Peer::connect`] is doing, for people.
@@ -87,18 +115,68 @@ fn quic(server: Option<&Identity>, socket: &Arc<Socket>) -> Result<Endpoint> {
     Ok(Endpoint::new_with_abstract_socket(EndpointConfig::default(), config, socket.clone(), Arc::new(quinn::TokioRuntime))?)
 }
 
+/// Joins the public network until dropped. `start` holds nodes to begin with, or is empty for the well-known ones.
+async fn join(start: Vec<String>) -> Result<AsyncDht> {
+    let start = if start.is_empty() { ["router.bittorrent.com:6881", "dht.transmissionbt.com:6881", "dht.libtorrent.org:25401"].map(str::to_owned).to_vec() } else { start };
+    // This looks up names, which can take a while.
+    let dht = tokio::task::spawn_blocking(move || Dht::builder().bootstrap(&start).build()).await??.as_async();
+    if !matches!(tokio::time::timeout(Duration::from_secs(20), dht.bootstrapped()).await, Ok(true)) {
+        bail!("BitTorrent's network does not answer. The network that this device uses may block it.");
+    }
+    Ok(dht)
+}
+
+/// Nodes that answer notes about `target`, closest first.
+async fn closest(dht: &AsyncDht, target: mainline::Id) -> Vec<SocketAddrV4> {
+    dht.get_closest_nodes(target).await.iter().map(|n| n.address()).take(note::ASK).collect()
+}
+
+/// What a device was told, when, and which nodes keep the note.
+struct Told {
+    here: Spot,
+    at: Instant,
+    nodes: Vec<SocketAddrV4>,
+}
+
+/// Tells each of these devices where the server is, starting from nodes that may know who keeps its note. Returns who was told.
+async fn tell(socket: Arc<Socket>, bootstrap: Vec<String>, doors: Vec<(Door, Vec<SocketAddrV4>)>, here: Spot) -> Vec<(Door, Told)> {
+    let told = |nodes| Told { here: here.clone(), at: Instant::now(), nodes };
+    let left = futures_util::stream::iter(doors).map(|(d, nodes)| {
+        let (here, socket) = (&here, &socket);
+        async move { (d, note::leave_from(socket, &nodes, &d.home(), here).await) }
+    });
+    let (mut done, mut failed) = (vec![], vec![]);
+    for (d, r) in left.buffer_unordered(4).collect::<Vec<_>>().await {
+        match r {
+            Ok(nodes) => done.push((d, told(nodes))),
+            Err(e) => {
+                tracing::debug!("cannot leave the server's address the quiet way: {e:#}");
+                failed.push(d);
+            }
+        }
+    }
+    if !failed.is_empty() {
+        let r = async {
+            let dht = join(bootstrap).await?;
+            for d in failed {
+                note::leave(&dht, &d.home(), &here, 0).await?;
+                done.push((d, told(vec![])));
+            }
+            anyhow::Ok(())
+        };
+        if let Err(e) = r.await {
+            tracing::warn!("cannot leave the server's address: {e:#}");
+        }
+    }
+    done
+}
+
 impl Peer {
     /// `bootstrap` holds nodes of the network to start from, or is empty for the well-known ones.
     pub fn new(server: Option<&Identity>, bootstrap: &[String]) -> Result<Self> {
         let socket = Socket::bind()?;
         let endpoint = quic(server, &socket)?;
-        let mut b = Dht::builder();
-        if bootstrap.is_empty() {
-            b.bootstrap(&["router.bittorrent.com:6881", "dht.transmissionbt.com:6881", "dht.libtorrent.org:25401"]);
-        } else {
-            b.bootstrap(bootstrap);
-        }
-        Ok(Self { endpoint, socket, dht: b.build()?.as_async() })
+        Ok(Self { endpoint, socket, bootstrap: bootstrap.to_vec() })
     }
 
     /// Reads the secret that a new connection shows, and answers with whether it is good.
@@ -110,11 +188,6 @@ impl Peer {
         tx.finish()?;
         let _ = tx.stopped().await;
         who.context("an unknown device")
-    }
-
-    /// Nodes that answer notes about `target`, closest first.
-    async fn nodes(&self, target: mainline::Id) -> Vec<SocketAddrV4> {
-        self.dht.get_closest_nodes(target).await.iter().map(|n| n.address()).take(16).collect()
     }
 
     /// Every address this device may be reached at. The outside one is what several nodes say they see.
@@ -133,37 +206,64 @@ impl Peer {
             }
         }
         out.truncate(12);
-        Spot { at: out, strict, knock: String::new() }
+        Spot { at: out, strict, ..Default::default() }
     }
 
-    /// Lets apps find this server. Runs until dropped. `guests` is asked again and again who may, and `status` hears
-    /// whether the notes are out. Connections arrive at `endpoint`.
-    pub async fn serve(&self, mut guests: impl FnMut() -> Guests, status: impl Fn(bool)) {
-        let (mut nodes, mut nodes_at) = (vec![], None::<Instant>);
-        // What each device was told, and when.
-        let mut told: HashMap<Door, (Spot, Instant)> = HashMap::new();
+    /// Lets apps find this server. Runs until dropped. Connections arrive at `endpoint`.
+    pub async fn serve(&self, host: &mut impl Host) {
+        // Where apps leave their notes, when that was last looked at, and when it was searched for from the start.
+        let (mut nodes, mut followed, mut searched) = (Vec::<SocketAddrV4>::new(), Instant::now(), None::<Instant>);
+        // Both run beside the questions, so that an app that asks meanwhile does not have to wait.
+        let (mut search, mut telling) = (JoinSet::new(), JoinSet::new());
+        // How often in a row nobody answered, and too few did.
+        let (mut silent, mut few) = (0, 0);
+        let mut told: HashMap<Door, Told> = HashMap::new();
         // Notes from apps that were answered. Every note is different, even with the same content.
         let mut answered = VecDeque::new();
         let mut place = None;
         let mut strict = None;
         let mut old = None::<Spot>;
         loop {
-            let g = guests();
-            if place != Some(g.knock) {
-                (place, nodes_at) = (Some(g.knock), None);
-            }
+            let g = host.guests();
             let knock = g.knock.knock(&g.knock);
-            if nodes.is_empty() || nodes_at.is_none_or(|t| t.elapsed() > REPEAT) {
-                nodes = self.nodes(knock.target()).await;
-                nodes_at = Some(Instant::now());
+            if place.replace(g.knock) != Some(g.knock) {
+                nodes.clear();
+                search.abort_all();
+                search = JoinSet::new();
+                searched = None;
+            }
+            // When these nodes are silent, this device is offline, or they are gone.
+            if search.is_empty() && (nodes.is_empty() || silent >= 3 || searched.is_none_or(|t| t.elapsed() > SEARCH)) {
+                let (start, target) = (self.bootstrap.clone(), knock.target());
+                searched = Some(Instant::now());
+                search.spawn(async move { anyhow::Ok(closest(&join(start).await?, target).await) });
+            }
+            let found = if nodes.is_empty() { search.join_next().await } else { search.try_join_next() };
+            if let Some(Ok(r)) = found {
+                match r {
+                    Ok(n) if !n.is_empty() => (nodes, followed) = (n, Instant::now()),
+                    r => tracing::debug!("found no nodes: {:?}", r.err()),
+                }
+            }
+            if silent == 0 && (followed.elapsed() > FOLLOW || few >= 5 && followed.elapsed() > REPLACE) {
+                followed = Instant::now();
+                match note::walk(&self.socket, &nodes, &knock, Duration::from_millis(1500)).await {
+                    n if n.len() < note::ASK / 2 => searched = None,
+                    n => nodes = n.iter().map(|n| n.at).collect(),
+                }
             }
             let r = note::ask(&self.socket, &nodes, &knock, Duration::from_millis(1200)).await;
             if r.seen.is_empty() {
-                nodes_at = None; // offline, or these nodes are gone
-                status(false);
+                silent += 1;
+                // A moment without answers is common.
+                if silent >= 3 || nodes.is_empty() {
+                    host.status(false, old.as_ref());
+                }
                 tokio::time::sleep(POLL).await;
                 continue;
             }
+            silent = 0;
+            few = if r.from.len() < ENOUGH.min(nodes.len()) { few + 1 } else { 0 };
             let mut here = Spot { knock: hex::encode(g.knock.0), ..self.spot(&r.seen) };
             // The port of a strict router is a different one each time and of no use, so it is no reason for new notes.
             if here.strict && let Some(old) = &old && old.strict && old.at.first().map(|a| a.ip()) == here.at.first().map(|a| a.ip()) {
@@ -173,29 +273,32 @@ impl Peer {
             if strict.replace(here.strict) != Some(here.strict) {
                 tracing::info!("This router uses {} outside port for every destination", if here.strict { "a new" } else { "the same" });
             }
+            let id = here.id();
             told.retain(|d, _| g.doors.contains(d));
-            let due: Vec<Door> = g.doors.iter().filter(|d| told.get(d).is_none_or(|(s, at)| *s != here || at.elapsed() > REPEAT)).copied().collect();
-            let left = futures_util::stream::iter(due).map(|d| {
-                let here = &here;
-                async move { (d, note::leave(&self.dht, &d.home(), here, 0).await) }
-            });
-            for (d, r) in left.buffer_unordered(8).collect::<Vec<_>>().await {
-                match r {
-                    Ok(()) => drop(told.insert(d, (here.clone(), Instant::now()))),
-                    Err(e) => tracing::warn!("cannot leave the server's address: {e:#}"),
-                }
+            let unaware = || g.doors.iter().filter(|d| g.know.get(d) != Some(&id));
+            let due: Vec<Door> = unaware().filter(|d| told.get(d).is_none_or(|t| t.here != here || t.at.elapsed() > REPEAT)).copied().collect();
+            if !due.is_empty() && telling.is_empty() {
+                let start = |d| told.get(d).map(|t| &t.nodes).filter(|n| n.len() >= note::ASK / 2).unwrap_or(&nodes).clone();
+                telling.spawn(tell(self.socket.clone(), self.bootstrap.clone(), due.iter().map(|d| (*d, start(d))).collect(), here.clone()));
             }
-            status(told.len() == g.doors.len());
+            // On a quick network this takes less than a second.
+            if let Ok(Some(Ok(done))) = tokio::time::timeout(Duration::from_millis(200), telling.join_next()).await {
+                told.extend(done);
+            }
+            host.status(unaware().all(|d| told.get(d).is_some_and(|t| t.here == here)), Some(&here));
             for n in r.notes {
                 if answered.contains(&n) {
                     continue;
                 }
-                let app = g.doors.iter().find_map(|d| note::read(&g.knock.knock(d), &n));
+                let app = g.doors.iter().find_map(|d| Some((*d, note::read(&g.knock.knock(d), &n)?)));
                 answered.push_back(n);
                 if answered.len() > 200 {
                     answered.pop_front();
                 }
-                let Some(app) = app else { continue };
+                let Some((door, app)) = app else { continue };
+                if !app.used.is_empty() && app.used != id {
+                    host.forgot(door);
+                }
                 tracing::info!("An app elsewhere is asking for a connection. Its router uses {} outside port for every destination", if app.strict { "a new" } else { "the same" });
                 let socket = self.socket.clone();
                 tokio::spawn(async move {
@@ -210,32 +313,64 @@ impl Peer {
         }
     }
 
-    /// Connects to the server with this door, however long it has been elsewhere. `step` hears what is going on.
-    pub async fn connect(&self, door: &Door, pin: Pin, step: impl Fn(&str)) -> Result<(Connection, Steps)> {
+    /// Connects to the server with this door, however long it has been elsewhere. `known` is where the server said it
+    /// is, when it could be reached. `step` hears what is going on.
+    pub async fn connect(&self, door: &Door, pin: Pin, known: Option<Spot>, step: impl Fn(&str) + Sync) -> Result<(Connection, Steps)> {
         let start = Instant::now();
-        let mut steps = Steps::default();
         // The public network is much slower than the one on this computer that tests use.
         if let Some(ms) = std::env::var("SONORA_DHT_DELAY").ok().filter(|_| cfg!(debug_assertions)).and_then(|d| d.parse().ok()) {
             tokio::time::sleep(Duration::from_millis(ms)).await;
         }
         step(JOINING);
-        if !matches!(tokio::time::timeout(Duration::from_secs(20), self.dht.bootstrapped()).await, Ok(true)) {
-            bail!("BitTorrent's network does not answer. The network that this device uses may block it.");
-        }
-        step(LOOKING);
-        let find = async {
+        let dht = join(self.bootstrap.clone()).await?;
+        let (dht, home) = (&dht, &door.home());
+        // The next note that says something new. Notes from before stay in the network for about two hours.
+        let find = |tried: Vec<String>, pause| async move {
             loop {
-                if let Some((_, to)) = note::find(&self.dht, &door.home()).await {
+                if let Some((_, to)) = note::find(dht, home).await && !tried.contains(&to.id()) {
                     return to;
                 }
-                tokio::time::sleep(Duration::from_secs(1)).await;
+                tokio::time::sleep(Duration::from_secs(pause)).await;
             }
         };
-        let to = tokio::time::timeout(FIND, find).await.ok().context("The server left no address in BitTorrent's network. Check that it runs, and that listening away from home is on.")?;
+        let remembered = known.is_some();
+        let first = match known {
+            Some(k) => k,
+            None => {
+                step(LOOKING);
+                tokio::time::timeout(FIND, find(vec![], 1)).await.ok().context("The server left no address in BitTorrent's network. Check that it runs, and that listening away from home is on.")?
+            }
+        };
+        let mut tried = vec![first.id()];
+        let mut tries = FuturesUnordered::new();
+        tries.push(self.approach(dht, door, pin, first, remembered, start, &step));
+        // What is remembered may be out of date, and so may a note. Any of them may work, so an older try goes on.
+        loop {
+            let more = async {
+                tokio::time::sleep(REMEMBERED).await;
+                find(tried.clone(), 3).await
+            };
+            tokio::select! {
+                Some(r) = tries.next() => match r {
+                    Err(_) if !tries.is_empty() => {}
+                    r => return r,
+                },
+                to = more, if tried.len() < 4 => {
+                    tried.push(to.id());
+                    tries.push(self.approach(dht, door, pin, to, false, start, &step));
+                }
+            }
+        }
+    }
+
+    /// Tries to get through to where the server may be.
+    #[allow(clippy::too_many_arguments)]
+    async fn approach(&self, dht: &AsyncDht, door: &Door, pin: Pin, to: Spot, remembered: bool, start: Instant, step: &(impl Fn(&str) + Sync)) -> Result<(Connection, Steps)> {
+        let used = to.id();
         let knock = Door::parse(&to.knock).context("The server's note cannot be read.")?.knock(door);
-        let nodes = self.nodes(knock.target()).await;
+        let nodes = closest(dht, knock.target()).await;
         let (to, strict_server) = (to.at, to.strict);
-        steps.found_server = start.elapsed();
+        let mut steps = Steps { found_server: start.elapsed(), ..Default::default() };
         step(ASKING);
         let mut r = note::Asked::default();
         for _ in 0..4 {
@@ -247,14 +382,15 @@ impl Peer {
         if r.seen.is_empty() {
             bail!("BitTorrent's network stopped answering. Try again.");
         }
-        let here = self.spot(&r.seen);
+        let here = Spot { used, ..self.spot(&r.seen) };
         tracing::debug!("this device is at {here:?}, the server at {to:?}");
         (steps.from, steps.to) = (here.at.clone(), to.clone());
         let socket = self.socket.clone();
         let targets = to.clone();
-        let punch = tokio::spawn(async move { socket.punch(&targets, 200).await });
+        let mut punch = JoinSet::new(); // ends with this attempt
+        punch.spawn(async move { socket.punch(&targets, 200).await });
         let config = crypto::client_config(pin)?;
-        let mut tries = tokio::task::JoinSet::new();
+        let mut tries = JoinSet::new();
         for a in to.iter().copied().collect::<HashSet<_>>() {
             let (ep, config, to) = (self.endpoint.clone(), config.clone(), self.socket.mapped(a));
             tries.spawn(async move {
@@ -296,7 +432,7 @@ impl Peer {
             // Another app can overwrite the note, so leave it again when nothing happens.
             let (mut version, mut first) = (last, true);
             loop {
-                if let Err(e) = note::leave(&self.dht, &knock, &here, version).await {
+                if let Err(e) = note::leave(dht, &knock, &here, version).await {
                     tracing::debug!("cannot leave a note: {e:#}");
                 }
                 if first {
@@ -314,10 +450,11 @@ impl Peer {
             _ = left => None,
             _ = tokio::time::sleep(OPEN) => None,
         };
-        punch.abort();
-        let Some(Ok(c)) = c else { 
+        drop(punch);
+        let Some(Ok(c)) = c else {
             let kind = |strict| if strict { "a new port for every connection" } else { "one port" };
-            bail!("The server was found, but no direct connection got through. This device's router uses {}, and the server's uses {}.", kind(here.strict), kind(strict_server))
+            let found = if remembered { "The server left no new address, and does not answer at the last one. Check that it runs, and that listening away from home is on. If it does," } else { "The server was found, but" };
+            bail!("{found} no direct connection got through. This device's router uses {}, and the server's uses {}.", kind(here.strict), kind(strict_server))
         };
         // The server ends the connection of anyone who cannot show the secret of a device it knows.
         let (mut tx, mut rx) = c.open_bi().await?;

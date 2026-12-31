@@ -75,7 +75,7 @@ async function start() {
 function signIn(info) {
   const first = info.setupRequired;
   app.replaceChildren(el("div", {class: "box"}, el("h1", {}, first ? "Welcome to Sonora" : info.name),
-    el("p", {}, first ? "Name your server and make the administrator account." : "Sign in to manage this server."),
+    el("p", {}, first ? "Name your server and make the administrator account. To move a server here, do this first and then restore its backup." : "Sign in to manage this server."),
     form(first ? "Set up server" : "Sign in", [
       first && field("Server name", "server_name", {value: "Sonora"}),
       field("User name", "username", {autocomplete: "username"}),
@@ -85,7 +85,7 @@ function signIn(info) {
 async function signOut() { try { await api("POST", "/logout") } catch {} delete localStorage.token; token = null; start(); }
 
 function dashboard() {
-  const title = el("h1"), stats = el("div", {class: "stats"}), apps = el("div", {style: "margin-top: 16px"}), scan = el("div"), libs = el("div"), users = el("div"), pods = el("div"), lookup = el("div"), update = el("div"), away = el("div");
+  const title = el("h1"), stats = el("div", {class: "stats"}), backup = el("div"), apps = el("div", {style: "margin-top: 16px"}), scan = el("div"), libs = el("div"), users = el("div"), pods = el("div"), lookup = el("div"), update = el("div"), away = el("div"), unused = el("div");
   app.replaceChildren(
     el("header", {}, title, el("button", {class: "quiet", onclick: rename}, "Rename"), el("button", {class: "quiet", onclick: signOut}, "Sign out")),
     el("section", {}, stats, apps),
@@ -93,9 +93,11 @@ function dashboard() {
     el("section", {}, el("h2", {}, "Libraries"), el("p", {}, "New and changed files are picked up on their own."), libs, scan,
       el("div", {class: "end"}, el("button", {class: "quiet", onclick: () => api("POST", "/admin/scan").then(status)}, "Scan now"), el("button", {onclick: addLibrary}, "Add library"))),
     el("section", {}, el("h2", {}, "Users"), users, el("div", {class: "end"}, el("button", {onclick: () => editUser()}, "Add user"))),
+    el("section", {}, el("h2", {}, "Unused devices"), unused),
     el("section", {}, el("h2", {}, "Artwork, details and lyrics"), el("p", {}, "Finds missing covers, artist pictures, years, genres and lyrics at MusicBrainz, the Cover Art Archive, Wikimedia and LRCLIB. They receive the names of your albums, artists and songs. Your files are never changed."), lookup),
     el("section", {}, el("h2", {}, "Podcasts"), el("p", {}, "People follow podcasts in the Sonora app. This server checks the feeds and keeps each episode for a while after it was last played."), pods),
-    el("section", {}, el("h2", {}, "Updates"), update));
+    el("section", {}, el("h2", {}, "Updates"), update),
+    el("section", {}, el("h2", {}, "Backup"), el("p", {}, "One encrypted file with the settings, users, sign-ins, playlists, likes, history and the key of this server. Music files are not included."), backup));
   let updating = "", lastUpdate = "", known = [], last = "", lastApps = "", asked = false, lastLookup = "", lastAway = "";
   async function rename() { open("Rename server", () => form("Save", [field("Server name", "name", {value: title.textContent})], async v => { await api("PUT", "/admin/settings", v); dlg.close(); status(); })); }
   async function status() {
@@ -206,6 +208,48 @@ function dashboard() {
       u.configured && u.check && el("label", {class: "check"}, el("input", {type: "checkbox", checked: u.auto, onchange: e => api("PUT", "/admin/update", {auto: e.target.checked}).catch(x => alertText(x.message))}), "Install updates automatically when nobody is listening"),
       u.configured && el("div", {class: "end"}, act("Check now", "/admin/update/check", true))].filter(Boolean));
   }
+  async function loadBackup() {
+    const b = await api("GET", "/admin/backup");
+    backup.replaceChildren(...[
+      el("p", {}, b.last ? "Last backup: " + new Date(b.last).toLocaleString() : "No backup has been made yet."),
+      b.kept.length > 0 && el("details", {}, el("summary", {}, "Data from before a restore"), el("p", {}, "It is kept in these folders. They are not encrypted. Delete them when you no longer need them."), b.kept.map(k => el("code", {}, b.folder + (b.folder.includes("\\") ? "\\" : "/") + k))),
+      el("div", {class: "end"}, el("button", {class: "quiet", onclick: restore}, "Restore"), el("button", {onclick: () => makeBackup(b.shortest)}, "Make backup"))].filter(Boolean));
+  }
+  function makeBackup(shortest) {
+    open("Make backup", () => [el("p", {}, "Whoever has both the file and its password can take over this server. Without the password nobody can open the file, and it cannot be recovered."),
+      form("Make backup", [
+        field(`Password for the backup (at least ${shortest} characters)`, "password", {type: "password", autocomplete: "new-password", minlength: shortest}),
+        field("Repeat the password for the backup", "again", {type: "password", autocomplete: "new-password"}),
+        field("Your account password", "account", {type: "password", autocomplete: "current-password"})],
+        async v => {
+          if (v.password !== v.again) throw Error("The two backup passwords are not the same.");
+          const r = await fetch("/api/v1/admin/backup", {method: "POST", headers: {Authorization: "Bearer " + token, "Content-Type": "application/json"}, body: JSON.stringify({account: v.account, password: v.password})});
+          if (!r.ok) throw Error((await r.json().catch(() => null))?.error || "The server did not accept that.");
+          const file = await r.blob().catch(() => { throw Error("The backup did not arrive completely. Try again."); });
+          const url = URL.createObjectURL(file), d = new Date(), two = n => String(n).padStart(2, "0");
+          el("a", {href: url, download: `${title.textContent.replace(/[^\p{L}\p{N}]+/gu, "-")}-${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())}.sonora-backup`}).click();
+          setTimeout(() => URL.revokeObjectURL(url), 60000);
+          dlg.close(); loadBackup();
+        })]);
+  }
+  function restore() {
+    let sent;
+    open("Restore a backup", () => [el("p", {}, "This replaces the settings, users, passwords, signed-in devices, playlists, likes and history with those in the backup, and restarts the server. The current data is kept in a folder on the server. Music files are not touched."),
+      form("Restore and restart", [field("Backup file", "file", {type: "file"}), field("Password of the backup", "password", {type: "password", autocomplete: "off"})],
+        async v => {
+          if (sent !== v.file) {
+            const r = await fetch("/api/v1/admin/restore/file", {method: "POST", headers: {Authorization: "Bearer " + token, "Content-Type": "application/octet-stream"}, body: v.file});
+            if (!r.ok) throw Error((await r.json().catch(() => null))?.error || "The server did not accept that.");
+            sent = v.file;
+          }
+          await api("POST", "/admin/restore", {password: v.password});
+          clearInterval(timer);
+          dlg.replaceChildren(el("h2", {}, "Restoring"), el("p", {}, "The server restarts. Sign in with a name and password from the backup."), el("progress"));
+          await new Promise(r => setTimeout(r, 5000)); // the old server needs up to four seconds to stop
+          for (;;) { try { await api("GET", "/server"); break } catch { await new Promise(r => setTimeout(r, 1000)) } }
+          location.reload();
+        })]);
+  }
   async function loadPods() {
     const p = await api("GET", "/admin/podcasts"), check = (name, label) => el("label", {class: "check"}, el("input", {type: "checkbox", name, checked: p[name]}), label);
     pods.replaceChildren(el("p", {}, `${p.shows.toLocaleString()} followed, ${p.episodes.toLocaleString()} episodes stored (${size(p.bytes)})`), form("Save", [
@@ -215,14 +259,43 @@ function dashboard() {
       check("homeNetwork", "Allow feeds from this computer and the home network")],
       async v => { await api("PUT", "/admin/podcasts", {refreshMinutes: +v.refreshMinutes, keepDays: +v.keepDays, directory: !!v.directory, homeNetwork: !!v.homeNetwork}); await loadPods(); }));
   }
+  const ages = [[0, "Never"], [30, "After 30 days"], [90, "After 90 days"], [180, "After 180 days"], [365, "After one year"]];
+  async function loadUnused() {
+    const {days} = await api("GET", "/admin/unused");
+    unused.replaceChildren(el("p", {}, days ? `Devices that nobody used for ${days} days are signed out.` : "Off. Devices stay signed in until someone removes them."),
+      el("div", {class: "end"}, el("button", {class: "quiet", onclick: () => editUnused(days)}, "Change")));
+  }
+  function editUnused(now) {
+    open("Sign out unused devices", () => {
+      const pick = el("select", {name: "days"}, (ages.some(a => a[0] === now) ? ages : [...ages, [now, `After ${now} days`]]).map(([v, t]) => el("option", {value: v, selected: v === now}, t)));
+      const list = el("div", {role: "status"}); let shown = null;
+      const look = async () => {
+        shown = null; const days = +pick.value; list.replaceChildren();
+        let r; try { r = await api("GET", "/admin/unused?days=" + days) } catch (x) { return list.replaceChildren(el("p", {class: "err"}, x.message)) }
+        if (days !== +pick.value) return; // another choice was made meanwhile
+        shown = r.devices.map(d => d.id);
+        list.replaceChildren(...(!days ? [] : !shown.length ? [el("p", {}, "No device is signed out now.")] : [
+          el("p", {}, `Saving signs out ${shown.length === 1 ? "this device" : `these ${shown.length} devices`} now:`),
+          el("div", {class: "folders"}, r.devices.map(d => el("div", {class: "row", style: "margin:0 10px"}, el("div", {}, d.name || "Unnamed device", el("small", {}, `${d.user}, last used ${new Date(d.seen).toLocaleDateString()}${d.recovery ? ". Its recovery code stops working" : ""}`)))))]));
+      };
+      pick.onchange = look; look();
+      return [el("p", {}, "A device counts as used whenever it reaches this server. One that only plays downloads offline counts as unused."),
+        el("p", {}, "A device that is signed out no longer shows this server's songs, including downloaded ones, until it signs in again with a QR code, or with a password at home. A recovery code made on it stops working. Other devices stay signed in."),
+        form("Save", [el("label", {}, "Sign out unused devices", pick), list], async () => {
+          if (!shown) throw Error("Wait until the list of devices is shown.");
+          try { await api("PUT", "/admin/unused", {days: +pick.value, devices: shown}) } catch (x) { await look(); throw x }
+          dlg.close(); loadUnused(); loadUsers();
+        })];
+    });
+  }
   function editUser(u) {
     open(u ? "Edit " + u.name : "Add user", () => {
       const box = (name, label, on, value) => el("label", {class: "check"}, el("input", {type: "checkbox", name, checked: !!on, value: value ?? "on"}), label);
       const pick = el("div", {hidden: u ? u.allLibraries : true}, known.map(l => box("lib", l.name, u?.libraries.includes(l.id), l.id)));
       const all = box("all", "Can use all libraries", u ? u.allLibraries : true); all.firstChild.onchange = e => pick.hidden = e.target.checked;
-      return form(u ? "Save" : "Add user", [!u && field("User name", "name", {autocomplete: "off"}), field(u ? "New password (leave empty to keep)" : "Password (at least 8 characters)", "password", {type: "password", autocomplete: "new-password", minlength: 8, required: !u}), box("admin", "Administrator", u?.admin), all, pick],
+      return form(u ? "Save" : "Add user", [!u && field("User name", "name", {autocomplete: "off"}), field(u ? "New password (leave empty to keep)" : "Password (at least 8 characters)", "password", {type: "password", autocomplete: "new-password", minlength: 8, required: !u}), box("admin", "Administrator", u?.admin), box("save", "Can save songs as files (administrators always can)", u?.saveFiles && !u.admin), all, pick],
         async (v, f) => {
-          const b = {admin: !!v.admin, allLibraries: !!v.all, libraries: new FormData(f).getAll("lib").map(Number)};
+          const b = {admin: !!v.admin, saveFiles: !!v.save, allLibraries: !!v.all, libraries: new FormData(f).getAll("lib").map(Number)};
           if (v.password) b.password = v.password; if (!u) b.name = v.name;
           await api(u ? "PUT" : "POST", "/admin/users" + (u ? "/" + u.id : ""), b); dlg.close(); loadUsers();
         });
@@ -238,7 +311,7 @@ function dashboard() {
         async v => { await api("POST", "/admin/libraries", v); dlg.close(); status(); loadLibs(); });
     });
   }
-  status(); loadUsers(); loadPods(); updates(); timer = setInterval(() => { if (!document.hidden) { status().catch(() => {}); updates().catch(() => {}); } }, 2000);
+  status(); loadUsers(); loadUnused(); loadPods(); loadBackup(); updates(); timer = setInterval(() => { if (!document.hidden) { status().catch(() => {}); updates().catch(() => {}); } }, 2000);
 }
 start().catch(e => app.replaceChildren(el("p", {class: "err"}, e.message)));
 </script>

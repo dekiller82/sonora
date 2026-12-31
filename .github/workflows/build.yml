@@ -54,8 +54,8 @@ jobs:
             cargo build --release -p sonora-server --target x86_64-apple-darwin --target aarch64-apple-darwin
             lipo -create -output out/server/sonora-server target/{x86_64,aarch64}-apple-darwin/release/sonora-server
           else
-            cargo build --release -p sonora-server
-            cp target/release/sonora-server* out/server/ && rm -f out/server/*.d out/server/*.pdb
+            cargo build --release -p sonora-server -p sonora-tray
+            cp target/release/sonora-{server,tray}* out/server/ && rm -f out/server/*.d out/server/*.pdb
           fi
       - name: App
         shell: bash
@@ -67,7 +67,7 @@ jobs:
           case ${{ matrix.target.os }} in
             linux) mv client/build/linux/*/release/bundle out/sonora && cp client/linux/icon.png out/sonora/
               tar -C out -czf sonora-${{ matrix.target.name }}.tar.gz sonora
-              tar -C out/server -czf sonora-server-${{ matrix.target.name }}.tar.gz sonora-server ;;
+              tar -C out/server -czf sonora-server-${{ matrix.target.name }}.tar.gz sonora-server sonora-tray ;;
             macos) ditto -c -k --keepParent client/build/macos/Build/Products/Release/Sonora.app sonora-${{ matrix.target.name }}.zip
               tar -C out/server -czf sonora-server-${{ matrix.target.name }}.tar.gz sonora-server ;;
             windows) mv client/build/windows/*/runner/Release out/sonora
@@ -76,7 +76,7 @@ jobs:
               crt=$(ls -d "/c/Program Files/Microsoft Visual Studio"/*/*/VC/Redist/MSVC/14*/"$arch"/Microsoft.VC*.CRT | sort | tail -1)
               cp "$crt"/{msvcp140,vcruntime140,vcruntime140_1}.dll out/sonora/
               (cd out && 7z a -bso0 ../sonora-${{ matrix.target.name }}.zip sonora)
-              (cd out/server && 7z a -bso0 ../../sonora-server-${{ matrix.target.name }}.zip sonora-server.exe) ;;
+              (cd out/server && 7z a -bso0 ../../sonora-server-${{ matrix.target.name }}.zip sonora-server.exe sonora-tray.exe) ;;
           esac
       - uses: actions/upload-artifact@v4
         with:

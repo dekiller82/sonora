@@ -2,9 +2,12 @@ import 'package:material_ui/material_ui.dart';
 
 import '../src/rust/api/app.dart' as core;
 import '../src/rust/api/app.dart' show MixView, PlaylistInfo, SongView;
+import '../src/rust/api/downloads.dart' as keep;
+import '../src/rust/api/downloads.dart' show KeptPlaylist;
 import '../state.dart';
 import '../theme.dart';
 import '../widgets/artwork.dart';
+import '../widgets/chapters.dart';
 import '../widgets/common.dart';
 import '../widgets/spoken.dart';
 import 'artist.dart';
@@ -154,6 +157,9 @@ class _CollectionPageState extends State<CollectionPage> {
     final all = [for (final s in songs) s.key];
     final downloaded = can.isNotEmpty && can.every((s) => s.downloaded);
     final busy = songs.any((s) => store.downloading.contains(s.key));
+    // Playlists and the liked songs can stay downloaded.
+    final (server, id) = widget.liked ? ('', 'liked') : (list?.server ?? '', list?.id ?? '');
+    final keeps = store.keeps(server, id);
     final shuffle = spoken ? const SizedBox.shrink() : IconButton(iconSize: 28, tooltip: 'Shuffle play', onPressed: can.isEmpty ? null : () => store.playSongs(can, shuffle: true, from: title), icon: const Icon(Icons.shuffle_rounded));
     final actions = Padding(
       padding: EdgeInsets.symmetric(horizontal: phone ? 8 : 24, vertical: phone ? 8 : 20),
@@ -162,11 +168,21 @@ class _CollectionPageState extends State<CollectionPage> {
           if (!phone) ...[playButton, const SizedBox(width: 16), shuffle],
           IconButton(
             iconSize: 28,
-            tooltip: downloaded ? 'Remove download' : (busy ? 'Stop downloading' : 'Download'),
-            onPressed: can.isEmpty && !busy ? null : () => downloaded || busy ? core.removeDownloads(keys: all) : core.download(keys: [for (final s in can) s.key]),
-            icon: busy
+            tooltip: keeps != null && !busy ? 'Stays downloaded. Tap to stop' : downloaded ? 'Remove download' : (busy ? (store.downloadsWait ? 'Waiting for Wi-Fi. Tap to cancel' : 'Stop downloading') : 'Download'),
+            onPressed: keeps != null
+                ? () => _stopKeeping(keeps, title)
+                : can.isEmpty && !busy
+                ? null
+                : () => downloaded || busy
+                      ? removeDownloads(all)
+                      : id.isEmpty
+                      ? download([for (final s in can) s.key])
+                      : _keep(KeptPlaylist(server: server, id: id)),
+            icon: busy && store.downloadsWait
+                ? const Icon(Icons.schedule_rounded, color: C.dim)
+                : busy
                 ? const SizedBox.square(dimension: 24, child: CircularProgressIndicator(strokeWidth: 2))
-                : Icon(downloaded ? Icons.arrow_circle_down_rounded : Icons.arrow_circle_down_outlined, color: downloaded ? C.accent : C.dim),
+                : Icon(downloaded || keeps != null ? Icons.arrow_circle_down_rounded : Icons.arrow_circle_down_outlined, color: downloaded || keeps != null ? C.accent : C.dim),
           ),
           Builder(
             builder: (c) => IconButton(
@@ -175,8 +191,11 @@ class _CollectionPageState extends State<CollectionPage> {
               onPressed: () => songMenu(
                 c,
                 songs,
+                folder: widget.album == null ? title : null,
                 extra: [
                   if (widget.mix != null) (Icons.playlist_add_rounded, 'Save as a playlist', () => attempt(() => core.createPlaylist(name: title, keys: all), done: 'Playlist saved')),
+                  if (id.isNotEmpty && keeps == null) (Icons.sync_rounded, 'Keep downloaded', () => _keep(KeptPlaylist(server: server, id: id))),
+                  if (keeps != null) (Icons.sync_disabled_rounded, 'Stop keeping downloaded', () => _stopKeeping(keeps, title)),
                   if (list != null && list.mine) ...[
                     for (final (n, icon, text, done) in const [
                       (1, Icons.group_outlined, 'Share with this server', 'Everyone on this server can see it now'),
@@ -235,6 +254,7 @@ class _CollectionPageState extends State<CollectionPage> {
                         number: phone && widget.album == null ? null : (widget.album != null && s.trackNo > 0 ? s.trackNo : i + 1),
                         showCover: widget.album == null,
                         showAlbum: widget.album == null,
+                        showTempo: widget.mix?.id.startsWith('tempo') ?? false,
                         onPlay: () => s.spoken ? core.play(keys: all.toList(), index: i) : store.playSongs(songs, index: i, from: title),
                         menu: [
                           if (list != null && (list.mine || list.sharing == 2))
@@ -245,22 +265,20 @@ class _CollectionPageState extends State<CollectionPage> {
                             }),
                         ],
                       );
-                      if (s.spoken && s.chapters.isNotEmpty) {
-                        return Column(
-                          children: [
-                            if (songs.length > 1) row,
-                            ChapterList(s, onPlay: (ms) {
-                              store.playingFrom = title;
-                              core.play(keys: all.toList(), index: i, atMs: ms);
-                            }),
-                          ],
-                        );
+                      void playAt(int ms) {
+                        store.playingFrom = title;
+                        core.play(keys: all.toList(), index: i, atMs: ms);
                       }
+
+                      if (s.spoken && s.chapters.isNotEmpty) {
+                        return Column(children: [if (songs.length > 1) row, ChapterList(s, onPlay: playAt)]);
+                      }
+                      final whole = widget.album == null || s.chapters.isEmpty ? row : Column(children: [row, MixTracks(s, open: songs.length == 1, onPlay: playAt)]);
                       final disc = s.discNo < 1 ? 1 : s.discNo;
-                      if (widget.album == null || discs < 2 || (i > 0 && (songs[i - 1].discNo < 1 ? 1 : songs[i - 1].discNo) == disc)) return row;
+                      if (widget.album == null || discs < 2 || (i > 0 && (songs[i - 1].discNo < 1 ? 1 : songs[i - 1].discNo) == disc)) return whole;
                       return Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [Padding(padding: const EdgeInsets.fromLTRB(16, 16, 16, 8), child: Text('Disc $disc', style: const TextStyle(color: C.dim, fontWeight: FontWeight.w700))), row],
+                        children: [Padding(padding: const EdgeInsets.fromLTRB(16, 16, 16, 8), child: Text('Disc $disc', style: const TextStyle(color: C.dim, fontWeight: FontWeight.w700))), whole],
                       );
                     },
                   ),
@@ -272,6 +290,27 @@ class _CollectionPageState extends State<CollectionPage> {
         ),
       ),
     );
+  }
+
+  Future<void> _keep(KeptPlaylist k) => attempt(() async {
+    await keep.keepPlaylist(playlist: k);
+    say(keep.downloadsWait() ? 'Stays downloaded. The songs come on Wi-Fi.' : 'Stays downloaded. New songs come by themselves.');
+  });
+
+  Future<void> _stopKeeping(KeptPlaylist k, String title) async {
+    final yes = await showDialog<bool>(
+      context: context,
+      useRootNavigator: true,
+      builder: (c) => AlertDialog(
+        title: Text('Remove the downloads of $title?'),
+        content: const Text('Songs that you downloaded one by one, or that another downloaded playlist has, stay on this device.'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('Cancel')),
+          FilledButton(onPressed: () => Navigator.pop(c, true), child: const Text('Remove')),
+        ],
+      ),
+    );
+    if (yes == true) await attempt(() => keep.stopKeeping(server: k.server, id: k.id));
   }
 
   Future<void> _delete(PlaylistInfo p) async {

@@ -68,8 +68,13 @@ async fn host(name: &str, files: &[(&str, &str)]) -> Host {
     h
 }
 
+/// Whether the server answers. A connection alone proves nothing: while another test starts a program, that one briefly
+/// holds a copy of the socket with which `free_port` tried the port.
 async fn reqwest_get(base: &str) -> bool {
-    tokio::net::TcpStream::connect(base.trim_start_matches("http://")).await.is_ok()
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let Ok(mut s) = tokio::net::TcpStream::connect(base.trim_start_matches("http://")).await else { return false };
+    let _ = s.write_all(b"GET /api/v1/server HTTP/1.1\r\nhost: localhost\r\nconnection: close\r\n\r\n").await;
+    s.read_u8().await.is_ok()
 }
 
 async fn until(what: &str, mut ok: impl AsyncFnMut() -> bool) {
@@ -93,8 +98,23 @@ async fn sign_in(app: &Arc<Sonora>, address: &str, name: &str, password: &str) -
 
 async fn add_library(app: &Sonora, h: &Host) {
     let s = app.servers().into_iter().find(|s| s.config.address == h.base).unwrap();
+    // Its songs may show up before the first sync is done, and until then it does not count as online.
+    until("the first sync", async || s.problem.read().unwrap().is_empty()).await;
     let body = json!({"name": "Music", "kind": "music", "path": h.music});
     s.request("POST".parse().unwrap(), "/admin/libraries", Some(body)).await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_connected_device_counts_as_used() {
+    let h = host("used", &[]).await;
+    let (app, _d) = app("desktop");
+    sign_in(&app, &h.base, "eren", "correct horse").await.unwrap();
+    until("the link", async || app.servers()[0].problem.read().unwrap().is_empty()).await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let db = rusqlite::Connection::open(h.dir.join("data/sonora.db")).unwrap();
+    db.execute("UPDATE sessions SET seen=1", []).unwrap();
+    // The app asks for nothing, and only its link stays open.
+    until("the note that it is in use", async || db.query_row("SELECT seen>1 FROM sessions", [], |r| r.get::<_, bool>(0)).unwrap()).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -143,7 +163,7 @@ async fn two_servers_become_one_library() {
         now.len() == 3 && now.iter().filter(|k| turned.contains(k)).eq(turned.iter())
     }).await;
     drop(other);
-    std::fs::remove_dir_all(d3).unwrap();
+    let _ = std::fs::remove_dir_all(d3); // its last work may still write there
 
     assert_eq!(app.waveform(&first).await.unwrap().len(), 1000);
 
@@ -192,6 +212,89 @@ async fn devices_see_each_other_and_take_commands() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn one_device_controls_another_and_takes_over() {
+    let h = host("connect", &[("a.flac", "Band/Album/01 First.flac"), ("b.flac", "Band/Album/02 Second.flac"), ("b.opus", "Other/Record/01 Third.opus")]).await;
+    let ((phone, d1), (desktop, d2)) = (app("phone"), app("desktop"));
+    for a in [&phone, &desktop] {
+        sign_in(a, &h.base, "eren", "correct horse").await.unwrap();
+    }
+    add_library(&phone, &h).await;
+    let songs = |a: &Sonora| a.songs(&Filter::default()).iter().map(|s| s.key.clone()).collect::<Vec<_>>();
+    until("the library", async || songs(&phone).len() == 3 && songs(&desktop).len() == 3).await;
+    until("both devices", async || phone.devices().iter().filter(|d| d.controllable).count() == 2 && desktop.devices().len() == 2).await;
+    let keys = songs(&phone);
+    let id = |a: &Sonora| a.devices().into_iter().find(|d| !d.this).unwrap().id;
+    let there = id(&phone);
+    let queue = |a: &Sonora| a.player().queue().iter().map(|i| i.song.key.clone()).collect::<Vec<_>>();
+    let shown = |a: &Sonora| a.shown_queue().iter().map(|i| i.song.key.clone()).collect::<Vec<_>>();
+    let playing_key = |a: &Sonora| a.player().state().borrow().current.as_ref().map(|i| i.song.key.clone());
+    let view = |a: &Sonora| a.view().borrow().clone();
+
+    // Songs picked on the phone play on the desktop, and only there.
+    phone.control(Some(&there)).unwrap();
+    until("the view", async || view(&phone).device == "desktop").await;
+    phone.start(&keys, 1, None);
+    until("the desktop to get the queue", async || queue(&desktop) == keys && playing_key(&desktop) == Some(keys[1].clone())).await;
+    until("the phone to show it", async || shown(&phone) == keys && view(&phone).state.current.is_some_and(|i| i.song.key == keys[1])).await;
+    assert!(queue(&phone).is_empty());
+
+    // Every button works there.
+    phone.press(json!({"action": "pause"}));
+    until("the pause", async || !desktop.player().state().borrow().playing && !view(&phone).state.playing).await;
+    phone.press(json!({"action": "seek", "positionMs": 700}));
+    until("the seek", async || (650..800).contains(&desktop.player().state().borrow().position_ms)).await;
+    until("the position", async || (650..800).contains(&view(&phone).state.position_ms)).await;
+    for v in [0.9, 0.8, 0.5, 0.3] {
+        phone.press(json!({"action": "volume", "volume": v}));
+    }
+    until("the last volume", async || desktop.player().state().borrow().volume == 0.3).await;
+    phone.press(json!({"action": "repeat", "mode": "All"}));
+    phone.press(json!({"action": "sleep", "minutes": 5}));
+    until("repeat and the timer", async || { let s = view(&phone).state; s.repeat == sonora_core::player::Repeat::All && s.sleep.is_some() && desktop.player().state().borrow().sleep.is_some() }).await;
+    let last = phone.shown_queue()[2].uid;
+    phone.press(json!({"action": "move", "uid": last, "to": 0}));
+    let moved = [&keys[2], &keys[0], &keys[1]].map(String::clone);
+    assert_eq!(shown(&phone), moved, "the phone does not wait for the desktop");
+    until("the move", async || queue(&desktop) == moved).await;
+    phone.enqueue(&keys[..1], false);
+    until("the added song", async || queue(&desktop).len() == 4 && shown(&phone) == queue(&desktop)).await;
+
+    // The music moves to the phone, with its queue and position.
+    desktop.player().seek(500);
+    until("the seek", async || (450..600).contains(&desktop.player().state().borrow().position_ms)).await;
+    let before = queue(&desktop);
+    phone.take(&there).unwrap();
+    until("the phone to have it", async || queue(&phone) == before && playing_key(&phone) == Some(keys[1].clone())).await;
+    assert_eq!(phone.player().state().borrow().repeat, sonora_core::player::Repeat::All);
+    until("the own player", async || view(&phone).device.is_empty()).await;
+    phone.player().set_playing(false);
+
+    // And back, where the phone becomes the remote control.
+    phone.transfer(&there).unwrap();
+    until("the desktop again", async || phone.controlling() == Some(there.clone()) && view(&phone).device == "desktop" && queue(&desktop) == before).await;
+
+    // A device that does not want to be controlled does nothing, and the other one lets go.
+    desktop.set_controllable(false).unwrap();
+    until("the phone to let go", async || phone.controlling().is_none()).await;
+    assert!(phone.control(Some(&there)).is_err() && phone.take(&there).is_err());
+    let volume = desktop.player().state().borrow().volume;
+    for c in [json!({"action": "volume", "volume": 0.77}), json!({"action": "play", "keys": keys, "index": 0}), json!({"action": "hand_over"})] {
+        phone.send_command(&there, c).unwrap();
+    }
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!((desktop.player().state().borrow().volume, queue(&desktop)), (volume, before.clone()));
+    // It can still take music itself.
+    phone.player().set_playing(false);
+    phone.play(&keys, 2, None);
+    until("the phone's queue", async || playing_key(&phone) == Some(keys[2].clone())).await;
+    desktop.take(&id(&desktop)).unwrap();
+    until("the desktop to have it", async || playing_key(&desktop) == Some(keys[2].clone()) && queue(&desktop) == keys).await;
+    for d in [d1, d2] {
+        let _ = std::fs::remove_dir_all(d);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn library_survives_restarts_and_comes_back_online() {
     let mut h = host("restart", &[("a.flac", "Band/Album/01 First.flac"), ("b.flac", "Band/Album/02 Second.flac")]).await;
     let (app, dir) = app("laptop");
@@ -213,7 +316,13 @@ async fn library_survives_restarts_and_comes_back_online() {
     assert_eq!(app.playlists()[0].songs.iter().map(|s| app.is_available(s)).collect::<Vec<_>>(), [false, true]);
     app.play(&keys, 0, None);
     assert_eq!(app.player().queue().iter().map(|i| i.song.key.clone()).collect::<Vec<_>>(), keys[1..]);
+    // An older app would have fetched the songs without the fields that it did not know.
+    let file = dir.join("servers").join(&app.servers()[0].config.id).join("library.json");
     drop(app);
+    let mut old: serde_json::Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    old.as_object_mut().unwrap().remove("knows").unwrap();
+    old["tracks"].as_object_mut().unwrap().values_mut().for_each(|t| t["genre"] = json!("not from the server"));
+    std::fs::write(&file, old.to_string()).unwrap();
 
     // The app does not open with songs that vanish a moment later.
     let again = Sonora::open(&dir, "laptop", "desktop").unwrap();
@@ -223,8 +332,59 @@ async fn library_survives_restarts_and_comes_back_online() {
     until("the server to start", async || reqwest_get(&h.base).await).await;
     again.reconnect();
     until("online again", async || again.servers()[0].problem.read().unwrap().is_empty() && shown(&again) == keys).await;
+    until("whole songs", async || again.songs(&Filter::default()).iter().all(|s| s.track().genre != "not from the server")).await;
     assert!(std::iter::from_fn(|| events.try_recv().ok()).any(|e| e == Event::Servers));
     let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn positions_from_offline_listening_reach_the_server() {
+    use sonora_core::server::Progress;
+    let mut h = host("positions", &[("a.flac", "Writer/Book/01 One.flac"), ("b.flac", "Writer/Book/02 Two.flac")]).await;
+    let ((phone, d1), (desktop, d2)) = (app("phone"), app("desktop"));
+    sign_in(&phone, &h.base, "eren", "correct horse").await.unwrap();
+    sign_in(&desktop, &h.base, "eren", "correct horse").await.unwrap();
+    add_library(&phone, &h).await;
+    until("the library", async || phone.songs(&Filter::default()).len() == 2).await;
+    let ids: Vec<_> = phone.songs(&Filter::default()).iter().map(|s| s.sources[0].track.id.clone()).collect();
+    let at = sonora_core::now_ms();
+    let place = |track: &str, position_ms, at| Progress { track: track.into(), position_ms, at, played: false };
+    let known = |a: &Sonora| {
+        let mut all: Vec<_> = a.servers()[0].user.read().unwrap().progress.iter().map(|p| (p.track.clone(), p.position_ms)).collect();
+        all.sort();
+        all
+    };
+    let expected = |one, two| {
+        let mut all = vec![(ids[0].clone(), one), (ids[1].clone(), two)];
+        all.sort();
+        all
+    };
+    // The desktop went further in the second file, after the phone lost its connection.
+    desktop.servers()[0].add_position(place(&ids[1], 700, at - 1000));
+    desktop.servers()[0].send_positions().await.unwrap();
+    h.proc.kill().unwrap();
+    h.proc.wait().unwrap();
+    until("offline", async || !phone.servers()[0].problem.read().unwrap().is_empty()).await;
+    let s = phone.servers()[0].clone();
+    s.add_position(place(&ids[0], 100, at - 4000));
+    s.add_position(place(&ids[0], 300, at - 3000));
+    s.add_position(place(&ids[1], 200, at - 2000));
+    s.add_position(place("gone", 50, at - 2000)); // must not hold up the others
+    assert!(s.send_positions().await.is_err());
+    drop((s, phone));
+
+    // They survive a restart of the app.
+    let phone = Sonora::open(&d1, "phone", "desktop").unwrap();
+    assert!(expected(300, 200).iter().all(|p| known(&phone).contains(p)));
+    h.proc = spawn(&h.dir, h.port);
+    until("the server to start", async || reqwest_get(&h.base).await).await;
+    phone.reconnect();
+    until("online again", async || phone.servers()[0].problem.read().unwrap().is_empty()).await;
+    assert_eq!(known(&phone), expected(300, 700));
+    until("the other device", async || desktop.servers()[0].sync_user().await.is_ok() && known(&desktop) == expected(300, 700)).await;
+    for d in [d1, d2] {
+        let _ = std::fs::remove_dir_all(d);
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -244,6 +404,9 @@ async fn lost_access_clears_the_device() {
     let get = async || {
         until("the library", async || everything().len() == 1).await;
         let keys = [everything()[0].key.clone()];
+        let (app, song) = (friend.clone(), everything()[0].clone());
+        tokio::task::spawn_blocking(move || while app.open_song(&song, Default::default()).unwrap().next().unwrap().is_none() {}).await.unwrap();
+        until("the cache", async || friend.song_cache_used() > 0).await;
         friend.download(&keys);
         until("the download", async || friend.downloading().is_empty() && files() == 1).await;
         friend.play(&keys, 0, None);
@@ -252,7 +415,9 @@ async fn lost_access_clears_the_device() {
     let nothing = async || {
         until("the songs to go", async || everything().is_empty()).await;
         until("the player to forget", async || friend.player().queue().is_empty() && friend.player().state().borrow().current.is_none()).await;
+        assert_eq!(friend.song_cache_used(), 0);
     };
+    friend.set_song_cache(100).unwrap();
 
     // Without the library, its songs and their downloads go.
     get().await;
@@ -353,6 +518,34 @@ async fn found_at_home_and_joined_by_code() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn likes_and_playlists_show_on_other_devices_at_once() {
+    let h = host("live", &[("a.flac", "Band/Album/01 First.flac")]).await;
+    let ((phone, d1), (desktop, d2)) = (app("phone"), app("desktop"));
+    sign_in(&phone, &h.base, "eren", "correct horse").await.unwrap();
+    sign_in(&desktop, &h.base, "eren", "correct horse").await.unwrap();
+    add_library(&phone, &h).await;
+    until("both devices", async || phone.devices().len() == 2 && [&phone, &desktop].iter().all(|a| a.songs(&Filter::default()).len() == 1)).await;
+    // The scan announces the song again once it is measured, and that would hide a missing message.
+    until("quiet", async || desktop.songs(&Filter::default())[0].track().album_gain.is_some()).await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let key = phone.songs(&Filter::default())[0].key.clone();
+    phone.set_liked(&key, true).await.unwrap();
+    until("the like", async || desktop.liked().contains(&key)).await;
+    phone.set_liked(&key, false).await.unwrap();
+    until("the like to go", async || desktop.liked().is_empty()).await;
+    phone.create_playlist("Mine", std::slice::from_ref(&key)).await.unwrap();
+    until("the playlist", async || desktop.playlists().first().is_some_and(|p| p.songs.len() == 1)).await;
+    let p = phone.playlists().remove(0);
+    phone.save_playlist(&p.server, &p.id, Some("Ours".into()), None, None).await.unwrap();
+    until("the new name", async || desktop.playlists()[0].name == "Ours").await;
+    phone.delete_playlist(&p.server, &p.id).await.unwrap();
+    until("the playlist to go", async || desktop.playlists().is_empty()).await;
+    for d in [d1, d2] {
+        let _ = std::fs::remove_dir_all(d);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn small_copies_save_mobile_data() {
     let h = host("small", &[("a.flac", "A/B/01 One.flac")]).await;
     let (app, _dir) = app("phone");
@@ -361,10 +554,19 @@ async fn small_copies_save_mobile_data() {
     until("the song", async || !app.songs(&Filter::default()).is_empty()).await;
     let song = app.songs(&Filter::default())[0].clone();
     let get = async |path: &str| app.servers()[0].request("GET".parse().unwrap(), &format!("/tracks/{}/{path}", song.track().id), None).await;
-    let size = get("small?kbps=96").await.unwrap().json::<serde_json::Value>().await.unwrap()["size"].as_u64().unwrap();
+    let shape = get("small?kbps=96").await.unwrap().json::<serde_json::Value>().await.unwrap();
+    let (size, page) = (shape["size"].as_u64().unwrap(), shape["page"].as_u64().unwrap() as usize);
     let small = get("stream?kbps=96").await.unwrap().bytes().await.unwrap();
     assert!(small.starts_with(b"OggS") && small.len() as u64 == size && size * 2 < song.track().size as u64, "{size} of {}", song.track().size);
     assert!(get("small?kbps=97").await.is_err());
+    // Any part can be asked for on its own.
+    let head = shape["head"].as_str().unwrap().len() / 2;
+    for (range, want) in [("bytes=0-3", 0..4), ("bytes=10-", 10..small.len()), (&*format!("bytes={}-", head + 1), head + 1..small.len()), (&*format!("bytes={}-{}", head + page - 5, head + page + 5), head + page - 5..head + page + 6), ("bytes=-7", small.len() - 7..small.len())] {
+        let s = &app.servers()[0];
+        let r = s.http.get(format!("{}/api/v1/tracks/{}/stream?kbps=96", s.base(), song.track().id)).bearer_auth(&s.config.token).header("range", range).send().await.unwrap();
+        assert_eq!(r.status(), 206);
+        assert!(r.bytes().await.unwrap() == small[want], "{range}");
+    }
 
     // Only a connection that counts data gets the small copy.
     app.set_quality(sonora_core::Quality { home: 0, mobile: 96 }).unwrap();
@@ -376,6 +578,47 @@ async fn small_copies_save_mobile_data() {
     playing(96).await;
     app.set_metered(false);
     playing(0).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn played_songs_play_again_without_the_server() {
+    let mut h = host("again", &[("a.flac", "A/B/01 One.flac"), ("b.flac", "A/B/02 Two.flac")]).await;
+    let (app, dir) = app("phone");
+    sign_in(&app, &h.base, "eren", "correct horse").await.unwrap();
+    add_library(&app, &h).await;
+    until("the songs", async || app.songs(&Filter::default()).len() == 2).await;
+    let songs = app.songs(&Filter::default());
+    app.set_song_cache(100).unwrap();
+    app.set_quality(sonora_core::Quality { home: 0, mobile: 96 }).unwrap();
+    app.set_metered(true);
+    let a = app.clone();
+    let play = async |i: usize| {
+        let (a, s) = (a.clone(), songs[i].clone());
+        tokio::task::spawn_blocking(move || {
+            let mut d = a.open_song(&s, Default::default())?;
+            let mut n = 0;
+            while let Some(b) = d.next()? {
+                n += b.len() / d.channels;
+            }
+            anyhow::Ok((d.rate, n, a.plays_small(&s.key)))
+        })
+        .await
+        .unwrap()
+    };
+    let small = play(0).await.unwrap();
+    assert_eq!(small, (48_000, 48_000, 96));
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(app.song_cache_used() > 0 && !app.is_downloaded(&songs[0]));
+    let _ = (h.proc.kill(), h.proc.wait());
+    assert_eq!(play(0).await.unwrap(), small);
+    assert!(play(1).await.is_err());
+    // Someone who wants the original does not get the small copy.
+    app.set_metered(false);
+    assert!(play(0).await.is_err());
+
+    app.remove_server(&app.servers()[0].config.id).await.unwrap();
+    assert_eq!(app.song_cache_used(), 0);
+    let _ = std::fs::remove_dir_all(dir);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -407,4 +650,33 @@ async fn shared_playlists_open_only_as_far_as_the_owner_says() {
     until("privacy", async || friend.playlists().is_empty()).await;
     drop((owner, friend));
     let _ = (std::fs::remove_dir_all(d1), std::fs::remove_dir_all(d2));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn guessing_passwords_does_not_keep_others_out() {
+    let h = host("guess", &[]).await;
+    let (admin, _a) = app("desktop");
+    sign_in(&admin, &h.base, "eren", "correct horse").await.unwrap();
+    // Every address that starts with 127 is this computer, so these are two different devices to the server.
+    let login = async |from: &str, name: &str, password: &str| {
+        let http = reqwest::Client::builder().local_address(from.parse::<std::net::IpAddr>().unwrap()).build().unwrap();
+        let r = http.post(format!("{}/api/v1/login", h.base)).json(&json!({"username": name, "password": password})).send().await.unwrap();
+        r.status().as_u16()
+    };
+    assert_eq!(login("127.0.0.2", "eren", &"x".repeat(20 << 10)).await, 413);
+    let guesses = futures_util::future::join_all((0..15).map(|_| login("127.0.0.2", "eren", "wrong horse"))).await;
+    assert_eq!((guesses.iter().filter(|s| **s == 401).count(), guesses.iter().filter(|s| **s == 429).count()), (10, 5));
+    assert_eq!(login("127.0.0.2", "Eren", "correct horse").await, 429);
+    for i in 0..20 {
+        assert_eq!(login("127.0.0.2", &format!("name {i}"), "wrong horse").await, 401);
+    }
+    assert_eq!(login("127.0.0.2", "one more", "wrong horse").await, 429);
+    assert_eq!(login("127.0.0.3", "eren", "correct horse").await, 200);
+
+    // A signed-in device cannot guess the password without end either.
+    let change = async |old: &str| admin.servers()[0].request("PUT".parse().unwrap(), "/me/password", Some(json!({"old": old, "new": "better horse"}))).await;
+    for _ in 0..10 {
+        assert!(change("wrong horse").await.unwrap_err().to_string().contains("not right"));
+    }
+    assert!(change("correct horse").await.unwrap_err().to_string().contains("Too many"));
 }

@@ -38,7 +38,7 @@ impl Socket {
 
     pub fn over(raw: UdpSocket) -> io::Result<Arc<Self>> {
         let v6 = raw.local_addr()?.is_ipv6();
-        Ok(Arc::new(Self { quic: TokioRuntime.wrap_udp_socket(raw.try_clone()?)?, raw, v6, answers: broadcast::channel(64).0 }))
+        Ok(Arc::new(Self { quic: TokioRuntime.wrap_udp_socket(raw.try_clone()?)?, raw, v6, answers: broadcast::channel(512).0 }))
     }
 
     /// The address in the form that this socket takes.
