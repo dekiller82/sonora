@@ -68,8 +68,13 @@ async fn host(name: &str, files: &[(&str, &str)]) -> Host {
     h
 }
 
+/// Whether the server answers. A connection alone proves nothing: while another test starts a program, that one briefly
+/// holds a copy of the socket with which `free_port` tried the port.
 async fn reqwest_get(base: &str) -> bool {
-    tokio::net::TcpStream::connect(base.trim_start_matches("http://")).await.is_ok()
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let Ok(mut s) = tokio::net::TcpStream::connect(base.trim_start_matches("http://")).await else { return false };
+    let _ = s.write_all(b"GET /api/v1/server HTTP/1.1\r\nhost: localhost\r\nconnection: close\r\n\r\n").await;
+    s.read_u8().await.is_ok()
 }
 
 async fn until(what: &str, mut ok: impl AsyncFnMut() -> bool) {
@@ -93,6 +98,8 @@ async fn sign_in(app: &Arc<Sonora>, address: &str, name: &str, password: &str) -
 
 async fn add_library(app: &Sonora, h: &Host) {
     let s = app.servers().into_iter().find(|s| s.config.address == h.base).unwrap();
+    // Its songs may show up before the first sync is done, and until then it does not count as online.
+    until("the first sync", async || s.problem.read().unwrap().is_empty()).await;
     let body = json!({"name": "Music", "kind": "music", "path": h.music});
     s.request("POST".parse().unwrap(), "/admin/libraries", Some(body)).await.unwrap();
 }
@@ -407,4 +414,33 @@ async fn shared_playlists_open_only_as_far_as_the_owner_says() {
     until("privacy", async || friend.playlists().is_empty()).await;
     drop((owner, friend));
     let _ = (std::fs::remove_dir_all(d1), std::fs::remove_dir_all(d2));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn guessing_passwords_does_not_keep_others_out() {
+    let h = host("guess", &[]).await;
+    let (admin, _a) = app("desktop");
+    sign_in(&admin, &h.base, "eren", "correct horse").await.unwrap();
+    // Every address that starts with 127 is this computer, so these are two different devices to the server.
+    let login = async |from: &str, name: &str, password: &str| {
+        let http = reqwest::Client::builder().local_address(from.parse::<std::net::IpAddr>().unwrap()).build().unwrap();
+        let r = http.post(format!("{}/api/v1/login", h.base)).json(&json!({"username": name, "password": password})).send().await.unwrap();
+        r.status().as_u16()
+    };
+    assert_eq!(login("127.0.0.2", "eren", &"x".repeat(20 << 10)).await, 413);
+    let guesses = futures_util::future::join_all((0..15).map(|_| login("127.0.0.2", "eren", "wrong horse"))).await;
+    assert_eq!((guesses.iter().filter(|s| **s == 401).count(), guesses.iter().filter(|s| **s == 429).count()), (10, 5));
+    assert_eq!(login("127.0.0.2", "Eren", "correct horse").await, 429);
+    for i in 0..20 {
+        assert_eq!(login("127.0.0.2", &format!("name {i}"), "wrong horse").await, 401);
+    }
+    assert_eq!(login("127.0.0.2", "one more", "wrong horse").await, 429);
+    assert_eq!(login("127.0.0.3", "eren", "correct horse").await, 200);
+
+    // A signed-in device cannot guess the password without end either.
+    let change = async |old: &str| admin.servers()[0].request("PUT".parse().unwrap(), "/me/password", Some(json!({"old": old, "new": "better horse"}))).await;
+    for _ in 0..10 {
+        assert!(change("wrong horse").await.unwrap_err().to_string().contains("not right"));
+    }
+    assert!(change("correct horse").await.unwrap_err().to_string().contains("Too many"));
 }
