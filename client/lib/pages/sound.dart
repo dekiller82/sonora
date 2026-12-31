@@ -5,6 +5,7 @@ import 'dart:typed_data';
 import 'package:material_ui/material_ui.dart';
 
 import '../src/rust/api/app.dart' as core;
+import '../src/rust/api/cache.dart' as cache;
 import '../theme.dart';
 import '../widgets/common.dart';
 
@@ -153,6 +154,50 @@ class _QualitySettingsState extends State<QualitySettings> {
     children: [
       _row(Icons.high_quality_outlined, Platform.isAndroid ? 'Quality on Wi-Fi' : 'Streaming quality', _q.home, (v) => _set(home: v)),
       if (Platform.isAndroid) _row(Icons.signal_cellular_alt_rounded, 'Quality on mobile data', _q.mobile, (v) => _set(mobile: v)),
+      if (Platform.isAndroid) const SongCacheSetting(),
     ],
+  );
+}
+
+/// How much room streamed songs may take, so that playing them again uses no data.
+class SongCacheSetting extends StatefulWidget {
+  const SongCacheSetting({super.key});
+  @override
+  State<SongCacheSetting> createState() => _SongCacheSettingState();
+}
+
+class _SongCacheSettingState extends State<SongCacheSetting> {
+  static const _choices = [(0, 'Off'), (500, '500 MB'), (1000, '1 GB'), (2000, '2 GB'), (5000, '5 GB'), (10000, '10 GB'), (20000, '20 GB')];
+  int _limit = cache.songCache();
+  int? _used;
+
+  @override
+  void initState() {
+    super.initState();
+    _measure();
+  }
+
+  Future<void> _measure() async {
+    final used = await cache.songCacheUsed();
+    if (mounted) setState(() => _used = used);
+  }
+
+  Future<void> _set(int mb) async {
+    setState(() => _limit = mb);
+    await attempt(() => cache.setSongCache(mb: mb));
+    await _measure();
+  }
+
+  @override
+  Widget build(BuildContext context) => ListTile(
+    leading: const Icon(Icons.replay_circle_filled_rounded),
+    title: const Text('Keep played songs'),
+    subtitle: Text(_limit == 0 ? 'Playing a song again streams it again' : 'Playing them again uses no data${_used == null ? '' : ', $_used MB in use'}', style: const TextStyle(color: C.dim)),
+    trailing: DropdownButton<int>(
+      value: _limit,
+      underline: const SizedBox.shrink(),
+      items: [for (final (v, name) in _choices) DropdownMenuItem(value: v, child: Text(name))],
+      onChanged: (v) => _set(v!),
+    ),
   );
 }

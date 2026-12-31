@@ -19,6 +19,7 @@ mod unused;
 pub mod update;
 
 use anyhow::{Context, Result};
+use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, Sender};
@@ -34,7 +35,8 @@ pub struct App {
     pub scan_status: Mutex<scan::Status>,
     pub wave_lock: Mutex<()>,
     pub measuring: scan::Measuring,
-    pub small_turn: tokio::sync::Mutex<()>,
+    /// How long songs are to the sample, with the time of the file, for small copies.
+    pub lengths: Mutex<HashMap<String, (i64, sonora_media::small::Length)>>,
     pub link_key: [u8; 32],
     pub identity: sonora_trust::Identity,
     pub logins: logins::Logins,
@@ -78,7 +80,7 @@ impl App {
             scan_status: Default::default(),
             wave_lock: Default::default(),
             measuring: Default::default(),
-            small_turn: Default::default(),
+            lengths: Default::default(),
             logins: Default::default(),
             updates: Default::default(),
             backup: Default::default(),
@@ -164,6 +166,8 @@ async fn serve(args: Options, stop_asked: impl Future<Output = ()>, ready: impl 
         tokio::net::TcpListener::bind(args.listen).await.with_context(|| format!("cannot listen on {}", args.listen))?;
     let port = listener.local_addr()?.port();
     let elsewhere = !listener.local_addr()?.ip().is_loopback();
+    // Earlier test versions kept small copies here.
+    let _ = std::fs::remove_dir_all(args.data.join("small"));
     let (app, scan_rx) = App::new(args.data, port, Default::default())?;
     if app.db.setting("server_id").is_none() {
         app.db.set_setting("server_id", &random_hex(8))?;

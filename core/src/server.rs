@@ -464,11 +464,11 @@ impl Server {
     }
 
     pub async fn request(&self, method: Method, path: &str, body: Option<Value>) -> Result<Response> {
-        checked(self.ask(method, path, body).await?).await
+        checked(self.send(method, path, body).await?).await
     }
 
-    /// Gives any answer of the server, also a refusal.
-    async fn ask(&self, method: Method, path: &str, body: Option<Value>) -> Result<Response> {
+    /// Like [`Self::request`], but an answer that says no is not an error.
+    pub(crate) async fn send(&self, method: Method, path: &str, body: Option<Value>) -> Result<Response> {
         ensure!(self.config.pin.is_some(), SIGN_IN);
         let mut r = self.http.request(method, format!("{}/api/v1{path}", self.base())).bearer_auth(&self.config.token);
         if let Some(b) = body {
@@ -536,7 +536,7 @@ impl Server {
     pub async fn send_positions(&self) -> Result<()> {
         let waiting = self.positions.lock().unwrap().clone();
         for p in waiting {
-            let r = self.ask(Method::PUT, "/progress", Some(json!(p))).await?;
+            let r = self.send(Method::PUT, "/progress", Some(json!(p))).await?;
             // A track that is gone from the server would be refused forever.
             if r.status() != StatusCode::NOT_FOUND {
                 checked(r).await?;
