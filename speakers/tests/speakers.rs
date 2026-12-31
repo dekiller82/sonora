@@ -46,6 +46,15 @@ async fn dlna_plays_songs_in_a_row_without_changing_them() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn dlna_song_that_ends_between_two_questions_is_finished() {
+    let fake = upnp::start(Traits { ends_unseen: true, ..Default::default() }).await;
+    let (_s, session, mut events) = connect(&format!("{}/desc.xml", fake.base), None).await;
+    session.play(song(1, &noise(1, LONG), RATE, 16), 0);
+    expect(&mut events, Started { media: 1 }).await;
+    expect(&mut events, Finished { media: 1 }).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn dlna_pauses_seeks_and_stops() {
     let fake = upnp::start(Traits::default()).await;
     let (_s, session, mut events) = connect(&format!("{}/desc.xml", fake.base), None).await;
