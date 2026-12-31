@@ -122,12 +122,17 @@ Windows, Linux and macOS, on x86-64 and ARM, and the Android app.
 
 **Server on Windows**
 
-1. Unpack `sonora-server-windows-x64.zip` into a folder of its own, such as `C:\Sonora`, and start `sonora-server.exe`.
+1. Unpack `sonora-server-windows-x64.zip` into a folder of its own, such as `C:\Sonora`, and start 🆕 `sonora-tray.exe`.
    The program is not registered with Microsoft, so Windows may warn: choose **More info**, **Run anyway**.
 2. When the firewall asks, allow **private networks**. Phones cannot reach the server otherwise.
 3. The setup page opens in your browser. Make the administrator account and add your music folder.
-4. The server runs as long as its window is open. To start it with Windows, press Win+R, type `shell:startup`
-   and put a shortcut to `sonora-server.exe` in that folder.
+4. The server runs behind its icon next to the clock. Windows may keep the icon under the **^** arrow. Click it for the
+   settings, or right-click it for the status, **Start with Windows**, the data folder, the log and **Quit**.
+
+`sonora-server.exe` is the same server in a terminal window, without an icon. It is the only one in 0.1.0.
+
+**Server on Linux**: unpack `sonora-server-linux-x64.tar.gz`. 🆕 `sonora-tray` has the same icon and menu on a desktop.
+Plain GNOME shows such icons only with the AppIndicator extension. `sonora-server` needs no desktop.
 
 **App on Android**
 
@@ -176,7 +181,7 @@ cargo run --release -p sonora-server
 ```
 
 Open http://localhost:4747 to set it up. `--data` chooses where the server keeps its database, and `--listen` its address
-and port. Apps find the server at home over UDP port 4747, so a container needs that port as well.
+and port. `cargo run --release -p sonora-tray` starts the one with the icon (Windows and Linux). Apps find the server at home over UDP port 4747, so a container needs that port as well.
 
 **The app** needs Rust, [Flutter 3.50.4](https://docs.flutter.dev/get-started) and, on Linux,
 `libgtk-3-dev libasound2-dev clang cmake ninja-build`:

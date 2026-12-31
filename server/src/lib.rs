@@ -1,19 +1,20 @@
+//! The server without its start: `sonora-server` runs it in a terminal or as a service, `sonora-tray` with an icon.
+
 mod api;
-mod away;
+pub mod away;
 mod db;
 mod door;
 mod feed;
-mod hub;
+pub mod hub;
 mod invite;
 mod lookup;
 mod network;
 mod podcasts;
-mod scan;
+pub mod scan;
 mod small;
-mod update;
+pub mod update;
 
 use anyhow::{Context, Result};
-use clap::Parser;
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -41,6 +42,11 @@ pub struct App {
 }
 
 impl App {
+    /// Whether nobody has an account yet, so the setup page is next.
+    pub fn is_new(&self) -> bool {
+        self.db.lock().query_row("SELECT NOT EXISTS(SELECT 1 FROM users)", [], |r| r.get(0)).unwrap_or(false)
+    }
+
     /// The receiver goes to the scanner.
     pub fn new(dir: PathBuf, port: u16, sites: lookup::Sites) -> Result<(Arc<Self>, Receiver<scan::Msg>)> {
         let (scan_tx, scan_rx) = std::sync::mpsc::channel();
@@ -73,16 +79,16 @@ impl App {
     }
 }
 
-/// Self-hosted music server. Everything except these two options is set in the web interface.
-#[derive(Parser)]
-#[command(version)]
-struct Args {
+/// Where the server listens unless told otherwise.
+pub const LISTEN: &str = "0.0.0.0:4747";
+
+/// How a program runs the server.
+pub struct Options {
     /// Folder for the database and artwork
-    #[arg(long, default_value = "sonora-data")]
-    data: PathBuf,
-    /// Address and port to listen on
-    #[arg(long, default_value = "0.0.0.0:4747")]
-    listen: SocketAddr,
+    pub data: PathBuf,
+    pub listen: SocketAddr,
+    /// Name of the running program in the downloads, so that an update replaces it with its own successor.
+    pub program: &'static str,
 }
 
 pub fn now_ms() -> i64 {
@@ -104,35 +110,31 @@ pub fn secret(dir: &std::path::Path, name: &str) -> Result<[u8; 32]> {
     Ok(key)
 }
 
-fn main() -> Result<()> {
-    let runtime = tokio::runtime::Runtime::new()?;
-    let result = runtime.block_on(serve());
-    runtime.shutdown_timeout(std::time::Duration::from_secs(1));
-    match result {
-        Ok(true) => Err(update::restart()),
-        Ok(false) => Ok(()),
-        Err(e) => {
-            let e = update::roll_back(e);
-            // Started from its folder on Windows, the window would close before anyone can read this.
-            #[cfg(windows)]
-            if std::io::IsTerminal::is_terminal(&std::io::stdin()) {
-                eprintln!("Sonora could not start: {e:#}\n\nPress Enter to close this window.");
-                let _ = std::io::stdin().read_line(&mut String::new());
-            }
-            Err(e)
-        }
-    }
-}
-
-/// Runs the server until it is stopped. Returns true when it should start again as a new version.
-async fn serve() -> Result<bool> {
+/// Writes what the server reports to a terminal or a file.
+pub fn log_to<W>(to: W, colors: bool)
+where
+    W: for<'a> tracing_subscriber::fmt::MakeWriter<'a> + Send + Sync + 'static,
+{
     use tracing_subscriber::prelude::*;
     let filter = tracing_subscriber::filter::Targets::new()
         .with_default(tracing::Level::ERROR)
         .with_target("sonora_server", tracing::Level::INFO)
+        .with_target("sonora_tray", tracing::Level::INFO)
         .with_target("sonora_away", tracing::Level::INFO);
-    tracing_subscriber::registry().with(tracing_subscriber::fmt::layer()).with(filter).init();
-    let args = Args::parse();
+    tracing_subscriber::registry().with(tracing_subscriber::fmt::layer().with_ansi(colors).with_writer(to)).with(filter).init();
+}
+
+/// Runs the server until `stop` or Ctrl+C. Returns true when it should start again as a new version.
+/// `ready` gets the server as soon as it listens.
+pub fn run(options: Options, stop: impl Future<Output = ()>, ready: impl FnOnce(&Arc<App>)) -> Result<bool> {
+    let runtime = tokio::runtime::Runtime::new()?;
+    let result = runtime.block_on(serve(options, stop, ready));
+    runtime.shutdown_timeout(std::time::Duration::from_secs(1));
+    result
+}
+
+async fn serve(args: Options, stop_asked: impl Future<Output = ()>, ready: impl FnOnce(&Arc<App>)) -> Result<bool> {
+    let _ = update::PROGRAM.set(args.program);
     std::fs::create_dir_all(args.data.join("art")).with_context(|| format!("create {}", args.data.display()))?;
     #[cfg(unix)]
     {
@@ -157,13 +159,7 @@ async fn serve() -> Result<bool> {
     }
     tracing::info!("Sonora {} is ready: open http://localhost:{port} to set it up", env!("CARGO_PKG_VERSION"));
     tracing::info!("Security code of this server: {}", app.identity.pin().code());
-    // On Windows people start the program from its folder, and see only a black window.
-    #[cfg(windows)]
-    if std::io::IsTerminal::is_terminal(&std::io::stdout())
-        && app.db.lock().query_row("SELECT NOT EXISTS(SELECT 1 FROM users)", [], |r| r.get(0)).unwrap_or(false)
-    {
-        let _ = std::process::Command::new("explorer").arg(format!("http://localhost:{port}")).spawn();
-    }
+    ready(&app);
     tokio::spawn(update::run(app.clone()));
     let (stop, stopped) = tokio::sync::oneshot::channel();
     let service = api::router(app.clone()).into_make_service_with_connect_info::<door::Peer>();
@@ -177,6 +173,7 @@ async fn serve() -> Result<bool> {
             return Ok(false);
         }
         _ = tokio::signal::ctrl_c() => {}
+        _ = stop_asked => {}
         _ = app.updates.ready() => {}
     }
     let _ = stop.send(());

@@ -7,6 +7,7 @@
 | `media` | Decoding, shared by the server and the app |
 | `update` | Finding, checking and swapping in new versions, for the server and the app |
 | `server` | Scanning, accounts, streaming, statistics and the administration page |
+| `tray` | `sonora-tray`: the same server behind an icon next to the clock, on Windows and Linux |
 | `trust` | The server's key, and how the app checks it |
 | `away` | The direct connection from elsewhere. `tools/try/nat.sh` tries it between two pretend networks |
 | `core` | The app without screens: player, merged library, downloads, connections |
