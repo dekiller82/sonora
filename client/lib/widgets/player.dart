@@ -66,12 +66,14 @@ class PlayerBar extends StatelessWidget {
     builder: (context, p, _) {
       if (p == null) return const SizedBox(height: Sizes.playerBar);
       final s = p.song;
+      final width = MediaQuery.sizeOf(context).width;
+      final side = width < 900 ? 33 : 30; // narrow windows need the room for the buttons at the right
       return SizedBox(
         height: Sizes.playerBar,
         child: Row(
           children: [
             Expanded(
-              flex: 30,
+              flex: side,
               child: s == null
                   ? const SizedBox.shrink()
                   : Row(
@@ -85,32 +87,36 @@ class PlayerBar extends StatelessWidget {
                     ),
             ),
             Expanded(
-              flex: 45,
+              flex: 105 - 2 * side,
               child: Column(
                 mainAxisAlignment: MainAxisAlignment.center,
                 children: [
                   SizedBox(height: 40, child: TransportButtons(p)),
-                  const Padding(padding: EdgeInsets.symmetric(horizontal: 8), child: WaveformSeekBar(height: 32)),
+                  const SizedBox(height: 6),
+                  const Padding(padding: EdgeInsets.symmetric(horizontal: 8), child: WaveformSeekBar(height: 28)),
                 ],
               ),
             ),
             Expanded(
-              flex: 30,
-              child: Row(
+              flex: side,
+              child: IconButtonTheme(
+                data: IconButtonThemeData(style: width < 1250 ? IconButton.styleFrom(fixedSize: const Size.square(32), minimumSize: Size.zero, padding: EdgeInsets.zero) : null),
+                child: Row(
                 mainAxisAlignment: MainAxisAlignment.end,
                 children: [
-                  if (s != null && MediaQuery.sizeOf(context).width > 1360) Flexible(child: Text(signalPath(p), maxLines: 2, textAlign: TextAlign.right, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 10, color: s.lossless ? C.accent : C.dim))),
+                  // Songs have two more buttons than audiobooks, so the text needs a wider window. The 10 px match the space inside the buttons.
+                  if (s != null && width > (s.spoken ? 1360 : 1500)) Flexible(child: Padding(padding: const EdgeInsets.only(right: 10), child: Text(signalPath(p), maxLines: 2, textAlign: TextAlign.right, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 10, color: s.lossless ? C.accent : C.dim)))),
                   if (!(s?.spoken ?? false)) SleepButton(p),
                   if (!(s?.spoken ?? false)) ValueListenableBuilder(
                     valueListenable: lyricsOpen,
                     builder: (_, on, _) => IconButton(iconSize: 20, tooltip: 'Lyrics', onPressed: toggleLyrics, icon: Icon(Icons.lyrics_outlined, color: on ? C.accent : C.dim)),
                   ),
-                  for (final (kind, icon, name) in [if (MediaQuery.sizeOf(context).width >= Sizes.rightPanelWidth) (SidePanelKind.playing, Icons.slideshow_rounded, 'Now playing'), (SidePanelKind.queue, Icons.queue_music_rounded, 'Queue'), (SidePanelKind.devices, Icons.speaker_group_outlined, 'Devices')])
+                  for (final (kind, icon, name) in [if (width >= Sizes.rightPanelWidth) (SidePanelKind.playing, Icons.slideshow_rounded, 'Now playing'), (SidePanelKind.queue, Icons.queue_music_rounded, 'Queue'), (SidePanelKind.devices, Icons.speaker_group_outlined, 'Devices')])
                     IconButton(iconSize: 20, tooltip: name, onPressed: () => onPanel(kind), icon: Icon(icon, color: panel == kind || (kind == SidePanelKind.devices && p.remote) ? C.accent : C.dim)),
                   VolumeControl(p),
                   const SizedBox(width: 16),
                 ],
-              ),
+              )),
             ),
           ],
         ),
@@ -144,7 +150,7 @@ class _VolumeControlState extends State<VolumeControl> {
       children: [
         IconButton(iconSize: 20, tooltip: v == 0 ? 'Unmute' : 'Mute', onPressed: toggleMute, icon: Icon(v == 0 ? Icons.volume_off_rounded : (shown < .5 ? Icons.volume_down_rounded : Icons.volume_up_rounded))),
         SizedBox(
-          width: MediaQuery.sizeOf(context).width < 1000 ? 56 : 100,
+          width: switch (MediaQuery.sizeOf(context).width) { < 900 => 48, < 1000 => 80, _ => 100 },
           child: SliderTheme(
             data: SliderThemeData(trackHeight: 4, thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 6), overlayShape: SliderComponentShape.noOverlay, activeTrackColor: C.text, inactiveTrackColor: Colors.white.withValues(alpha: .3), thumbColor: C.text, trackShape: const RectangularSliderTrackShape()),
             child: Slider(value: shown, semanticFormatterCallback: (v) => 'Volume ${(v * 100).round()}%', onChanged: (x) => core.setVolume(volume: x > .995 ? 1 : x * x * x)),
@@ -275,7 +281,7 @@ class QueueView extends StatelessWidget {
   const QueueView({super.key});
   @override
   Widget build(BuildContext context) => ListenableBuilder(
-    listenable: Listenable.merge([store.queue, store.player]),
+    listenable: Listenable.merge([store.queue, store.player, store]),
     builder: (context, _) {
       final items = store.queue.value;
       final now = items.indexWhere((i) => i.uid == store.player.value?.uid);
@@ -298,7 +304,7 @@ class QueueView extends StatelessWidget {
               child: Material(
                 color: Colors.transparent,
                 child: InkWell(
-                  onTap: () => core.queueJump(uid: next[i].uid),
+                  onTap: () => store.canPlay(next[i].song) ? core.queueJump(uid: next[i].uid) : say(store.whyNot(next[i].song)),
                   child: _QueueRow(next[i].song, onRemove: () => core.queueRemove(uid: next[i].uid), handle: ReorderableDragStartListener(index: i, child: const MouseRegion(cursor: SystemMouseCursors.grab, child: Padding(padding: EdgeInsets.all(12), child: Icon(Icons.drag_handle_rounded, size: 20))))),
                 ),
               ),
@@ -316,23 +322,26 @@ class _QueueRow extends StatelessWidget {
   final bool playing;
   final Widget? handle;
   final VoidCallback? onRemove;
+
+  /// Songs of a server that cannot be reached are greyed out.
+  double get _dim => playing || store.canPlay(s) ? 1 : .4;
   @override
   Widget build(BuildContext context) => SizedBox(
     height: 64,
     child: Row(
       children: [
         const SizedBox(width: 16),
-        Cover(s.picture, size: 48),
+        Opacity(opacity: _dim, child: Cover(s.picture, size: 48)),
         const SizedBox(width: 12),
         Expanded(
-          child: Column(
+          child: Opacity(opacity: _dim, child: Column(
             mainAxisAlignment: MainAxisAlignment.center,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Text(s.title, maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 16, color: playing ? C.accent : C.text)),
               Text(s.artist, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 13, color: C.dim)),
             ],
-          ),
+          )),
         ),
         if (onRemove != null && !isPhone(context)) IconButton(tooltip: 'Remove from queue', iconSize: 18, onPressed: onRemove, icon: const Icon(Icons.close_rounded)),
         ?handle,

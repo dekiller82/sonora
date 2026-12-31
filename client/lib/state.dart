@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:path_provider/path_provider.dart';
 
+import 'layout.dart';
 import 'media_session.dart' show setSpeakerLock;
 import 'src/rust/api/app.dart' as core;
 import 'src/rust/api/app.dart';
@@ -41,6 +42,7 @@ class Store extends ChangeNotifier {
   List<PlaylistInfo> playlists = [];
   List<MixView> mixes = [];
   DateTime _mixed = DateTime(0);
+  String _reached = '';
   List<DeviceView> devices = [];
   List<SpeakerView> speakers = [];
   SpeakerView? get speaker => speakers.where((s) => s.active).firstOrNull;
@@ -69,6 +71,7 @@ class Store extends ChangeNotifier {
   Future<void> open() async {
     final dir = Platform.environment['SONORA_DATA'] ?? '${(await getApplicationSupportDirectory()).path}/sonora';
     await Directory(dir).create(recursive: true);
+    await layout.open(dir);
     await core.openApp(
       dir: dir,
       deviceName: Platform.isAndroid ? 'Phone' : Platform.localHostname,
@@ -109,6 +112,7 @@ class Store extends ChangeNotifier {
     losslessOnly: losslessOnly,
     downloadedOnly: downloadedOnly,
     audiobooks: audiobooks,
+    unavailable: false,
   );
 
   bool get filtered => onServers.isNotEmpty || losslessOnly || downloadedOnly;
@@ -121,9 +125,9 @@ class Store extends ChangeNotifier {
   Future<void> reload() async {
     final load = ++_load;
     onServers.removeWhere((id) => !servers.any((s) => s.id == id));
-    final list = await core.songs(filter: filter());
     // Rows from a playlist or the queue may be hidden by the filter, so keep every song by key.
-    final all = !filtered && !audiobooks ? list : await core.songs(filter: _everything(false));
+    final all = await core.songs(filter: _everything(false));
+    final list = !filtered && !audiobooks ? [for (final s in all) if (s.available) s] : await core.songs(filter: filter());
     final books = await core.songs(filter: _everything(true));
     final pictures = await core.artistPictures();
     if (load != _load) return; // a newer reload is running
@@ -155,6 +159,11 @@ class Store extends ChangeNotifier {
   /// Mixes follow what was played, so they are made again now and then.
   Future<void> _mix() async {
     final now = DateTime.now();
+    final reached = [for (final s in servers) if (!s.away) s.id].join(' ');
+    if (reached != _reached) {
+      _reached = reached;
+      _mixed = DateTime(0); // the mixes have other songs to choose from now
+    }
     if (songs.isEmpty || now.difference(_mixed).inMinutes < 30 && now.day == _mixed.day && mixes.isNotEmpty) return;
     _mixed = now;
     mixes = await core.mixes();
@@ -162,7 +171,7 @@ class Store extends ChangeNotifier {
   }
 
   LibraryFilter _everything(bool books) =>
-      LibraryFilter(text: '', servers: const [], losslessOnly: false, downloadedOnly: false, audiobooks: books);
+      LibraryFilter(text: '', servers: const [], losslessOnly: false, downloadedOnly: false, audiobooks: books, unavailable: true);
 
   Future<void> _reloadUserData() async {
     playlists = await core.playlists();
@@ -197,6 +206,15 @@ class Store extends ChangeNotifier {
   List<SongView> get likedSongs {
     final keys = liked.keys.where(byKey.containsKey).toList()..sort((a, b) => liked[b]!.compareTo(liked[a]!));
     return [for (final k in keys) byKey[k]!];
+  }
+
+  /// The newest answer, because the queue keeps songs as they were when they were added.
+  bool canPlay(SongView s) => byKey[s.key]?.available ?? s.available;
+
+  /// Tells why a greyed out song does not play.
+  String whyNot(SongView s) {
+    final names = s.servers.map(serverName).where((n) => n.isNotEmpty).join(', ');
+    return '“${s.title}” can be played again when ${names.isEmpty ? 'its server' : names} can be reached.';
   }
 
   String serverName(String id) => servers.where((s) => s.id == id).firstOrNull?.name ?? '';

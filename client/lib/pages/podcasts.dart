@@ -13,6 +13,8 @@ import '../state.dart';
 import '../theme.dart';
 import '../widgets/artwork.dart';
 import '../widgets/common.dart';
+import '../widgets/sideways.dart';
+import '../widgets/sort.dart';
 import 'browse.dart';
 import 'collection.dart';
 
@@ -680,11 +682,13 @@ class _ShowPageState extends State<ShowPage> {
   Widget _filters(bool phone) => Padding(
     padding: const EdgeInsets.only(top: 16),
     child: Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Row(
           children: [
             Expanded(
-              child: SingleChildScrollView(
+              child: Sideways(builder: (c) => SingleChildScrollView(
+                controller: c,
                 scrollDirection: Axis.horizontal,
                 padding: EdgeInsets.only(left: phone ? 16 : 24, right: 8),
                 child: Row(
@@ -694,9 +698,8 @@ class _ShowPageState extends State<ShowPage> {
                       FilterPill(name, on: _only == o, onTap: () => setState(() => _only = o)),
                   ],
                 ),
-              ),
+              )),
             ),
-            IconButton(tooltip: _oldest ? 'Oldest first' : 'Newest first', onPressed: () => setState(() => _oldest = !_oldest), icon: Icon(_oldest ? Icons.arrow_upward_rounded : Icons.arrow_downward_rounded, size: 20)),
             IconButton(
               tooltip: 'Search in this podcast',
               onPressed: () => setState(() {
@@ -713,6 +716,10 @@ class _ShowPageState extends State<ShowPage> {
             padding: EdgeInsets.fromLTRB(phone ? 16 : 24, 8, phone ? 16 : 24, 0),
             child: TextField(controller: _text, autofocus: true, onChanged: (_) => setState(() {}), decoration: const InputDecoration(hintText: 'Find an episode', isDense: true, prefixIcon: Icon(Icons.search_rounded))),
           ),
+        Padding(
+          padding: EdgeInsets.symmetric(horizontal: phone ? 8 : 16),
+          child: SortButton(title: 'Sort episodes', options: const [SortOption.date(null, 'Date')], value: null, backward: _oldest, onChanged: (_, b) => setState(() => _oldest = b)),
+        ),
       ],
     ),
   );

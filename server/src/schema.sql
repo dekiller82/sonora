@@ -24,8 +24,10 @@ CREATE TABLE IF NOT EXISTS tracks(
 CREATE INDEX IF NOT EXISTS tracks_rev ON tracks(rev);
 CREATE INDEX IF NOT EXISTS tracks_moved ON tracks(library_id, size, mtime) WHERE missing=1;
 CREATE INDEX IF NOT EXISTS tracks_artist ON tracks(album_artist);
-CREATE TABLE IF NOT EXISTS waveforms(
-  track_id TEXT PRIMARY KEY REFERENCES tracks(id) ON DELETE CASCADE, mtime INTEGER NOT NULL, peaks BLOB NOT NULL);
+-- An older way of measuring made almost every song a solid block.
+DROP TABLE IF EXISTS waveforms;
+CREATE TABLE IF NOT EXISTS waves(
+  track_id TEXT PRIMARY KEY REFERENCES tracks(id) ON DELETE CASCADE, mtime INTEGER NOT NULL, wave BLOB NOT NULL);
 CREATE TABLE IF NOT EXISTS likes(
   user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   track_id TEXT NOT NULL REFERENCES tracks(id) ON DELETE CASCADE,
@@ -87,3 +89,22 @@ CREATE TABLE IF NOT EXISTS episode_plays(
   id TEXT NOT NULL, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   episode_id TEXT NOT NULL REFERENCES episodes(id) ON DELETE CASCADE,
   at INTEGER NOT NULL, ms INTEGER NOT NULL, device TEXT NOT NULL, PRIMARY KEY(user_id, id));
+
+-- What each app needs to find and enter this server from elsewhere.
+CREATE TABLE IF NOT EXISTS doors(
+  token_hash TEXT PRIMARY KEY REFERENCES sessions(token_hash) ON DELETE CASCADE,
+  door TEXT NOT NULL
+) WITHOUT ROWID;
+
+-- One code per user, for when no signed-in device is near.
+CREATE TABLE IF NOT EXISTS recovery(
+  user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+  code_hash TEXT NOT NULL,
+  door TEXT NOT NULL,
+  made INTEGER NOT NULL,
+  -- The device that made it. When that one is signed out, the code ends too.
+  maker TEXT NOT NULL
+);
+CREATE TRIGGER IF NOT EXISTS recovery_ends AFTER DELETE ON sessions BEGIN
+  DELETE FROM recovery WHERE maker=OLD.token_hash;
+END;

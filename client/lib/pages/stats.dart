@@ -7,6 +7,7 @@ import '../podcast_state.dart';
 import '../state.dart';
 import '../theme.dart';
 import '../widgets/common.dart';
+import '../widgets/sideways.dart';
 
 typedef _Top = ({String key, int plays, int ms});
 
@@ -70,7 +71,8 @@ class _StatsPageState extends State<StatsPage> {
             padding: const EdgeInsets.fromLTRB(8, 8, 8, 32),
             children: [
               const Row(children: [BackButton(), Text('Listening stats', style: TextStyle(fontSize: 24, fontWeight: FontWeight.w700))]),
-              SingleChildScrollView(
+              Sideways(builder: (c) => SingleChildScrollView(
+                controller: c,
                 scrollDirection: Axis.horizontal,
                 padding: const EdgeInsets.all(16),
                 child: Row(
@@ -80,7 +82,7 @@ class _StatsPageState extends State<StatsPage> {
                       FilterPill(name, on: _days == n, onTap: () => setState(() { _days = n; _data = _load(); })),
                   ],
                 ),
-              ),
+              )),
               if (v == null)
                 const Padding(padding: EdgeInsets.all(48), child: Center(child: CircularProgressIndicator()))
               else if (_ms == 0)

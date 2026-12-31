@@ -68,7 +68,7 @@ ThemeData sonoraTheme() {
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(4)),
       textStyle: const TextStyle(fontFamily: 'Figtree', fontSize: 14, color: C.text),
     ),
-    dialogTheme: const DialogThemeData(backgroundColor: C.menu),
+    dialogTheme: const DialogThemeData(constraints: BoxConstraints(minWidth: 280, maxWidth: 480), backgroundColor: C.menu),
     bottomSheetTheme: const BottomSheetThemeData(backgroundColor: C.raised, showDragHandle: true, modalBarrierColor: Color(0x99000000)),
     snackBarTheme: SnackBarThemeData(
       behavior: SnackBarBehavior.floating,

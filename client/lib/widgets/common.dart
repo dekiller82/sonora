@@ -270,26 +270,31 @@ typedef _Action = (IconData, String, VoidCallback);
 void songMenu(BuildContext context, List<SongView> songs, {Offset? at, List<(IconData, String, VoidCallback)> extra = const []}) {
   if (songs.isEmpty) return;
   final one = songs.length == 1 ? songs.first : null;
+  final gone = !songs.any((s) => s.available);
+  if (gone && extra.isEmpty) return say(store.whyNot(songs.first));
+  songs = [for (final s in songs) if (s.available) s];
   final keys = [for (final s in songs) s.key];
   final down = songs.every((s) => s.downloaded);
   final actions = <_Action>[
-    (Icons.playlist_play_rounded, 'Play next', () { core.enqueue(keys: keys, next: true); say('Plays next'); }),
-    (Icons.queue_music_rounded, 'Add to queue', () { core.enqueue(keys: keys, next: false); say('Added to queue'); }),
-    if (!songs.any(isEpisode)) (Icons.add_rounded, 'Add to playlist', () => playlistPicker(keys)),
-    if (one != null)
-      store.liked.containsKey(one.key)
-          ? (Icons.check_circle, 'Remove from ${isEpisode(one) ? 'Your Episodes' : 'Liked Songs'}', () => attempt(() => store.toggleLike(one)))
-          : (Icons.add_circle_outline, 'Add to ${isEpisode(one) ? 'Your Episodes' : 'Liked Songs'}', () => attempt(() => store.toggleLike(one))),
-    if (down)
-      (Icons.delete_outline_rounded, 'Remove download', () => core.removeDownloads(keys: keys))
-    else
-      (Icons.arrow_circle_down_rounded, 'Download', () => core.download(keys: keys)),
-    if (one == null || !one.spoken) (Icons.radio_rounded, 'Start radio', () => openRadio(one?.title ?? songs.first.album, songs)),
-    if (one != null && isEpisode(one))
-      (Icons.podcasts_rounded, 'Go to podcast', () => openAlbum(one.albumKey))
-    else if (one != null) ...[
-      (Icons.album_outlined, 'Go to album', () => openAlbum(one.albumKey)),
-      (Icons.person_outline_rounded, 'Go to artist', () => openPage(ArtistPage(one.artistKey))),
+    if (!gone) ...[
+      (Icons.playlist_play_rounded, 'Play next', () { core.enqueue(keys: keys, next: true); say('Plays next'); }),
+      (Icons.queue_music_rounded, 'Add to queue', () { core.enqueue(keys: keys, next: false); say('Added to queue'); }),
+      if (!songs.any(isEpisode)) (Icons.add_rounded, 'Add to playlist', () => playlistPicker(keys)),
+      if (one != null)
+        store.liked.containsKey(one.key)
+            ? (Icons.check_circle, 'Remove from ${isEpisode(one) ? 'Your Episodes' : 'Liked Songs'}', () => attempt(() => store.toggleLike(one)))
+            : (Icons.add_circle_outline, 'Add to ${isEpisode(one) ? 'Your Episodes' : 'Liked Songs'}', () => attempt(() => store.toggleLike(one))),
+      if (down)
+        (Icons.delete_outline_rounded, 'Remove download', () => core.removeDownloads(keys: keys))
+      else
+        (Icons.arrow_circle_down_rounded, 'Download', () => core.download(keys: keys)),
+      if (one == null || !one.spoken) (Icons.radio_rounded, 'Start radio', () => openRadio(one?.title ?? songs.first.album, songs)),
+      if (one != null && isEpisode(one))
+        (Icons.podcasts_rounded, 'Go to podcast', () => openAlbum(one.albumKey))
+      else if (one != null) ...[
+        (Icons.album_outlined, 'Go to album', () => openAlbum(one.albumKey)),
+        (Icons.person_outline_rounded, 'Go to artist', () => openPage(ArtistPage(one.artistKey))),
+      ],
     ],
     ...extra,
   ];
@@ -405,14 +410,16 @@ class _SongRowState extends State<SongRow> {
       builder: (context, p, _) {
         final current = p?.song?.key == s.key;
         final playing = current && p!.playing;
-        void play() => current ? core.setPlaying(on_: !playing) : widget.onPlay();
+        final can = store.canPlay(s);
+        void start() => can ? widget.onPlay() : say(store.whyNot(s));
+        void play() => current ? core.setPlaying(on_: !playing) : start();
         final row = Row(
           children: [
             if (widget.number != null)
               SizedBox(
                 width: 36,
                 child: Center(
-                  child: _over && !phone
+                  child: _over && !phone && can
                       ? IconButton(
                           padding: EdgeInsets.zero,
                           constraints: const BoxConstraints(),
@@ -489,7 +496,7 @@ class _SongRowState extends State<SongRow> {
           child: GestureDetector(
             behavior: HitTestBehavior.opaque,
             onTap: phone ? play : null,
-            onDoubleTap: phone ? null : widget.onPlay,
+            onDoubleTap: phone ? null : start,
             onLongPress: phone ? () => songMenu(context, [s], extra: widget.menu) : null,
             onSecondaryTapUp: (d) => songMenu(context, [s], at: d.globalPosition, extra: widget.menu),
             supportedDevices: const {PointerDeviceKind.touch, PointerDeviceKind.mouse, PointerDeviceKind.stylus, PointerDeviceKind.trackpad},
@@ -497,11 +504,11 @@ class _SongRowState extends State<SongRow> {
               height: phone ? 64 : 56,
               padding: EdgeInsets.only(left: phone ? 16 : 8),
               decoration: BoxDecoration(color: _over && !phone ? Colors.white.withValues(alpha: .1) : null, borderRadius: BorderRadius.circular(4)),
-              child: row,
+              child: can ? row : Semantics(enabled: false, hint: 'Not available now', child: Opacity(opacity: .4, child: row)),
             ),
           ),
         );
-        if (!phone) return body;
+        if (!phone || !can) return body;
         return Dismissible(
           key: ValueKey('swipe ${s.key} ${widget.number}'),
           direction: DismissDirection.startToEnd,
@@ -642,3 +649,8 @@ CoverCard artistCard(Artist a) => CoverCard(
   onOpen: () => openPage(ArtistPage(a.key)),
   onPlay: () => store.playSongs([for (final x in a.albums) ...x.songs], from: a.name),
 );
+
+Future<void> _questions = Future.value();
+
+/// Shows questions that come up by themselves one after another, never on top of each other.
+Future<void> inTurn(Future<void> Function() ask) => _questions = _questions.then((_) => ask()).catchError((_) {});

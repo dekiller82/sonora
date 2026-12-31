@@ -181,10 +181,11 @@ async fn feed_address(app: &App, text: &str) -> Result<String, ApiError> {
 }
 
 async fn ask_directory(app: &App, what: &str, query: &[(&str, &str)]) -> Result<Value, ApiError> {
-    let base = app.db.setting("podcast_directory").filter(|s| !s.is_empty()).unwrap_or_else(|| DIRECTORY.into());
-    if base == "off" {
-        return Err(failed("Searching for podcasts is switched off on this server. You can still add a feed by its address."));
-    }
+    let base = match app.db.setting("podcast_directory").as_deref() {
+        None | Some("off") => return Err(failed("Searching for podcasts is off. An administrator can allow it on the server's page. You can still add a feed by its address.")),
+        Some("") => DIRECTORY.to_owned(),
+        Some(other) => other.to_owned(),
+    };
     let key = format!("{what} {query:?}");
     if let Some((at, v)) = app.podcasts.searches.lock().unwrap().get(&key)
         && now_ms() - at < DAY / 24 {
@@ -353,7 +354,7 @@ fn tidy(app: &App) -> Result<()> {
     };
     for (id, ext) in old {
         app.db.lock().execute("UPDATE episodes SET size=0 WHERE id=?", [&id])?;
-        for ext in [&ext, "wave"] {
+        for ext in [&ext, "wave", "wave2"] {
             let _ = std::fs::remove_file(file(app, &id, ext));
         }
     }
@@ -613,7 +614,7 @@ async fn arriving(app: &Arc<App>, id: &str, j: &Job, from: u64, to: u64) -> Res<
 
 /// The waveform, once the whole episode is here. Asks the app to try again when that takes long.
 pub async fn waveform(app: &Arc<App>, id: &str) -> Res<Vec<u8>> {
-    let wave = file(app, id, "wave");
+    let (wave, old) = (file(app, id, "wave2"), file(app, id, "wave"));
     if let Ok(b) = tokio::fs::read(&wave).await {
         return Ok(b);
     }
@@ -633,6 +634,7 @@ pub async fn waveform(app: &Arc<App>, id: &str) -> Res<Vec<u8>> {
         }
         let p = scan::measure(&path, ms)?.0;
         scan::write_atomic(&wave, &p)?;
+        let _ = std::fs::remove_file(old);
         anyhow::Ok(p)
     });
     peaks.await?.map_err(|e| {
@@ -853,7 +855,7 @@ async fn admin(State(app): S, u: User) -> Res {
         [],
         |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
     )?;
-    Ok(Json(json!({"shows": shows, "episodes": episodes, "bytes": bytes, "directory": app.db.setting("podcast_directory").as_deref() != Some("off"),
+    Ok(Json(json!({"shows": shows, "episodes": episodes, "bytes": bytes, "directory": app.db.setting("podcast_directory").is_some_and(|d| d != "off"),
         "refreshMinutes": number(&app, "podcast_refresh_minutes", 60), "keepDays": number(&app, "podcast_keep_days", 14),
         "homeNetwork": app.podcasts.home.load(Ordering::Relaxed)})))
 }

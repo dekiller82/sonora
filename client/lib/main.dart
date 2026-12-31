@@ -6,9 +6,11 @@ import 'package:material_ui/material_ui.dart';
 
 import 'media_session.dart';
 import 'pages/servers.dart';
+import 'pages/sign_in.dart';
 import 'pages/updates.dart';
 import 'podcast_state.dart';
 import 'shell.dart';
+import 'src/rust/api/app.dart' as core;
 import 'src/rust/frb_generated.dart';
 import 'state.dart';
 import 'theme.dart';
@@ -29,7 +31,12 @@ Future<void> main() async {
     problem = errorText(e);
   }
   runApp(SonoraApp(problem: problem));
-  if (problem == null) await watchForUpdates();
+  if (problem != null) return;
+  // The connections may have been cut while the app was in the background.
+  AppLifecycleListener(onResume: core.reconnect);
+  await watchLinks();
+  watchAwayQuestion();
+  await watchForUpdates();
 }
 
 class SonoraApp extends StatelessWidget {

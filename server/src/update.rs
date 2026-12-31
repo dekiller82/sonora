@@ -58,7 +58,7 @@ fn file_name() -> String {
 }
 
 pub fn routes() -> Router<Arc<App>> {
-    Router::new().route("/admin/update", get(status).post(install).put(set_auto)).route("/admin/update/check", post(check))
+    Router::new().route("/admin/update", get(status).post(install).put(choose)).route("/admin/update/check", post(check))
 }
 
 async fn status(State(app): State<Arc<App>>, _a: Admin) -> Json<Value> {
@@ -72,21 +72,34 @@ fn view(app: &App) -> Value {
     });
     json!({
         "version": up::VERSION, "configured": up::configured(), "available": found, "checkedAt": u.checked.load(Relaxed),
-        "error": *u.error.lock().unwrap(), "failed": app.db.setting("update_failed"), "installing": u.busy.load(Relaxed), "received": u.received.load(Relaxed), "auto": auto(app),
+        "error": *u.error.lock().unwrap(), "failed": app.db.setting("update_failed"), "installing": u.busy.load(Relaxed), "received": u.received.load(Relaxed), "auto": auto(app), "check": checks(app),
     })
 }
 
 fn auto(app: &App) -> bool {
-    app.db.setting("auto_update").as_deref() == Some("1")
+    checks(app) && app.db.setting("auto_update").as_deref() == Some("1")
+}
+
+/// Whether an administrator allowed looking for updates every day.
+fn checks(app: &App) -> bool {
+    app.db.setting("update_check").as_deref() == Some("1")
 }
 
 #[derive(Deserialize)]
-struct Auto {
-    auto: bool,
+struct Choice {
+    auto: Option<bool>,
+    check: Option<bool>,
 }
 
-async fn set_auto(State(app): State<Arc<App>>, _a: Admin, Json(b): Json<Auto>) -> Result<StatusCode, ApiError> {
-    app.db.set_setting("auto_update", if b.auto { "1" } else { "0" })?;
+async fn choose(State(app): State<Arc<App>>, _a: Admin, Json(b): Json<Choice>) -> Result<StatusCode, ApiError> {
+    for (k, v) in [("auto_update", b.auto), ("update_check", b.check)] {
+        if let Some(on) = v {
+            app.db.set_setting(k, if on { "1" } else { "0" })?;
+        }
+    }
+    if b.check == Some(true) && up::configured() {
+        tokio::spawn(async move { look(&app).await });
+    }
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -167,14 +180,14 @@ pub async fn run(app: Arc<App>) {
         return;
     }
     loop {
-        if now_ms() as u64 - app.updates.checked.load(Relaxed) > 24 * 3_600_000 {
+        if checks(&app) && now_ms() as u64 - app.updates.checked.load(Relaxed) > 24 * 3_600_000 {
             look(&app).await;
         }
         let found = app.updates.found.lock().unwrap().as_ref().map(|r| r.version.to_string());
         if auto(&app) && !app.hub.playing() && found != app.db.setting("update_failed") {
             begin(app.clone());
         }
-        tokio::time::sleep(Duration::from_secs(15 * 60)).await;
+        tokio::time::sleep(Duration::from_secs(5 * 60)).await;
     }
 }
 

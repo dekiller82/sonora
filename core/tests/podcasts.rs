@@ -22,6 +22,17 @@ impl Drop for Host {
     }
 }
 
+/// Below the range that the system hands out by itself, so no connection of another test can be on it.
+fn free_port() -> u16 {
+    static NEXT: std::sync::LazyLock<std::sync::atomic::AtomicU16> = std::sync::LazyLock::new(|| std::sync::atomic::AtomicU16::new((std::process::id() % 10_000) as u16));
+    loop {
+        let p = 20_000 + NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % 12_000;
+        if std::net::TcpListener::bind(("127.0.0.1", p)).is_ok() {
+            return p;
+        }
+    }
+}
+
 fn target_dir() -> PathBuf {
     let mut p = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../target/debug/sonora-server");
     p.set_extension(std::env::consts::EXE_EXTENSION);
@@ -39,7 +50,7 @@ fn spawn(dir: &Path, port: u16) -> Child {
 async fn host(name: &str) -> Host {
     let dir = std::env::temp_dir().join(format!("sonora-test-{name}-{}", sonora_core::random_id()));
     std::fs::create_dir_all(&dir).unwrap();
-    let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let port = free_port();
     let h = Host { proc: spawn(&dir, port), base: format!("http://127.0.0.1:{port}"), dir };
     until("the server to start", async || reqwest_get(&h.base).await).await;
     h
@@ -156,12 +167,17 @@ async fn admin(app: &Sonora, body: Value) {
     app.servers()[0].request("PUT".parse().unwrap(), "/admin/podcasts", Some(body)).await.unwrap();
 }
 
+async fn sign_in(app: &Arc<Sonora>, address: &str) -> anyhow::Result<()> {
+    let i = app.server_info(address).await?;
+    app.add_server(address, &i.pin, "eren", "correct horse").await
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn follow_listen_and_keep_up() {
     let (h, web) = (host("pod").await, Web::start().await);
     let ((phone, d1), (desktop, d2)) = (app("phone"), app("desktop"));
-    phone.add_server(&h.base, "eren", "correct horse").await.unwrap();
-    desktop.add_server(&h.base, "eren", "correct horse").await.unwrap();
+    sign_in(&phone, &h.base).await.unwrap();
+    sign_in(&desktop, &h.base).await.unwrap();
     until("both online", async || [&phone, &desktop].iter().all(|a| a.servers()[0].problem.read().unwrap().is_empty())).await;
     let url = format!("{}/feed.xml", web.base);
 
@@ -220,7 +236,7 @@ async fn follow_listen_and_keep_up() {
 async fn plays_while_arriving_and_fetches_once() {
     let (h, web) = (host("arrive").await, Web::start().await);
     let (a, dir) = app("phone");
-    a.add_server(&h.base, "eren", "correct horse").await.unwrap();
+    sign_in(&a, &h.base).await.unwrap();
     until("online", async || a.servers()[0].problem.read().unwrap().is_empty()).await;
     admin(&a, json!({"homeNetwork": true})).await;
     a.open_show(&format!("{}/feed.xml", web.base)).await.unwrap();
