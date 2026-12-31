@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
 
+import '../layout.dart';
 import '../src/rust/api/app.dart' as core;
 import '../src/rust/api/app.dart' show Picture, ServerView, SongView;
 import '../src/rust/api/podcasts.dart' show EpisodeList;
@@ -10,6 +11,8 @@ import '../state.dart';
 import '../theme.dart';
 import '../widgets/artwork.dart';
 import '../widgets/common.dart';
+import '../widgets/sideways.dart';
+import '../widgets/sort.dart';
 import 'artist.dart';
 import 'collection.dart';
 import 'podcasts.dart';
@@ -23,7 +26,8 @@ class FilterRow extends StatelessWidget {
   @override
   Widget build(BuildContext context) => ListenableBuilder(
     listenable: store,
-    builder: (_, _) => SingleChildScrollView(
+    builder: (_, _) => Sideways(builder: (c) => SingleChildScrollView(
+      controller: c,
       scrollDirection: Axis.horizontal,
       padding: padding,
       child: Row(
@@ -44,7 +48,7 @@ class FilterRow extends StatelessWidget {
               ),
         ],
       ),
-    ),
+    )),
   );
 }
 
@@ -82,13 +86,14 @@ class Shelf extends StatelessWidget {
         ShelfTitle(title, onAll: all == null ? null : () => openPage(GridPage(title, all!))),
         SizedBox(
           height: phone ? 200 : 248,
-          child: ListView.separated(
+          child: Sideways(chips: false, builder: (c) => ListView.separated(
+            controller: c,
             scrollDirection: Axis.horizontal,
             padding: EdgeInsets.symmetric(horizontal: phone ? 16 : 12),
             itemCount: cards.length,
             separatorBuilder: (_, _) => SizedBox(width: phone ? 16 : 0),
             itemBuilder: (_, i) => SizedBox(width: phone ? 152 : 196, child: cards[i]),
-          ),
+          )),
         ),
       ],
     );
@@ -430,17 +435,30 @@ class SearchField extends StatelessWidget {
 
 enum LibraryKind { playlists, albums, artists, podcasts, songs }
 
+enum LibrarySort { recent, name, creator }
+
+/// Kept here because the page is made again each time its tab opens.
+final _librarySort = ValueNotifier((LibrarySort.recent, false));
+
+List<SortOption<LibrarySort>> _librarySorts(LibraryKind? kind) => [
+  SortOption.date(LibrarySort.recent, switch (kind) { LibraryKind.playlists => 'Recently changed', LibraryKind.podcasts => 'Latest episode', _ => 'Recently added' }),
+  const SortOption.text(LibrarySort.name, 'Alphabetical'),
+  if (kind != LibraryKind.artists) SortOption.text(LibrarySort.creator, kind == LibraryKind.albums || kind == LibraryKind.songs ? 'Artist' : 'Creator'),
+];
+
 /// The library list: the left panel on desktop and a tab on phones.
 class LibraryView extends StatefulWidget {
-  const LibraryView({super.key, this.compact = false});
+  const LibraryView({super.key, this.compact = false, this.rail = false});
   final bool compact;
+
+  /// Shows only the covers.
+  final bool rail;
   @override
   State<LibraryView> createState() => _LibraryViewState();
 }
 
 class _LibraryViewState extends State<LibraryView> {
   LibraryKind? _kind;
-  bool _newest = true;
 
   @override
   Widget build(BuildContext context) => Material(
@@ -448,31 +466,68 @@ class _LibraryViewState extends State<LibraryView> {
     child: SafeArea(
       bottom: false,
       child: ListenableBuilder(
-        listenable: Listenable.merge([store, podcasts]),
+        listenable: Listenable.merge([store, podcasts, _librarySort]),
         builder: (context, _) {
-          final songs = store.songs.toList();
-          final albums = store.albums.toList();
-          if (_newest) {
-            songs.sort((a, b) => b.added.compareTo(a.added));
-            albums.sort((a, b) => b.added.compareTo(a.added));
-          } else {
-            songs.sort((a, b) => a.title.toLowerCase().compareTo(b.title.toLowerCase()));
+          final k = _kind, sorts = _librarySorts(k);
+          var (sort, backward) = _librarySort.value;
+          if (!sorts.any((o) => o.value == sort)) (sort, backward) = (sorts.first.value, false);
+
+          List<T> sorted<T>(Iterable<T> list, String Function(T) name, String Function(T) creator, int Function(T) date) {
+            final keyed = [for (final x in list) (x, name(x).toLowerCase(), creator(x).toLowerCase(), date(x))];
+            final way = backward ? -1 : 1;
+            keyed.sort((a, b) {
+              final c = switch (sort) { LibrarySort.recent => b.$4.compareTo(a.$4), LibrarySort.name => a.$2.compareTo(b.$2), LibrarySort.creator => a.$3.compareTo(b.$3) };
+              return c != 0 ? c * way : a.$2.compareTo(b.$2);
+            });
+            return [for (final x in keyed) x.$1];
           }
-          final k = _kind;
+
+          final songs = k == LibraryKind.songs ? sorted(store.songs, (s) => s.title, (s) => s.artist, (s) => s.added) : const <SongView>[];
+          // Name, creator, date and row. Playlists arrive with the last changed one first.
+          final playlists = [
+            for (final (i, p) in store.playlists.indexed)
+              (p.name, p.owner, -i, () => _row(p.songs.map((k) => store.byKey[k]).nonNulls.where((s) => s.art.isNotEmpty).firstOrNull?.picture, p.name, 'Playlist • ${p.owner}', () => openPage(CollectionPage.playlist(p.id)), Icons.queue_music_rounded)),
+          ];
+          final albums = [
+            for (final a in store.albums) (a.title, a.artist, a.added, () => _row(a.cover.picture, a.title, '${store.audiobooks ? 'Audiobook' : 'Album'} • ${a.artist}', () => openAlbum(a.key), Icons.album_rounded)),
+          ];
+          final artists = [
+            for (final a in store.artists)
+              (a.name, a.name, a.albums.fold(0, (m, x) => x.added > m ? x.added : m), () => _row(a.picture ?? a.albums.first.cover.picture, a.name, 'Artist', () => openPage(ArtistPage(a.key)), Icons.person_rounded, round: true)),
+          ];
+          final shows = [
+            for (final s in podcasts.followed) (s.title, s.author, s.latest.toInt(), () => _row(s.picture, s.title, 'Podcast • ${s.author}', () => openPage(ShowPage(s.id)), Icons.podcasts_rounded)),
+          ];
+          // Their dates mean different things, so by date each kind stays together. By name they mix.
+          final groups = switch (k) {
+            LibraryKind.playlists => [playlists],
+            LibraryKind.albums => [albums],
+            LibraryKind.artists => [artists],
+            LibraryKind.podcasts => [shows],
+            LibraryKind.songs => const <Never>[],
+            null => sort == LibrarySort.recent ? [playlists, albums, shows] : [[...playlists, ...albums, ...shows]],
+          };
           final rows = <Widget Function()>[
-            if (k == null || k == LibraryKind.playlists) ...[
+            if (k == null || k == LibraryKind.playlists)
               () => _row(null, 'Liked Songs', 'Playlist • ${count(store.likedSongs.length, 'song')}', () => openPage(const CollectionPage.liked()), Icons.favorite_rounded),
-              for (final p in store.playlists)
-                () => _row(p.songs.map((k) => store.byKey[k]).nonNulls.where((s) => s.art.isNotEmpty).firstOrNull?.picture, p.name, 'Playlist • ${p.owner}', () => openPage(CollectionPage.playlist(p.id)), Icons.queue_music_rounded),
-            ],
-            if (k == null || k == LibraryKind.albums) for (final a in albums) () => _row(a.cover.picture, a.title, '${store.audiobooks ? 'Audiobook' : 'Album'} • ${a.artist}', () => openAlbum(a.key), Icons.album_rounded),
-            if (k == LibraryKind.artists) for (final a in store.artists) () => _row(a.picture ?? a.albums.first.cover.picture, a.name, 'Artist', () => openPage(ArtistPage(a.key)), Icons.person_rounded, round: true),
             if (k == LibraryKind.podcasts || (k == null && podcasts.saved.isNotEmpty))
               () => _row(null, 'Your Episodes', count(podcasts.saved.length, 'saved episode'), () => openPage(const EpisodeListPage(EpisodeList.saved)), Icons.bookmark_rounded),
-            if (k == null || k == LibraryKind.podcasts) for (final s in podcasts.followed) () => _row(s.picture, s.title, 'Podcast • ${s.author}', () => openPage(ShowPage(s.id)), Icons.podcasts_rounded),
+            for (final g in groups) for (final r in sorted(g, (r) => r.$1, (r) => r.$2, (r) => r.$3)) r.$4,
             if (k == LibraryKind.podcasts) () => _row(null, 'Find podcasts', 'Search or paste a feed address', () => openPage(const PodcastsPage()), Icons.add_rounded),
             if (k == LibraryKind.songs) for (final (i, s) in songs.indexed) () => widget.compact ? _row(s.picture, s.title, s.artist, () => store.playSongs(songs, index: i, from: 'Library'), Icons.music_note_rounded) : SongRow(song: s, onPlay: () => store.playSongs(songs, index: i, from: 'Library')),
           ];
+          final list = Expanded(
+            // A new order starts at the top.
+            child: ListView.builder(key: ValueKey((k, sort, backward)), padding: EdgeInsets.symmetric(horizontal: widget.rail ? 4 : (widget.compact ? 8 : 0)), itemExtent: 64, itemCount: rows.length, itemBuilder: (_, i) => rows[i]()),
+          );
+          if (widget.rail) {
+            return Column(
+              children: [
+                Padding(padding: const EdgeInsets.symmetric(vertical: 12), child: IconButton(tooltip: 'Expand Your Library', onPressed: layout.toggle, icon: const Icon(Icons.library_music_outlined))),
+                list,
+              ],
+            );
+          }
           return Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
@@ -481,7 +536,7 @@ class _LibraryViewState extends State<LibraryView> {
                 child: Row(
                   children: [
                     Expanded(child: Text('Your Library', style: TextStyle(fontSize: widget.compact ? 16 : 24, fontWeight: FontWeight.w700))),
-                    IconButton(tooltip: _newest ? 'Sorted by newest' : 'Sorted by name', onPressed: () => setState(() => _newest = !_newest), icon: Icon(_newest ? Icons.schedule_rounded : Icons.sort_by_alpha_rounded, size: 20)),
+                    if (widget.compact) IconButton(tooltip: 'Collapse Your Library', onPressed: layout.toggle, icon: const Icon(Icons.keyboard_double_arrow_left_rounded, size: 20)),
                     IconButton(
                       tooltip: 'New playlist',
                       onPressed: () async {
@@ -493,7 +548,8 @@ class _LibraryViewState extends State<LibraryView> {
                   ],
                 ),
               ),
-              SingleChildScrollView(
+              Sideways(builder: (c) => SingleChildScrollView(
+                controller: c,
                 scrollDirection: Axis.horizontal,
                 padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
                 child: Row(
@@ -503,9 +559,13 @@ class _LibraryViewState extends State<LibraryView> {
                       FilterPill(name, on: k == kind, onTap: () => setState(() => _kind = k == kind ? null : kind)),
                   ],
                 ),
+              )),
+              if (!widget.compact) const FilterRow(padding: EdgeInsets.symmetric(horizontal: 16)),
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 8),
+                child: SortButton(options: sorts, value: sort, backward: backward, onChanged: (s, b) => _librarySort.value = (s, b)),
               ),
-              if (!widget.compact) const Padding(padding: EdgeInsets.only(bottom: 8), child: FilterRow(padding: EdgeInsets.symmetric(horizontal: 16))),
-              Expanded(child: ListView.builder(padding: EdgeInsets.symmetric(horizontal: widget.compact ? 8 : 0), itemExtent: 64, itemCount: rows.length, itemBuilder: (_, i) => rows[i]())),
+              list,
             ],
           );
         },
@@ -513,7 +573,12 @@ class _LibraryViewState extends State<LibraryView> {
     ),
   );
 
-  Widget _row(Picture? cover, String title, String subtitle, VoidCallback open, IconData icon, {bool round = false}) => InkWell(
+  Widget _row(Picture? cover, String title, String subtitle, VoidCallback open, IconData icon, {bool round = false}) => widget.rail
+      ? Tooltip(
+          message: '$title\n$subtitle',
+          child: InkWell(borderRadius: BorderRadius.circular(6), onTap: open, child: Center(child: Cover(cover, size: 48, round: round, icon: icon))),
+        )
+      : InkWell(
     borderRadius: BorderRadius.circular(6),
     onTap: open,
     child: Padding(

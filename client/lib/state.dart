@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:path_provider/path_provider.dart';
 
+import 'layout.dart';
 import 'media_session.dart' show setSpeakerLock;
 import 'src/rust/api/app.dart' as core;
 import 'src/rust/api/app.dart';
@@ -70,6 +71,7 @@ class Store extends ChangeNotifier {
   Future<void> open() async {
     final dir = Platform.environment['SONORA_DATA'] ?? '${(await getApplicationSupportDirectory()).path}/sonora';
     await Directory(dir).create(recursive: true);
+    await layout.open(dir);
     await core.openApp(
       dir: dir,
       deviceName: Platform.isAndroid ? 'Phone' : Platform.localHostname,
