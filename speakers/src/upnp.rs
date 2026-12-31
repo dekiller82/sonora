@@ -485,8 +485,9 @@ impl Driver {
     }
 
     async fn poll(&mut self) -> Result<()> {
-        let state = self.dev.transport("GetTransportInfo", &[]).await?.remove("CurrentTransportState").unwrap_or_default();
+        // In this order. A song that ends in between would otherwise seem to play from the start again, and then to be stopped.
         let info = self.dev.transport("GetPositionInfo", &[]).await?;
+        let state = self.dev.transport("GetTransportInfo", &[]).await?.remove("CurrentTransportState").unwrap_or_default();
         let get = |k: &str| info.get(k).map_or("", |s| s.as_str());
         let Some(now) = &self.now else { return Ok(()) };
         let id = now.media.id;
