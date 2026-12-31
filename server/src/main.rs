@@ -148,6 +148,7 @@ async fn serve() -> Result<bool> {
         app.db.set_setting("server_id", &random_hex(8))?;
     }
     let scanner = app.clone();
+    scan::drop_old_waves(&app)?;
     std::thread::Builder::new().name("scanner".into()).spawn(move || scan::run(scanner, scan_rx))?;
     tokio::spawn(lookup::run(app.clone()));
     tokio::spawn(podcasts::run(app.clone()));

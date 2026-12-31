@@ -378,6 +378,24 @@ pub fn track_path(app: &App, id: &str) -> Result<Option<(PathBuf, i64, i64)>> {
 }
 
 pub const WAVE_POINTS: usize = 1000;
+/// Raise this when `measure` draws songs differently. Servers then measure everything again, and apps
+/// replace what they keep once `WAVE_VERSION` in the core is raised too.
+pub const WAVE_VERSION: u32 = 3;
+
+/// Forgets waveforms that an earlier version made.
+pub fn drop_old_waves(app: &App) -> Result<()> {
+    let version = WAVE_VERSION.to_string();
+    if app.db.setting("wave_version").as_deref() == Some(&version) {
+        return Ok(());
+    }
+    app.db.lock().execute("DELETE FROM waves", [])?;
+    for f in std::fs::read_dir(app.dir.join("podcasts")).into_iter().flatten().flatten() {
+        if f.path().extension().is_some_and(|e| e.to_string_lossy().starts_with("wave")) {
+            std::fs::remove_file(f.path())?;
+        }
+    }
+    app.db.set_setting("wave_version", &version)
+}
 
 /// Returns the stored waveform of a track, making it on first use. Blocking.
 pub fn waveform(app: &App, id: &str) -> Result<Vec<u8>> {
@@ -421,11 +439,10 @@ pub fn measure(path: &Path, duration_ms: i64) -> Result<(Vec<u8>, Option<f64>, f
     let mut dec = sonora_media::Decoder::open(Box::new(std::fs::File::open(path)?), &ext)?;
     let total = (duration_ms.max(1) as f64 / 1000.0 * dec.rate as f64).max(1.0);
     let channels = dec.channels.max(1);
-    // Energy and number of samples of each slice, without the deep bass. Bass holds most of the energy
-    // and hardly changes, so it would hide the shape of the song.
-    let mut slices = vec![(0f64, 0u64); WAVE_POINTS];
-    let mut bass = vec![0f32; channels];
-    let follow = 1.0 - (-std::f32::consts::TAU * 150.0 / dec.rate as f32).exp();
+    // Energy of each band and number of samples, for each slice.
+    let mut slices = vec![([0f64; BANDS], 0u64); WAVE_POINTS];
+    let follow = SPLITS.map(|hz| 1.0 - (-std::f32::consts::TAU * hz / dec.rate as f32).exp());
+    let mut lows = vec![[(0f32, 0f32); SPLITS.len()]; channels];
     let mut top = 1e-6f32;
     let mut frame = 0u64;
     let mut meter = ebur128::EbuR128::new(channels as u32, dec.rate, ebur128::Mode::I)?;
@@ -433,14 +450,20 @@ pub fn measure(path: &Path, duration_ms: i64) -> Result<(Vec<u8>, Option<f64>, f
         meter.add_frames_f32(block)?;
         for s in block.chunks_exact(channels) {
             let i = ((frame as f64 * WAVE_POINTS as f64 / total) as usize).min(WAVE_POINTS - 1);
-            let mut energy = 0f32;
-            for (v, low) in s.iter().zip(&mut bass) {
+            let (energy, samples) = &mut slices[i];
+            for (v, lows) in s.iter().zip(&mut lows) {
                 top = top.max(v.abs());
-                *low += (v - *low) * follow;
-                energy += (v - *low) * (v - *low);
+                let v = v + 1e-15; // Numbers that fade towards zero are very slow to calculate with.
+                let mut below = 0.0;
+                for (k, (a, b)) in lows.iter_mut().enumerate() {
+                    *a += (v - *a) * follow[k];
+                    *b += (*a - *b) * follow[k];
+                    energy[k] += ((*b - below) * (*b - below)) as f64;
+                    below = *b;
+                }
+                energy[BANDS - 1] += ((v - below) * (v - below)) as f64;
             }
-            slices[i].0 += energy as f64;
-            slices[i].1 += channels as u64;
+            *samples += channels as u64;
             frame += 1;
         }
     }
@@ -448,8 +471,30 @@ pub fn measure(path: &Path, duration_ms: i64) -> Result<(Vec<u8>, Option<f64>, f
         bail!("no audio decoded");
     }
     let loudness = meter.loudness_global().ok().filter(|l| l.is_finite());
-    let levels: Vec<f64> = slices.iter().map(|(e, n)| (e / (*n).max(1) as f64).sqrt()).collect();
-    Ok((shape(&levels), loudness, top as f64))
+    let levels: Vec<f64> = slices
+        .iter()
+        .map(|(e, n)| e.iter().zip(WEIGHTS).map(|(e, w)| w * (e / (*n).max(1) as f64).sqrt()).sum())
+        .collect();
+    let second = (1000.0 * WAVE_POINTS as f64 / duration_ms.max(1) as f64).round() as usize;
+    Ok((shape(&hold(&levels, second.min(5))), loudness, top as f64))
+}
+
+/// A band counts by its own level, so a part where everything plays, such as a drop, comes out above a
+/// build-up that is equally loud but has no bass. Bass and treble count more, because they are what is
+/// missing from such parts.
+const SPLITS: [f32; 4] = [100.0, 300.0, 1000.0, 4000.0];
+const BANDS: usize = SPLITS.len() + 1;
+const WEIGHTS: [f64; BANDS] = [2.0, 1.2, 1.0, 1.2, 1.5];
+
+/// Leans towards the loudest levels within `near` slices, so that the gaps between the hits of a hard
+/// beat do not make it lower than one long note.
+fn hold(levels: &[f64], near: usize) -> Vec<f64> {
+    (0..levels.len())
+        .map(|i| {
+            let around = &levels[i.saturating_sub(near)..(i + near + 1).min(levels.len())];
+            (around.iter().map(|l| l.powi(4)).sum::<f64>() / around.len() as f64).powf(0.25)
+        })
+        .collect()
 }
 
 /// Scales levels to 0..255. Modern music is about equally loud all the way through, so its small
@@ -463,8 +508,10 @@ fn shape(levels: &[f64]) -> Vec<u8> {
         return vec![0; levels.len()];
     }
     let heard = &sorted[sorted.partition_point(|l| *l < top * 0.05)..];
-    let middle = (heard[heard.len() / 2] / top).min(0.999);
-    let stretch = (0.5f64.ln() / middle.ln()).clamp(1.0, 4.0);
+    // How much to stretch until the level at that place of the sorted ones has this height. Songs with a
+    // quiet part have contrast already, and stretching those would make the quiet part vanish.
+    let until = |place: usize, height: f64| height.ln() / (heard[place] / top).min(0.999).ln();
+    let stretch = until(heard.len() / 2, 0.5).min(until(heard.len() / 4, 0.3)).clamp(1.0, 4.0);
     levels.iter().map(|l| ((l / top).min(1.0).powf(stretch) * 255.0).round() as u8).collect()
 }
 
@@ -544,6 +591,31 @@ mod tests {
         assert_eq!(number("4/12"), 4);
         assert_eq!(year("2004-05-01"), 2004);
         assert_eq!(year(""), 0);
+    }
+
+    #[test]
+    fn a_drop_stands_above_the_build_up() {
+        // A long loud note, and then bass, drums and treble with gaps in between at the same average level.
+        let rate = 44100;
+        let file = std::env::temp_dir().join(format!("sonora-drop-{}.wav", crate::random_hex(8)));
+        let samples: Vec<i16> = (0..rate * 60)
+            .map(|i| {
+                let t = i as f32 / rate as f32;
+                let tone = |hz: f32| (std::f32::consts::TAU * hz * t).sin();
+                let on = if t % 0.5 < 0.3 { 1.0 } else { 0.0 };
+                let v = if t < 30.0 { 0.5 * tone(600.0) } else { on * (0.5 * tone(50.0) + 0.25 * tone(600.0) + 0.15 * tone(8000.0)) };
+                (v * 30000.0) as i16
+            })
+            .collect();
+        let bytes = samples.len() as u32 * 2;
+        let mut wav = [b"RIFF" as &[u8], &(36 + bytes).to_le_bytes(), b"WAVEfmt ", &16u32.to_le_bytes(), &1u16.to_le_bytes(), &1u16.to_le_bytes()].concat();
+        wav.extend([&(rate as u32).to_le_bytes() as &[u8], &(rate as u32 * 2).to_le_bytes(), &2u16.to_le_bytes(), &16u16.to_le_bytes(), b"data", &bytes.to_le_bytes()].concat());
+        wav.extend(samples.iter().flat_map(|s| s.to_le_bytes()));
+        std::fs::write(&file, wav).unwrap();
+        let w = measure(&file, 60_000).unwrap().0;
+        std::fs::remove_file(file).unwrap();
+        let average = |r: std::ops::Range<usize>| w[r.clone()].iter().map(|v| *v as usize).sum::<usize>() / r.len();
+        assert!(average(550..950) > average(50..450) * 5 / 4, "{} {}", average(550..950), average(50..450));
     }
 
     #[test]

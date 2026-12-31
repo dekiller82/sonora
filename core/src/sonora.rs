@@ -809,28 +809,29 @@ impl Sonora {
         self.cached(&format!("{art}-{size}"), server, &format!("/art/{art}?size={size}")).await
     }
 
-    /// Older servers send waveforms that look like solid blocks. Those are used only until better ones come.
+    /// Older servers send waveforms of an earlier version. Those are used only until better ones come.
     pub(crate) async fn wave(&self, name: &str, c: &Source) -> Result<Vec<u8>> {
         let cache = self.dir.join("cache");
-        let (file, old) = (cache.join(format!("{name}.wave2")), cache.join(format!("{name}.wave")));
+        let file = cache.join(format!("{name}.wave{WAVE_VERSION}"));
+        let old = OLD_WAVES.map(|e| cache.join(format!("{name}.{e}")));
         if let Ok(b) = tokio::fs::read(&file).await {
             return Ok(b);
         }
         let fetch = async {
             let r = self.server(&c.server)?.request(Method::GET, &format!("/tracks/{}/waveform", c.track.id), None).await?;
-            let new = r.headers().contains_key("x-waveform");
+            let new = r.headers().get("x-waveform").and_then(|v| v.to_str().ok()?.parse().ok()).is_some_and(|v: u32| v >= WAVE_VERSION);
             Ok::<_, anyhow::Error>((r.bytes().await?.to_vec(), new))
         };
         match fetch.await {
             Ok((b, new)) => {
-                if let Err(e) = write_atomic(if new { &file } else { &old }, &b) {
+                if let Err(e) = write_atomic(if new { &file } else { &old[0] }, &b) {
                     tracing::warn!("cannot cache {name}: {e}");
                 } else if new {
-                    let _ = tokio::fs::remove_file(&old).await;
+                    old.iter().for_each(|f| drop(std::fs::remove_file(f)));
                 }
                 Ok(b)
             }
-            Err(e) => tokio::fs::read(&old).await.map_err(|_| e),
+            Err(e) => old.iter().rev().find_map(|f| std::fs::read(f).ok()).ok_or(e),
         }
     }
 
@@ -1330,6 +1331,10 @@ async fn report_state(app: Weak<Sonora>) {
     }
 }
 
+/// The waveforms this app wants, as in the server's scan.rs, and the endings of earlier ones in the cache.
+const WAVE_VERSION: u32 = 3;
+const OLD_WAVES: [&str; 2] = ["wave", "wave2"];
+
 /// Replaces old waveforms of downloaded songs, because they may be played without a server next time.
 async fn renew_waves(app: Weak<Sonora>, server: String) {
     let ids: Vec<String> = match app.upgrade() {
@@ -1341,9 +1346,9 @@ async fn renew_waves(app: Weak<Sonora>, server: String) {
         let Some(song) = a.song_by_id(&server, &id) else { continue };
         let Some(c) = song.sources.iter().find(|c| c.server == server && c.track.id == id) else { continue };
         let name = format!("{}-{}", c.track.id, c.track.size);
-        let old = a.dir.join("cache").join(format!("{name}.wave"));
+        let old = || OLD_WAVES.iter().any(|e| a.dir.join("cache").join(format!("{name}.{e}")).exists());
         // Still there afterwards: this server is older or went away.
-        if old.exists() && (a.wave(&name, c).await.is_err() || old.exists()) {
+        if old() && (a.wave(&name, c).await.is_err() || old()) {
             return;
         }
     }
