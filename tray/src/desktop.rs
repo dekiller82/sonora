@@ -156,8 +156,8 @@ fn start(args: Args) -> Result<()> {
     // Before anything else, or Windows keeps showing the icon of a program that is gone.
     drop(tray);
     match result {
-        Ok(true) => Err(update::restart()),
-        Ok(false) if start_over => Err(update::start_over()),
+        Ok(true) => Err(update::restart(true)),
+        Ok(false) if start_over => Err(update::restart(false)),
         Ok(false) => Ok(()),
         Err(_) if !update::just_updated() && another(args.listen) => {
             open_page(args.listen.port());

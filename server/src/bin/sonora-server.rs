@@ -28,7 +28,7 @@ fn main() -> Result<()> {
         }
     });
     match result {
-        Ok(true) => Err(update::restart()),
+        Ok(true) => Err(update::restart(true)),
         Ok(false) => Ok(()),
         Err(e) => {
             let e = update::roll_back(e);

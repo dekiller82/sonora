@@ -223,18 +223,10 @@ fn start_again(exe: &Path, env: Option<(&str, &std::ffi::OsStr)>) -> anyhow::Err
     }
 }
 
-/// Call when the old server has let go of its port.
-pub fn restart() -> anyhow::Error {
+/// Call when the old server has let go of its port. `updated` says whether a new version is in place.
+pub fn restart(updated: bool) -> anyhow::Error {
     match exe() {
-        Ok(e) => start_again(e, Some((UPDATED, e.as_os_str()))),
-        Err(e) => e,
-    }
-}
-
-/// The same version once more, for example with another data folder.
-pub fn start_over() -> anyhow::Error {
-    match exe() {
-        Ok(e) => start_again(e, None),
+        Ok(e) => start_again(e, updated.then(|| (UPDATED, e.as_os_str()))),
         Err(e) => e,
     }
 }
