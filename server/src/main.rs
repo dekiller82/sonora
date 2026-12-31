@@ -1,5 +1,6 @@
 mod api;
 mod away;
+mod calm;
 mod db;
 mod door;
 mod feed;
@@ -29,6 +30,7 @@ pub struct App {
     pub scan_tx: Sender<scan::Msg>,
     pub scan_status: Mutex<scan::Status>,
     pub wave_lock: Mutex<()>,
+    pub measuring: scan::Measuring,
     pub small_turn: tokio::sync::Mutex<()>,
     pub link_key: [u8; 32],
     pub identity: sonora_trust::Identity,
@@ -65,6 +67,7 @@ impl App {
             scan_tx,
             scan_status: Default::default(),
             wave_lock: Default::default(),
+            measuring: Default::default(),
             small_turn: Default::default(),
             logins: Default::default(),
             updates: Default::default(),
