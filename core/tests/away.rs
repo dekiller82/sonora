@@ -106,11 +106,14 @@ async fn run() {
     until("the address to keep", async || read().is_array()).await;
     let before = read();
 
-    // The server starts again and has another port then, so what the app keeps is wrong.
+    // The server starts again and is still at the same place, so the app finds it there.
     server.0.kill().unwrap();
     server.0.wait().unwrap();
     server.0 = start(&dir, port());
-    until("the way back after a restart", async || read() != before && ask(&phone, "GET", "/me", None).await.is_ok()).await;
+    let restarted = Instant::now();
+    until("the way back after a restart", async || ask(&phone, "GET", "/me", None).await.is_ok()).await;
+    println!("back after {:?}, of which 9 s are the delay for tests", restarted.elapsed());
+    assert_eq!(read(), before);
 
     // From elsewhere a password does nothing, and neither does a token on another device's connection.
     let s = phone.servers()[0].clone();

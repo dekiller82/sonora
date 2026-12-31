@@ -88,6 +88,13 @@ impl Identity {
         }
     }
 
+    /// A secret for one purpose that stays the same for as long as the key does.
+    pub fn secret(&self, purpose: &str) -> [u8; 32] {
+        let mut c = ring::digest::Context::new(&ring::digest::SHA256);
+        [b"sonora secret for ", purpose.as_bytes(), b"\0", &self.key].iter().for_each(|p| c.update(p));
+        c.finish().as_ref().try_into().expect("32 bytes")
+    }
+
     pub fn pin(&self) -> Pin {
         Pin::of(&self.cert)
     }

@@ -15,7 +15,7 @@ mod pace;
 mod socket;
 
 pub use crypto::Door;
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, anyhow, bail, ensure};
 use mainline::{Dht, async_dht::AsyncDht};
 pub use note::Spot;
 pub use quinn;
@@ -26,11 +26,13 @@ use socket::Socket;
 use sonora_trust::{Identity, Pin};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::net::{SocketAddr, SocketAddrV4};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+use tokio::sync::{OnceCell, mpsc};
 use tokio::task::JoinSet;
 
-const POLL: Duration = Duration::from_secs(3);
+/// How often the server looks for notes from apps. Always with the same nodes, so a pause would hide it from nobody.
+const POLL: Duration = Duration::from_secs(2);
 /// The network forgets notes after about two hours.
 const REPEAT: Duration = Duration::from_secs(30 * 60);
 /// How often to look for nodes that came closer to the notes from apps, and how soon when some stopped answering. An app
@@ -38,11 +40,11 @@ const REPEAT: Duration = Duration::from_secs(30 * 60);
 const FOLLOW: Duration = Duration::from_secs(2 * 60 * 60);
 const REPLACE: Duration = Duration::from_secs(2 * 60);
 /// So many of the nodes have to answer.
-const ENOUGH: usize = 10;
+const ENOUGH: usize = 8;
 /// How often to search for those nodes all over again, in case the known ones lost touch with the rest.
 const SEARCH: Duration = Duration::from_secs(6 * 60 * 60);
-/// How long an app tries what it remembers before it looks for a note as well.
-const REMEMBERED: Duration = Duration::from_secs(5);
+/// How long an app tries what it remembers before it joins the public network and looks for a note as well.
+const REMEMBERED: Duration = Duration::from_secs(3);
 
 fn public(a: SocketAddr) -> bool {
     matches!(a.ip(), std::net::IpAddr::V4(v) if !v.is_private())
@@ -63,8 +65,16 @@ fn agreed(seen: &[SocketAddrV4]) -> (Option<SocketAddrV4>, bool) {
     (Some(*best), votes(&|b| b == best) == 1 && votes(&|b| b.ip() == best.ip()) > 1)
 }
 
+/// What a server keeps, so that apps find it at the same place after it starts again.
+#[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Last {
+    port: u16,
+    here: Spot,
+}
+
 pub struct Peer {
     pub endpoint: Endpoint,
+    last: Option<Last>,
     socket: Arc<Socket>,
     bootstrap: Vec<String>,
 }
@@ -85,6 +95,8 @@ pub trait Host: Send {
     fn guests(&mut self) -> Guests;
     /// Whether everyone can find the server, and where it is, for the apps to remember.
     fn status(&mut self, ready: bool, here: Option<&Spot>);
+    /// What to give to [`Peer::new`] the next time.
+    fn keep(&mut self, last: Last);
     /// A device came with something else than it said it remembers.
     fn forgot(&mut self, door: Door);
 }
@@ -112,7 +124,8 @@ pub struct Steps {
 
 fn quic(server: Option<&Identity>, socket: &Arc<Socket>) -> Result<Endpoint> {
     let config = server.map(crypto::server_config).transpose()?;
-    Ok(Endpoint::new_with_abstract_socket(EndpointConfig::default(), config, socket.clone(), Arc::new(quinn::TokioRuntime))?)
+    let own = server.map_or_else(EndpointConfig::default, crypto::same_after_restart);
+    Ok(Endpoint::new_with_abstract_socket(own, config, socket.clone(), Arc::new(quinn::TokioRuntime))?)
 }
 
 /// Joins the public network until dropped. `start` holds nodes to begin with, or is empty for the well-known ones.
@@ -139,11 +152,12 @@ struct Told {
 }
 
 /// Tells each of these devices where the server is, starting from nodes that may know who keeps its note. Returns who was told.
-async fn tell(socket: Arc<Socket>, bootstrap: Vec<String>, doors: Vec<(Door, Vec<SocketAddrV4>)>, here: Spot) -> Vec<(Door, Told)> {
+async fn tell(socket: Arc<Socket>, bootstrap: Vec<String>, doors: Vec<(Door, Vec<SocketAddrV4>)>, here: Spot, asks: Vec<SocketAddrV4>) -> Vec<(Door, Told)> {
     let told = |nodes| Told { here: here.clone(), at: Instant::now(), nodes };
+    let note = Spot { nodes: asks, ..here.clone() };
     let left = futures_util::stream::iter(doors).map(|(d, nodes)| {
-        let (here, socket) = (&here, &socket);
-        async move { (d, note::leave_from(socket, &nodes, &d.home(), here).await) }
+        let (note, socket) = (&note, &socket);
+        async move { (d, note::leave_from(socket, &nodes, &d.home(), note).await) }
     });
     let (mut done, mut failed) = (vec![], vec![]);
     for (d, r) in left.buffer_unordered(4).collect::<Vec<_>>().await {
@@ -159,7 +173,7 @@ async fn tell(socket: Arc<Socket>, bootstrap: Vec<String>, doors: Vec<(Door, Vec
         let r = async {
             let dht = join(bootstrap).await?;
             for d in failed {
-                note::leave(&dht, &d.home(), &here, 0).await?;
+                note::leave(&dht, &d.home(), &note, 0).await?;
                 done.push((d, told(vec![])));
             }
             anyhow::Ok(())
@@ -173,10 +187,11 @@ async fn tell(socket: Arc<Socket>, bootstrap: Vec<String>, doors: Vec<(Door, Vec
 
 impl Peer {
     /// `bootstrap` holds nodes of the network to start from, or is empty for the well-known ones.
-    pub fn new(server: Option<&Identity>, bootstrap: &[String]) -> Result<Self> {
-        let socket = Socket::bind()?;
+    /// `last` is what the server kept from [`Host::status`].
+    pub fn new(server: Option<&Identity>, bootstrap: &[String], last: Option<Last>) -> Result<Self> {
+        let socket = Socket::bind(last.as_ref().map_or(0, |l| l.port))?;
         let endpoint = quic(server, &socket)?;
-        Ok(Self { endpoint, socket, bootstrap: bootstrap.to_vec() })
+        Ok(Self { endpoint, last, socket, bootstrap: bootstrap.to_vec() })
     }
 
     /// Reads the secret that a new connection shows, and answers with whether it is good.
@@ -223,9 +238,14 @@ impl Peer {
         let mut place = None;
         let mut strict = None;
         let mut old = None::<Spot>;
+        let mut kept = self.last.clone();
         loop {
             let g = host.guests();
             let knock = g.knock.knock(&g.knock);
+            if let Some(l) = kept.as_ref().filter(|l| place.is_none() && l.here.knock == hex::encode(g.knock.0) && !l.here.nodes.is_empty()) {
+                // The nodes from before the restart, so that nobody new sees this server.
+                (nodes, searched, place) = (l.here.nodes.clone(), Some(Instant::now()), Some(g.knock));
+            }
             if place.replace(g.knock) != Some(g.knock) {
                 nodes.clear();
                 search.abort_all();
@@ -233,7 +253,7 @@ impl Peer {
                 searched = None;
             }
             // When these nodes are silent, this device is offline, or they are gone.
-            if search.is_empty() && (nodes.is_empty() || silent >= 3 || searched.is_none_or(|t| t.elapsed() > SEARCH)) {
+            if search.is_empty() && (nodes.is_empty() || silent >= if old.is_none() { 1 } else { 3 } || searched.is_none_or(|t| t.elapsed() > SEARCH)) {
                 let (start, target) = (self.bootstrap.clone(), knock.target());
                 searched = Some(Instant::now());
                 search.spawn(async move { anyhow::Ok(closest(&join(start).await?, target).await) });
@@ -252,12 +272,12 @@ impl Peer {
                     n => nodes = n.iter().map(|n| n.at).collect(),
                 }
             }
-            let r = note::ask(&self.socket, &nodes, &knock, Duration::from_millis(1200)).await;
+            let r = note::ask(&self.socket, &nodes, &knock, Duration::from_millis(1200), Duration::from_millis(300)).await;
             if r.seen.is_empty() {
                 silent += 1;
                 // A moment without answers is common.
                 if silent >= 3 || nodes.is_empty() {
-                    host.status(false, old.as_ref());
+                    host.status(false, old.clone().map(|o| Spot { nodes: nodes.clone(), ..o }).as_ref());
                 }
                 tokio::time::sleep(POLL).await;
                 continue;
@@ -279,13 +299,19 @@ impl Peer {
             let due: Vec<Door> = unaware().filter(|d| told.get(d).is_none_or(|t| t.here != here || t.at.elapsed() > REPEAT)).copied().collect();
             if !due.is_empty() && telling.is_empty() {
                 let start = |d| told.get(d).map(|t| &t.nodes).filter(|n| n.len() >= note::ASK / 2).unwrap_or(&nodes).clone();
-                telling.spawn(tell(self.socket.clone(), self.bootstrap.clone(), due.iter().map(|d| (*d, start(d))).collect(), here.clone()));
+                telling.spawn(tell(self.socket.clone(), self.bootstrap.clone(), due.iter().map(|d| (*d, start(d))).collect(), here.clone(), nodes.clone()));
             }
             // On a quick network this takes less than a second.
             if let Ok(Some(Ok(done))) = tokio::time::timeout(Duration::from_millis(200), telling.join_next()).await {
                 told.extend(done);
             }
-            host.status(unaware().all(|d| told.get(d).is_some_and(|t| t.here == here)), Some(&here));
+            let full = Spot { nodes: nodes.clone(), ..here.clone() };
+            host.status(unaware().all(|d| told.get(d).is_some_and(|t| t.here == here)), Some(&full));
+            let last = Last { port: self.socket.port(), here: full };
+            if kept.as_ref() != Some(&last) {
+                host.keep(last.clone());
+                kept = Some(last);
+            }
             for n in r.notes {
                 if answered.contains(&n) {
                     continue;
@@ -315,19 +341,20 @@ impl Peer {
 
     /// Connects to the server with this door, however long it has been elsewhere. `known` is where the server said it
     /// is, when it could be reached. `step` hears what is going on.
+    ///
+    /// It dials that address at once, and leaves a note with the nodes that the server asks. Only when that fails it
+    /// joins the public network, to look for a note from the server and to leave its own the long way.
     pub async fn connect(&self, door: &Door, pin: Pin, known: Option<Spot>, step: impl Fn(&str) + Sync) -> Result<(Connection, Steps)> {
         let start = Instant::now();
         // The public network is much slower than the one on this computer that tests use.
         if let Some(ms) = std::env::var("SONORA_DHT_DELAY").ok().filter(|_| cfg!(debug_assertions)).and_then(|d| d.parse().ok()) {
             tokio::time::sleep(Duration::from_millis(ms)).await;
         }
-        step(JOINING);
-        let dht = join(self.bootstrap.clone()).await?;
-        let (dht, home) = (&dht, &door.home());
+        let (dht, home) = (&OnceCell::new(), &door.home());
         // The next note that says something new. Notes from before stay in the network for about two hours.
         let find = |tried: Vec<String>, pause| async move {
             loop {
-                if let Some((_, to)) = note::find(dht, home).await && !tried.contains(&to.id()) {
+                if let Ok(dht) = self.joined(dht).await && let Some((_, to)) = note::find(dht, home).await && !tried.contains(&to.id()) {
                     return to;
                 }
                 tokio::time::sleep(Duration::from_secs(pause)).await;
@@ -337,124 +364,40 @@ impl Peer {
         let first = match known {
             Some(k) => k,
             None => {
+                step(JOINING);
+                self.joined(dht).await?;
                 step(LOOKING);
                 tokio::time::timeout(FIND, find(vec![], 1)).await.ok().context("The server left no address in BitTorrent's network. Check that it runs, and that listening away from home is on.")?
             }
         };
+        let (dial, mut to_dial) = mpsc::unbounded_channel();
+        let config = crypto::client_config(pin)?;
+        let steps = Mutex::new(Steps { found_server: start.elapsed(), ..Default::default() });
+        let approach = |to, remembered| self.approach(dht, door, to, remembered, start, &dial, &steps, &step);
         let mut tried = vec![first.id()];
         let mut tries = FuturesUnordered::new();
-        tries.push(self.approach(dht, door, pin, first, remembered, start, &step));
+        tries.push(approach(first, remembered));
+        // Both end with this function.
+        let (mut calls, mut dialled) = (JoinSet::new(), HashSet::new());
         // What is remembered may be out of date, and so may a note. Any of them may work, so an older try goes on.
-        loop {
+        let c = loop {
             let more = async {
                 tokio::time::sleep(REMEMBERED).await;
                 find(tried.clone(), 3).await
             };
             tokio::select! {
-                Some(r) = tries.next() => match r {
-                    Err(_) if !tries.is_empty() => {}
-                    r => return r,
+                Some(Ok(c)) = calls.join_next() => break c,
+                Some(new) = to_dial.recv() => for d in new {
+                    if dialled.insert(d) {
+                        calls.spawn(call(self.endpoint.clone(), self.socket.clone(), config.clone(), d));
+                    }
                 },
+                Some(e) = tries.next() => if tries.is_empty() { return Err(e) },
                 to = more, if tried.len() < 4 => {
                     tried.push(to.id());
-                    tries.push(self.approach(dht, door, pin, to, false, start, &step));
+                    tries.push(approach(to, false));
                 }
             }
-        }
-    }
-
-    /// Tries to get through to where the server may be.
-    #[allow(clippy::too_many_arguments)]
-    async fn approach(&self, dht: &AsyncDht, door: &Door, pin: Pin, to: Spot, remembered: bool, start: Instant, step: &(impl Fn(&str) + Sync)) -> Result<(Connection, Steps)> {
-        let used = to.id();
-        let knock = Door::parse(&to.knock).context("The server's note cannot be read.")?.knock(door);
-        let nodes = closest(dht, knock.target()).await;
-        let (to, strict_server) = (to.at, to.strict);
-        let mut steps = Steps { found_server: start.elapsed(), ..Default::default() };
-        step(ASKING);
-        let mut r = note::Asked::default();
-        for _ in 0..4 {
-            r = note::ask(&self.socket, &nodes, &knock, Duration::from_millis(1500)).await;
-            if !r.seen.is_empty() {
-                break;
-            }
-        }
-        if r.seen.is_empty() {
-            bail!("BitTorrent's network stopped answering. Try again.");
-        }
-        let here = Spot { used, ..self.spot(&r.seen) };
-        tracing::debug!("this device is at {here:?}, the server at {to:?}");
-        (steps.from, steps.to) = (here.at.clone(), to.clone());
-        let socket = self.socket.clone();
-        let targets = to.clone();
-        let mut punch = JoinSet::new(); // ends with this attempt
-        punch.spawn(async move { socket.punch(&targets, 200).await });
-        let config = crypto::client_config(pin)?;
-        let mut tries = JoinSet::new();
-        for a in to.iter().copied().collect::<HashSet<_>>() {
-            let (ep, config, to) = (self.endpoint.clone(), config.clone(), self.socket.mapped(a));
-            tries.spawn(async move {
-                loop {
-                    if let Ok(c) = ep.connect_with(config.clone(), to, "sonora") {
-                        let r = c.await;
-                        tracing::debug!("{to}: {:?}", r.as_ref().map(|_| ()));
-                        match r {
-                            Ok(c) => return c,
-                            // Someone else answers at this address, for example another device with the same home address.
-                            Err(quinn::ConnectionError::TransportError(_)) => std::future::pending().await,
-                            Err(_) => {}
-                        }
-                    }
-                    tokio::time::sleep(Duration::from_millis(200)).await;
-                }
-            });
-        }
-        // The usual way cannot work from behind a strict router, so give the server many ports to find.
-        let door_in = to.iter().copied().find(|a| public(*a));
-        if here.strict && !strict_server && let Some(a) = door_in {
-            let config = config.clone();
-            tries.spawn(async move {
-                loop {
-                    let r = async {
-                        let ep = quic(None, &Socket::over(socket::open_many(a).await?)?)?;
-                        anyhow::Ok(ep.connect_with(config.clone(), a, "sonora")?.await?)
-                    };
-                    match r.await {
-                        Ok(c) => return c,
-                        Err(e) => tracing::debug!("many ports: {e:#}"),
-                    }
-                    tokio::time::sleep(Duration::from_secs(1)).await;
-                }
-            });
-        }
-        let last = r.last;
-        let left = async {
-            // Another app can overwrite the note, so leave it again when nothing happens.
-            let (mut version, mut first) = (last, true);
-            loop {
-                if let Err(e) = note::leave(dht, &knock, &here, version).await {
-                    tracing::debug!("cannot leave a note: {e:#}");
-                }
-                if first {
-                    first = false;
-                    steps.left_note = start.elapsed();
-                    step(OPENING);
-                }
-                tokio::time::sleep(Duration::from_secs(8)).await;
-                version = note::ask(&self.socket, &nodes, &knock, Duration::from_millis(1500)).await.last.max(version) + 1;
-            }
-        };
-        let done = async { tries.join_next().await };
-        let c = tokio::select! {
-            c = done => c,
-            _ = left => None,
-            _ = tokio::time::sleep(OPEN) => None,
-        };
-        drop(punch);
-        let Some(Ok(c)) = c else {
-            let kind = |strict| if strict { "a new port for every connection" } else { "one port" };
-            let found = if remembered { "The server left no new address, and does not answer at the last one. Check that it runs, and that listening away from home is on. If it does," } else { "The server was found, but" };
-            bail!("{found} no direct connection got through. This device's router uses {}, and the server's uses {}.", kind(here.strict), kind(strict_server))
         };
         // The server ends the connection of anyone who cannot show the secret of a device it knows.
         let (mut tx, mut rx) = c.open_bi().await?;
@@ -462,8 +405,140 @@ impl Peer {
         tx.finish()?;
         let ok = tokio::time::timeout(Duration::from_secs(10), rx.read_to_end(1)).await??;
         ensure!(ok == b"y", "The server does not know this device any more. Sign in again.");
+        let mut steps = steps.lock().unwrap().clone();
         steps.connected = start.elapsed();
         Ok((c, steps))
+    }
+
+    async fn joined<'a>(&self, dht: &'a OnceCell<AsyncDht>) -> Result<&'a AsyncDht> {
+        dht.get_or_try_init(|| join(self.bootstrap.clone())).await
+    }
+
+    /// Asks the server to connect, and says what to dial. Returns why it did not work.
+    #[allow(clippy::too_many_arguments)]
+    async fn approach(&self, dht: &OnceCell<AsyncDht>, door: &Door, to: Spot, remembered: bool, start: Instant, dial: &mpsc::UnboundedSender<Vec<Dial>>, steps: &Mutex<Steps>, step: &(impl Fn(&str) + Sync)) -> anyhow::Error {
+        let end = tokio::time::Instant::now() + OPEN;
+        let _ = dial.send(to.at.iter().map(|a| Dial::Usual(*a)).collect());
+        let Some(knock) = Door::parse(&to.knock).map(|k| k.knock(door)) else { return anyhow!("The server's note cannot be read.") };
+        step(ASKING);
+        let tenths = |t: u64| Duration::from_millis(t * 100);
+        let mut nodes = to.nodes.clone();
+        let mut r = note::Asked::default();
+        if !nodes.is_empty() {
+            r = note::ask(&self.socket, &nodes, &knock, tenths(15), tenths(2)).await;
+        }
+        if r.from.len() < 3 {
+            let dht = match self.joined(dht).await {
+                Ok(d) => d,
+                Err(e) => return e,
+            };
+            nodes = closest(dht, knock.target()).await;
+            for _ in 0..4 {
+                r = note::ask(&self.socket, &nodes, &knock, tenths(15), tenths(4)).await;
+                if !r.seen.is_empty() {
+                    break;
+                }
+            }
+        }
+        if r.seen.is_empty() {
+            return anyhow!("BitTorrent's network stopped answering. Try again.");
+        }
+        let here = Spot { used: to.id(), ..self.spot(&r.seen) };
+        tracing::debug!("this device is at {here:?}, the server at {to:?}");
+        {
+            let mut s = steps.lock().unwrap();
+            (s.from, s.to) = (here.at.clone(), to.at.clone());
+        }
+        // The usual way cannot work from behind a strict router, so give the server many ports to find.
+        if here.strict && !to.strict && let Some(a) = to.at.iter().copied().find(|a| public(*a)) {
+            let _ = dial.send(vec![Dial::Many(a)]);
+        }
+        let leave = async {
+            let mut long = false;
+            loop {
+                match note::leave_with(&self.socket, &r, &knock, &here).await {
+                    Ok(n) if n > 0 => {}
+                    _ => long = true,
+                }
+                {
+                    let mut s = steps.lock().unwrap();
+                    if s.left_note.is_zero() {
+                        s.left_note = start.elapsed();
+                    }
+                }
+                step(OPENING);
+                // The server may ask other nodes than it said, which a search finds.
+                if long && let Ok(dht) = self.joined(dht).await && let Err(e) = note::leave(dht, &knock, &here, r.last + 1).await {
+                    tracing::debug!("cannot leave a note: {e:#}");
+                }
+                tokio::time::sleep(Duration::from_secs(if long { 8 } else { 5 })).await;
+                long = true;
+                // Another app can overwrite the note, so leave it again when nothing happens.
+                let last = r.last;
+                r = note::ask(&self.socket, &nodes, &knock, tenths(15), tenths(4)).await;
+                r.last = r.last.max(last) + 1;
+            }
+        };
+        let _: Result<(), _> = tokio::time::timeout_at(end, leave).await;
+        let kind = |strict| if strict { "a new port for every connection" } else { "one port" };
+        let found = if remembered { "The server left no new address, and does not answer at the last one. Check that it runs, and that listening away from home is on. If it does," } else { "The server was found, but" };
+        anyhow!("{found} no direct connection got through. This device's router uses {}, and the server's uses {}.", kind(here.strict), kind(to.strict))
+    }
+}
+
+/// An address to try, for as long as it takes.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Dial {
+    Usual(SocketAddr),
+    /// Opens many ports towards it, of which the server finds one.
+    Many(SocketAddr),
+}
+
+async fn call(endpoint: Endpoint, socket: Arc<Socket>, config: quinn::ClientConfig, to: Dial) -> Connection {
+    match to {
+        Dial::Usual(a) => {
+            let open = async {
+                loop {
+                    socket.punch(&[a], 40).await;
+                }
+            };
+            // The server's router lets nothing in until the server has sent something, at a moment that is not known
+            // here. One attempt repeats its packets less and less often, so start another one every second.
+            let (mut tries, mut tick) = (FuturesUnordered::new(), tokio::time::interval(Duration::from_secs(1)));
+            let answer = async {
+                loop {
+                    tokio::select! {
+                        _ = tick.tick(), if tries.len() < 8 => {
+                            tries.extend(endpoint.connect_with(config.clone(), socket.mapped(a), "sonora"));
+                        }
+                        Some(r) = tries.next() => {
+                            tracing::debug!("{a}: {:?}", r.as_ref().map(|_: &Connection| ()));
+                            match r {
+                                Ok(c) => return c,
+                                // Someone else answers at this address, for example another device with the same home address.
+                                Err(quinn::ConnectionError::TransportError(_)) => std::future::pending().await,
+                                Err(_) => {}
+                            }
+                        }
+                    }
+                }
+            };
+            tokio::select! {
+                c = answer => c,
+                () = open => unreachable!(),
+            }
+        }
+        Dial::Many(a) => loop {
+            let r = async {
+                let ep = quic(None, &Socket::over(socket::open_many(a).await?)?)?;
+                anyhow::Ok(ep.connect_with(config.clone(), a, "sonora")?.await?)
+            };
+            match r.await {
+                Ok(c) => return c,
+                Err(e) => tracing::debug!("many ports: {e:#}"),
+            }
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        },
     }
 }
 

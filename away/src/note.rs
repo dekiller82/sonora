@@ -27,6 +27,9 @@ pub struct Spot {
     /// In an app's note, the [`Spot::id`] of what it remembered about the server.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub used: String,
+    /// In the server's, the nodes that it asks for notes from apps.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub nodes: Vec<SocketAddrV4>,
 }
 
 impl Spot {
@@ -44,11 +47,16 @@ pub fn read(place: &Place, value: &[u8]) -> Option<Spot> {
     // A device that is let in must not be able to aim this one at just anything.
     s.at.retain(|a| a.port() != 0 && (cfg!(debug_assertions) || !a.ip().to_canonical().is_loopback()) && !a.ip().is_multicast() && !a.ip().is_unspecified() && a.ip() != Ipv4Addr::BROADCAST);
     s.at.truncate(12);
+    s.nodes.retain(|a| usable(*a));
+    s.nodes.truncate(ASK);
     Some(s)
 }
 
 fn sealed(place: &Place, here: &Spot, after: i64) -> Result<MutableItem> {
-    let value = place.seal(&serde_json::to_vec(here)?);
+    let mut value = place.seal(&serde_json::to_vec(here)?);
+    if value.len() > 1000 {
+        value = place.seal(&serde_json::to_vec(&Spot { nodes: vec![], ..here.clone() })?);
+    }
     ensure!(value.len() <= 1000, "too many addresses");
     // The clocks of two devices can differ, and the network only takes a higher number. Any node can claim to have
     // seen a number, so it must not lead far into the future.
@@ -101,13 +109,13 @@ pub async fn walk(socket: &Socket, start: &[SocketAddrV4], place: &Place, late: 
     let (mut found, mut asked, mut next) = (Vec::<Node>::new(), HashSet::new(), start.to_vec());
     for _ in 0..12 {
         asked.extend(next.iter().copied());
-        let r = ask_for(socket, &next, place, Duration::from_millis(1500), late).await;
+        let r = ask(socket, &next, place, Duration::from_millis(1500), late).await;
         found.extend(r.from);
         found.sort_by_key(|n| far(&n.id));
         found.truncate(ASK);
         let last = found.get(ASK - 1).map(|n| far(&n.id));
         let mut near = r.near;
-        near.retain(|(id, a)| !asked.contains(a) && last.is_none_or(|l| far(id) < l) && a.port() != 0 && (cfg!(debug_assertions) || is_outside(*a.ip())));
+        near.retain(|(id, a)| !asked.contains(a) && last.is_none_or(|l| far(id) < l) && usable(*a));
         near.sort_by_key(|n| far(&n.0));
         near.dedup_by_key(|n| n.1);
         next = near.into_iter().map(|n| n.1).take(ASK).collect();
@@ -122,7 +130,13 @@ pub async fn walk(socket: &Socket, start: &[SocketAddrV4], place: &Place, late: 
 /// and otherwise returns who did: a good start for the next time.
 pub async fn leave_from(socket: &Socket, start: &[SocketAddrV4], place: &Place, here: &Spot) -> Result<Vec<SocketAddrV4>> {
     let item = sealed(place, here, 0)?;
-    let nodes = walk(socket, start, place, Duration::from_millis(400)).await;
+    let took = put(socket, &walk(socket, start, place, Duration::from_millis(400)).await, &item).await;
+    ensure!(took.len() >= ASK / 2, "only {} nodes took the note", took.len());
+    Ok(took)
+}
+
+/// Gives a note to nodes that answered a moment ago, and returns which of them took it.
+async fn put(socket: &Socket, nodes: &[Node], item: &MutableItem) -> Vec<SocketAddrV4> {
     let (id, tag): ([u8; 20], [u8; 4]) = (rand::random(), rand::random());
     let mut answers = socket.answers();
     for n in nodes.iter().filter(|n| !n.token.is_empty()) {
@@ -155,21 +169,22 @@ pub async fn leave_from(socket: &Socket, start: &[SocketAddrV4], place: &Place, 
             _ => break,
         }
     }
-    ensure!(took.len() >= ASK / 2, "only {} nodes took the note", took.len());
-    Ok(nodes.iter().map(|n| n.at).filter(|a| took.contains(&SocketAddr::from(*a))).collect())
+    nodes.iter().map(|n| n.at).filter(|a| took.contains(&SocketAddr::from(*a))).collect()
 }
 
-fn is_outside(a: Ipv4Addr) -> bool {
-    !(a.is_private() || a.is_loopback() || a.is_link_local() || a.is_multicast() || a.is_unspecified() || a.is_broadcast())
+/// Leaves an app's note with the nodes that the server asks. `from` are their answers of a moment ago.
+pub async fn leave_with(socket: &Socket, from: &Asked, place: &Place, here: &Spot) -> Result<usize> {
+    Ok(put(socket, &from.from, &sealed(place, here, from.last)?).await.len())
+}
+
+fn usable(n: SocketAddrV4) -> bool {
+    let a = n.ip();
+    n.port() != 0 && (cfg!(debug_assertions) || !(a.is_private() || a.is_loopback() || a.is_link_local() || a.is_multicast() || a.is_unspecified() || a.is_broadcast()))
 }
 
 /// Asks a few nodes for a note with small direct packets, and learns at which address they see this device.
-pub async fn ask(socket: &Socket, nodes: &[SocketAddrV4], place: &Place, wait: Duration) -> Asked {
-    ask_for(socket, nodes, place, wait, wait).await
-}
-
 /// `late` is how long to wait for the others when half of them answered.
-async fn ask_for(socket: &Socket, nodes: &[SocketAddrV4], place: &Place, wait: Duration, late: Duration) -> Asked {
+pub async fn ask(socket: &Socket, nodes: &[SocketAddrV4], place: &Place, wait: Duration, late: Duration) -> Asked {
     let mut out = Asked::default();
     let mut answers = socket.answers();
     let id: [u8; 20] = rand::random();

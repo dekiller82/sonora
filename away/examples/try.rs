@@ -1,5 +1,5 @@
 //! Prototype programs for tools/try/nat.sh: `dht <ip> <count>`, `server <file> <bootstrap>`, `phone <file> <bootstrap> [what it remembers]`.
-use sonora_away::{Door, Guests, Host, Peer, Spot};
+use sonora_away::{Door, Guests, Host, Last, Peer, Spot};
 use std::collections::HashMap;
 use sonora_trust::{Identity, Pin};
 use std::time::Instant;
@@ -32,6 +32,9 @@ impl Host for Home {
             }
         }
     }
+    fn keep(&mut self, last: Last) {
+        std::fs::write(format!("{}.last", self.file), serde_json::to_vec(&last).expect("json")).expect("write");
+    }
     fn forgot(&mut self, door: Door) {
         println!("a device remembers something else");
         self.guests.know.remove(&door);
@@ -59,10 +62,12 @@ async fn main() -> anyhow::Result<()> {
             std::future::pending::<()>().await;
         }
         "server" => {
-            let id = Identity::new()?;
-            let door = Door(rand::random());
-            std::fs::write(&a[1], [door.0, id.pin().0].concat())?;
-            let p = Peer::new(Some(&id), &[a[2].clone()])?;
+            // A second start uses the same keys.
+            let id = Identity::load(format!("{}.key", a[1]).as_ref())?;
+            let secrets = std::fs::read(&a[1]).ok().unwrap_or_else(|| [rand::random::<[u8; 32]>(), id.pin().0, rand::random()].concat());
+            std::fs::write(&a[1], &secrets)?;
+            let (door, knock) = (Door(secrets[..32].try_into()?), Door(secrets[64..].try_into()?));
+            let p = Peer::new(Some(&id), &[a[2].clone()], std::fs::read(format!("{}.last", a[1])).ok().map(|b| serde_json::from_slice(&b)).transpose()?)?;
             let ep = p.endpoint.clone();
             tokio::spawn(async move {
                 while let Some(c) = ep.accept().await {
@@ -79,15 +84,14 @@ async fn main() -> anyhow::Result<()> {
                 }
             });
             let start = Instant::now();
-            let knock = Door(rand::random());
             // More devices, which never come.
             let doors: Vec<Door> = std::iter::once(door).chain((1..std::env::var("DOORS").ok().and_then(|d| d.parse().ok()).unwrap_or(1)).map(|_| Door(rand::random()))).collect();
             p.serve(&mut Home { start, guests: Guests { doors, knock, know: HashMap::new() }, ready: false, file: a[1].clone(), asked: false }).await;
         }
         _ => {
             let b = std::fs::read(&a[1])?;
-            let (door, pin) = (Door(b[..32].try_into()?), Pin(b[32..].try_into()?));
-            let p = Peer::new(None, &[a[2].clone()])?;
+            let (door, pin) = (Door(b[..32].try_into()?), Pin(b[32..64].try_into()?));
+            let p = Peer::new(None, &[a[2].clone()], None)?;
             let start = Instant::now();
             match p.connect(&door, pin, a.get(3).map(|f| anyhow::Ok(serde_json::from_slice(&std::fs::read(f)?)?)).transpose()?, |s| println!("{s}")).await {
                 Ok((c, s)) => {
