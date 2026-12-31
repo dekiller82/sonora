@@ -81,6 +81,10 @@ pub struct ServerView {
     pub username: String,
     /// Empty when online.
     pub problem: String,
+    /// Connected straight from elsewhere, not over the home network.
+    pub away: bool,
+    /// The server lets its people connect from elsewhere.
+    pub away_offered: bool,
     pub tracks: u32,
 }
 
@@ -95,6 +99,8 @@ pub fn servers() -> Vec<ServerView> {
             address: s.address(),
             username: s.config.username.clone(),
             problem: s.problem.read().unwrap().clone(),
+            away: s.is_away(),
+            away_offered: s.user.read().unwrap().away,
             tracks: s.library.read().unwrap().tracks.len() as u32,
         })
         .collect()
@@ -200,13 +206,32 @@ pub async fn remove_device(id: String, device: String) -> Result<()> {
 }
 
 pub async fn invite(id: String) -> Result<Invitation> {
+    invitation(id, "/me/invite").await
+}
+
+async fn invitation(id: String, path: &'static str) -> Result<Invitation> {
     run(async move {
         let s = app().servers().into_iter().find(|s| s.config.id == id).ok_or_else(|| anyhow!("This server was removed."))?;
-        let m: serde_json::Value = s.request("POST".parse()?, "/me/invite", None).await?.json().await?;
+        let m: serde_json::Value = s.request("POST".parse()?, path, None).await?.json().await?;
         let rows = serde_json::from_value(m["rows"].clone())?;
         Ok(Invitation { link: m["link"].as_str().unwrap_or_default().into(), rows, seconds: m["seconds"].as_i64().unwrap_or(0) })
     })
     .await
+}
+
+/// Makes a code that signs in as the same person later, and ends the last one.
+pub async fn recovery_code(id: String) -> Result<Invitation> {
+    invitation(id, "/me/recovery").await
+}
+
+/// Whether this device may look for its servers from elsewhere. Nothing when the person was not asked yet.
+#[frb(sync)]
+pub fn away() -> Option<bool> {
+    app().away()
+}
+
+pub fn set_away(on: bool) -> Result<()> {
+    app().set_away(on)
 }
 
 pub async fn remove_server(id: String) -> Result<()> {

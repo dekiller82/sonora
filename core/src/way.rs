@@ -28,6 +28,8 @@ struct Inner {
     /// Whether this person and the server both agreed to the public network.
     allowed: AtomicBool,
     address: RwLock<String>,
+    /// The server's address on the owner's Tailscale network, if they chose that.
+    other: RwLock<Option<String>>,
     state: Mutex<State>,
     /// Goes up when this device changed networks, which ends every connection at once.
     network: watch::Sender<u64>,
@@ -61,6 +63,7 @@ impl Way {
             id, http, pin, door,
             allowed: allowed.into(),
             address: RwLock::new(address),
+            other: Default::default(),
             state: Default::default(),
             network: watch::channel(0).0,
         });
@@ -83,6 +86,10 @@ impl Way {
 
     pub fn address(&self) -> String {
         self.inner.address.read().unwrap().clone()
+    }
+
+    pub fn set_other(&self, address: Option<String>) {
+        *self.inner.other.write().unwrap() = address;
     }
 
     pub fn allow(&self, on: bool) {
@@ -138,6 +145,11 @@ impl Inner {
     }
 
     async fn search(&self) -> bool {
+        let other = self.other.read().unwrap().clone();
+        if let Some(a) = other && self.is_home(&a).await.is_ok() {
+            *self.address.write().unwrap() = a;
+            return true;
+        }
         let Some(id) = &self.id else { return false };
         for f in discover::servers().await.unwrap_or_default() {
             if f.id == *id && self.is_home(&f.address).await.is_ok() {

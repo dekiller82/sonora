@@ -570,7 +570,7 @@ async fn user_data(State(app): S, u: User) -> Res {
         playlists.push(json!({"id": id, "name": r.get::<_, String>(1)?, "sharing": r.get::<_, i64>(2)?, "updated": r.get::<_, i64>(3)?,
             "mine": r.get::<_, bool>(4)?, "owner": r.get::<_, String>(5)?, "tracks": tracks, "items": items}));
     }
-    Ok(Json(json!({"mixedPlaylists": true, "away": away, "likes": likes, "playlists": playlists, "progress": progress})))
+    Ok(Json(json!({"mixedPlaylists": true, "away": away, "other": away::tailscale(&app), "likes": likes, "playlists": playlists, "progress": progress})))
 }
 
 /// Marks a song that is not on this server, before its key.
@@ -855,7 +855,7 @@ async fn admin_status(State(app): S, _a: Admin) -> Res {
     )?;
     let scan = app.scan_status.lock().unwrap().clone();
     // Until an administrator answers, none of these go online.
-    let ask = ["away", "lookup", "podcast_directory", "update_check"].iter().any(|k| app.db.setting(k).is_none());
+    let ask: Vec<_> = ["away", "lookup", "podcast_directory", "update_check"].into_iter().filter(|k| app.db.setting(k).is_none()).collect();
     Ok(Json(json!({
         "name": server_name(&app), "version": env!("CARGO_PKG_VERSION"),
         "tracks": tracks, "durationMs": ms, "bytes": bytes, "devices": app.hub.online(), "scan": scan, "network": network::status(&app),

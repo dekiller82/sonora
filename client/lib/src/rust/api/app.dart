@@ -7,7 +7,7 @@ import '../frb_generated.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `app`, `run`, `runtime`, `view`
+// These functions are ignored because they are not marked as `pub`: `app`, `invitation`, `run`, `runtime`, `view`
 // These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`
 
 /// Opens the app's data. Later calls do nothing, for example after a hot restart.
@@ -71,6 +71,16 @@ Future<void> removeDevice({required String id, required String device}) =>
 
 Future<Invitation> invite({required String id}) =>
     RustLib.instance.api.crateApiAppInvite(id: id);
+
+/// Makes a code that signs in as the same person later, and ends the last one.
+Future<Invitation> recoveryCode({required String id}) =>
+    RustLib.instance.api.crateApiAppRecoveryCode(id: id);
+
+/// Whether this device may look for its servers from elsewhere. Nothing when the person was not asked yet.
+bool? away() => RustLib.instance.api.crateApiAppAway();
+
+Future<void> setAway({required bool on_}) =>
+    RustLib.instance.api.crateApiAppSetAway(on_: on_);
 
 Future<void> removeServer({required String id}) =>
     RustLib.instance.api.crateApiAppRemoveServer(id: id);
@@ -758,6 +768,12 @@ class ServerView {
 
   /// Empty when online.
   final String problem;
+
+  /// Connected straight from elsewhere, not over the home network.
+  final bool away;
+
+  /// The server lets its people connect from elsewhere.
+  final bool awayOffered;
   final int tracks;
 
   const ServerView({
@@ -766,6 +782,8 @@ class ServerView {
     required this.address,
     required this.username,
     required this.problem,
+    required this.away,
+    required this.awayOffered,
     required this.tracks,
   });
 
@@ -776,6 +794,8 @@ class ServerView {
       address.hashCode ^
       username.hashCode ^
       problem.hashCode ^
+      away.hashCode ^
+      awayOffered.hashCode ^
       tracks.hashCode;
 
   @override
@@ -788,6 +808,8 @@ class ServerView {
           address == other.address &&
           username == other.username &&
           problem == other.problem &&
+          away == other.away &&
+          awayOffered == other.awayOffered &&
           tracks == other.tracks;
 }
 

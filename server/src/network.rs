@@ -14,8 +14,13 @@ pub fn status(app: &App) -> serde_json::Value {
     json!({
         "home": home(app),
         "code": app.identity.pin().code(),
-        "tailscale": tailscale_ip().map(|ip| if app.port == 4747 { ip.to_string() } else { format!("{ip}:{}", app.port) }),
+        "tailscale": tailscale(app),
     })
+}
+
+/// The address on the Tailscale network of this computer's owner.
+pub fn tailscale(app: &App) -> Option<String> {
+    tailscale_ip().map(|ip| if app.port == 4747 { ip.to_string() } else { format!("{ip}:{}", app.port) })
 }
 
 /// The address that apps on the same network use.

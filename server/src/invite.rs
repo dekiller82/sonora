@@ -78,7 +78,7 @@ fn link(app: &App, h: &HeaderMap, code: &str, door: &str) -> String {
     let asked = if asked.is_empty() || ["localhost", "127.", "[::1]"].iter().any(|l| asked.starts_with(l)) { format!("127.0.0.1:{}", app.port) } else { asked };
     let at = network::home(app).map(|a| if a.contains(':') { a } else { format!("{a}:{}", app.port) }).unwrap_or(asked);
     // The key lets the app check the server before it sends the code.
-    let door = if away::on(app) { format!("&door={door}") } else { String::new() };
+    let door = if away::on(app) { format!("&door={door}") } else { away::tailscale(app).map(|a| format!("&other={a}")).unwrap_or_default() };
     format!("sonora://join?address={at}&code={code}&key={}{door}", app.identity.pin())
 }
 

@@ -38,7 +38,7 @@ class _ServersPageState extends State<ServersPage> {
               ListTile(
                 leading: Icon(s.problem.isEmpty ? Icons.cloud_done_rounded : Icons.cloud_off_rounded, color: s.problem.isEmpty ? C.accent : C.dim),
                 title: Text(s.name),
-                subtitle: Text('${s.problem.isEmpty ? count(s.tracks, 'track') : s.problem} • ${s.username}\n${s.address}', maxLines: 3, overflow: TextOverflow.ellipsis, style: const TextStyle(color: C.dim)),
+                subtitle: Text('${s.problem.isEmpty ? count(s.tracks, 'track') : s.problem} • ${s.username}\n${s.away ? 'Connected from elsewhere' : s.address}', maxLines: 3, overflow: TextOverflow.ellipsis, style: const TextStyle(color: C.dim)),
                 isThreeLine: true,
                 trailing: PopupMenuButton<void Function()>(
                   tooltip: 'Options for ${s.name}',
@@ -47,10 +47,22 @@ class _ServersPageState extends State<ServersPage> {
                     if (s.problem.isEmpty) ...[
                       PopupMenuItem(value: () => showInvitation(context, s), child: const Text('Sign in another device')),
                       PopupMenuItem(value: () => showDevices(context, s), child: const Text('Signed-in devices')),
+                      if (s.awayOffered) PopupMenuItem(value: () => showRecoveryCode(context, s), child: const Text('Recovery code')),
                     ],
                     PopupMenuItem(value: () => _remove(s), child: const Text('Remove this server')),
                   ],
                 ),
+              ),
+            if (core.away() != null || store.servers.any((s) => s.awayOffered))
+              SwitchListTile(
+                secondary: const Icon(Icons.public_rounded),
+                title: const Text('Connect away from home'),
+                subtitle: const Text('Finds your server through BitTorrent’s public network, which can see this device’s internet address. Used only when the server is not on this network.', style: TextStyle(color: C.dim)),
+                value: core.away() ?? false,
+                onChanged: (v) async {
+                  await attempt(() => core.setAway(on_: v));
+                  if (mounted) setState(() {});
+                },
               ),
             if (Platform.isAndroid) ListTile(leading: const Icon(Icons.qr_code_scanner_rounded), title: const Text('Scan a QR code'), subtitle: const Text('Lets in a new device, or signs you in to another server.', style: TextStyle(color: C.dim)), onTap: scanAndOpen),
             ListTile(leading: const Icon(Icons.add_rounded), title: const Text('Add a server'), onTap: () => showDialog<void>(context: context, useRootNavigator: true, builder: (c) => Dialog(child: Padding(padding: const EdgeInsets.all(24), child: SignInForm(onDone: () => Navigator.pop(c)))))),

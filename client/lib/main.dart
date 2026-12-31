@@ -32,6 +32,7 @@ Future<void> main() async {
   runApp(SonoraApp(problem: problem));
   if (problem != null) return;
   await watchLinks();
+  watchAwayQuestion();
   await watchForUpdates();
 }
 

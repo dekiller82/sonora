@@ -14,7 +14,7 @@ p{margin:0 0 12px;color:var(--dim)}
 section,.box{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:18px;margin-bottom:16px}
 .box{max-width:400px;margin:10vh auto}
 label{display:block;margin:0 0 12px;color:var(--dim);font-size:13px}
-input:not([type=checkbox]),select{display:block;width:100%;margin-top:4px;padding:10px 12px;border-radius:8px;border:1px solid var(--line);background:var(--bg);color:var(--text);font:inherit}
+input:not([type=checkbox],[type=radio]),select{display:block;width:100%;margin-top:4px;padding:10px 12px;border-radius:8px;border:1px solid var(--line);background:var(--bg);color:var(--text);font:inherit}
 button{font:inherit;font-weight:600;border:0;border-radius:99px;padding:9px 18px;background:var(--accent);color:#1b0d04;cursor:pointer}
 button.quiet{background:transparent;color:var(--text);border:1px solid var(--line)}button.bad{color:var(--bad)}
 button:disabled{opacity:.5}:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
@@ -85,17 +85,18 @@ function signIn(info) {
 async function signOut() { try { await api("POST", "/logout") } catch {} delete localStorage.token; token = null; start(); }
 
 function dashboard() {
-  const title = el("h1"), stats = el("div", {class: "stats"}), apps = el("div", {style: "margin-top: 16px"}), scan = el("div"), libs = el("div"), users = el("div"), pods = el("div"), lookup = el("div"), update = el("div");
+  const title = el("h1"), stats = el("div", {class: "stats"}), apps = el("div", {style: "margin-top: 16px"}), scan = el("div"), libs = el("div"), users = el("div"), pods = el("div"), lookup = el("div"), update = el("div"), away = el("div");
   app.replaceChildren(
     el("header", {}, title, el("button", {class: "quiet", onclick: rename}, "Rename"), el("button", {class: "quiet", onclick: signOut}, "Sign out")),
     el("section", {}, stats, apps),
+    el("section", {}, el("h2", {}, "Listening away from home"), away),
     el("section", {}, el("h2", {}, "Libraries"), el("p", {}, "New and changed files are picked up on their own."), libs, scan,
       el("div", {class: "end"}, el("button", {class: "quiet", onclick: () => api("POST", "/admin/scan").then(status)}, "Scan now"), el("button", {onclick: addLibrary}, "Add library"))),
     el("section", {}, el("h2", {}, "Users"), users, el("div", {class: "end"}, el("button", {onclick: () => editUser()}, "Add user"))),
     el("section", {}, el("h2", {}, "Artwork, details and lyrics"), el("p", {}, "Finds missing covers, artist pictures, years, genres and lyrics at MusicBrainz, the Cover Art Archive, Wikimedia and LRCLIB. They receive the names of your albums, artists and songs. Your files are never changed."), lookup),
     el("section", {}, el("h2", {}, "Podcasts"), el("p", {}, "People follow podcasts in the Sonora app. This server checks the feeds and keeps each episode for a while after it was last played."), pods),
     el("section", {}, el("h2", {}, "Updates"), update));
-  let updating = "", lastUpdate = "", known = [], last = "", lastApps = "", asked = false, lastLookup = "";
+  let updating = "", lastUpdate = "", known = [], last = "", lastApps = "", asked = false, lastLookup = "", lastAway = "";
   async function rename() { open("Rename server", () => form("Save", [field("Server name", "name", {value: title.textContent})], async v => { await api("PUT", "/admin/settings", v); dlg.close(); status(); })); }
   async function status() {
     const s = await api("GET", "/admin/status"); title.textContent = s.name;
@@ -114,6 +115,17 @@ function dashboard() {
         s.lookup.enabled && s.lookup.left > 0 && el("p", {}, `${s.lookup.left.toLocaleString()} albums and artists left`),
         s.lookup.enabled && s.lookup.error && el("p", {class: "err"}, s.lookup.error)].filter(Boolean));
     }
+    const w = JSON.stringify([s.away, s.network.tailscale]);
+    if (w !== lastAway) {
+      lastAway = w;
+      const text = {
+        direct: s.away.ready ? "On. Signed-in apps connect straight to this server from anywhere." : "Starting. This server is making itself findable for your apps, which can take a minute.",
+        tailscale: s.network.tailscale ? "Through Tailscale. Apps reach this server when their device is on your Tailscale network." : "Through Tailscale, but Tailscale is not running on this computer. Install it here and on your devices, and sign in.",
+        home: "Off. Apps reach this server only on your home network."}[s.away.choice] || "Not chosen yet, so apps reach this server only on your home network.";
+      away.replaceChildren(el("p", {role: "status"}, text),
+        s.away.choice === "tailscale" && !s.network.tailscale ? el("p", {}, el("a", {href: "https://tailscale.com/download", target: "_blank", rel: "noreferrer"}, "Get Tailscale")) : "",
+        el("div", {class: "end"}, el("button", {class: "quiet", onclick: () => open("How do you want to listen away from home?", () => form("Save", ways(s.away.choice || "direct"), async v => { await api("PUT", "/admin/settings", {away: v.away}); dlg.close(); status(); }))}, "Change")));
+    }
     const n = s.network, now = JSON.stringify(n);
     if (now !== lastApps) {
       lastApps = now;
@@ -124,17 +136,33 @@ function dashboard() {
         n.home && el("p", {}, "Address on your home network:"), n.home && el("code", {}, n.home),
         n.tailscale && el("p", {}, "Address on your Tailscale network:"), n.tailscale && el("code", {}, n.tailscale)].filter(Boolean));
     }
-    if (s.ask && !asked && !dlg.open) { asked = true; askOnline(); }
+    if (s.ask.length && !asked && !dlg.open) { asked = true; askAll(s.ask); }
   }
   // Nothing goes online for these until an administrator has answered.
-  function askOnline() {
-    const box = (name, label, more) => el("label", {class: "check"}, el("input", {type: "checkbox", name}), el("span", {}, label, el("small", {}, more)));
+  function askAll(ask) {
+    const has = k => ask.includes(k), online = ask.some(k => k !== "away");
+    const next = () => { if (online) askOnline(has); };
+    if (!has("away")) return next();
+    open("How do you want to listen away from home?", () => [el("p", {}, "Nothing here opens a port on your router. You can change this later on this page."),
+      form(online ? "Next" : "Save", ways("direct"), async v => { await api("PUT", "/admin/settings", {away: v.away}); dlg.close(); status(); next(); })]);
+  }
+  function ways(now) {
+    const one = (value, label, more) => el("label", {class: "check"}, el("input", {type: "radio", name: "away", value, checked: value === now}), el("span", {}, label, el("small", {}, more)));
+    return [
+      one("direct", "Straight to this computer (recommended)", "Nothing to install or sign up for. Your apps find this computer through BitTorrent's public network, which only carries an encrypted note with its address. Computers on that network can see your home's internet address, and your internet provider can see that you use it. Music and sign-in stay encrypted between your devices, and only devices that you let in can connect."),
+      one("tailscale", "Through Tailscale", "Your own private network, with the free Tailscale app on this computer and on every device. Needs an account at Tailscale, whose servers connect your devices and sometimes pass on the encrypted traffic. Tailscale may ask your router for a port by itself, unless you turn that off there."),
+      one("home", "Not at all", "Apps reach this server only on your home network. Downloaded music still plays anywhere.")];
+  }
+  function askOnline(has) {
+    const box = (key, name, label, more) => has(key) && el("label", {class: "check"}, el("input", {type: "checkbox", name}), el("span", {}, label, el("small", {}, more)));
     open("What may this server look up online?", () => [el("p", {}, "Your music stays on this computer. These extras need the internet, and you can change them later on this page."), form("Save choices", [
-      box("lookup", "Artwork, details and lyrics", "Sends the names of your albums, artists and songs to MusicBrainz, the Cover Art Archive, Wikimedia and LRCLIB."),
-      box("directory", "Podcast search", "Sends what people search for to the Apple Podcasts directory."),
-      box("check", "New versions of Sonora", "Asks GitHub once a day. Sends nothing about you or your music.")],
+      box("lookup", "lookup", "Artwork, details and lyrics", "Sends the names of your albums, artists and songs to MusicBrainz, the Cover Art Archive, Wikimedia and LRCLIB."),
+      box("podcast_directory", "directory", "Podcast search", "Sends what people search for to the Apple Podcasts directory."),
+      box("update_check", "check", "New versions of Sonora", "Asks GitHub once a day. Sends nothing about you or your music.")].filter(Boolean),
       async v => {
-        await api("PUT", "/admin/settings", {lookup: !!v.lookup}); await api("PUT", "/admin/podcasts", {directory: !!v.directory}); await api("PUT", "/admin/update", {check: !!v.check});
+        if (has("lookup")) await api("PUT", "/admin/settings", {lookup: !!v.lookup});
+        if (has("podcast_directory")) await api("PUT", "/admin/podcasts", {directory: !!v.directory});
+        if (has("update_check")) await api("PUT", "/admin/update", {check: !!v.check});
         dlg.close(); lastLookup = lastUpdate = ""; status(); updates(); loadPods();
       })]);
   }

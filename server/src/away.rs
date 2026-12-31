@@ -2,7 +2,7 @@
 
 use crate::api::hash_token;
 use crate::door::{Guest, Io, Peer};
-use crate::{App, now_ms, random_hex};
+use crate::{App, network, now_ms, random_hex};
 use rusqlite::{Connection, params};
 use sonora_away::{Door, Guests, quinn};
 use std::collections::HashMap;
@@ -34,6 +34,11 @@ pub fn choice(app: &App) -> Option<String> {
 
 pub fn on(app: &App) -> bool {
     choice(app).as_deref() == Some("direct")
+}
+
+/// This server's address on Tailscale, for the apps, when the administrator chose that.
+pub fn tailscale(app: &App) -> Option<String> {
+    network::tailscale(app).filter(|_| choice(app).as_deref() == Some("tailscale"))
 }
 
 /// Makes the secret with which a signed-in device finds and enters this server from elsewhere.

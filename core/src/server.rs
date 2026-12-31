@@ -70,6 +70,9 @@ pub struct UserData {
     /// The server can be reached from elsewhere.
     #[serde(default)]
     pub away: bool,
+    /// Another address of the server, on its owner's Tailscale network.
+    #[serde(default)]
+    pub other: Option<String>,
     pub progress: Vec<Progress>,
 }
 
@@ -308,23 +311,28 @@ pub struct Link {
     pub pin: String,
     /// Set when the server can be reached from elsewhere.
     pub door: Option<String>,
+    pub other: Option<String>,
 }
 
 /// Reads a sign-in link, from a QR code or pasted.
 pub fn read_link(link: &str) -> Option<Link> {
     let u = reqwest::Url::parse(link.trim()).ok().filter(|u| u.scheme() == "sonora" && u.host_str() == Some("join"))?;
     let get = |k: &str| u.query_pairs().find(|(n, _)| n == k).map(|(_, v)| v.into_owned());
-    let l = Link { address: get("address")?, code: get("code")?, pin: Pin::parse(&get("key")?)?.to_string(), door: get("door") };
+    let l = Link { address: get("address")?, code: get("code")?, pin: Pin::parse(&get("key")?)?.to_string(), door: get("door"), other: get("other") };
     // Only a host and a port, so that what the person sees is where the app goes.
-    let plain = !l.address.is_empty() && l.address.bytes().all(|b| b.is_ascii_alphanumeric() || b".:-[]".contains(&b));
-    (plain && l.code.len() == 32 && l.code.bytes().all(|b| b.is_ascii_hexdigit())).then_some(l)
+    (is_address(&l.address) && l.other.as_deref().is_none_or(is_address) && l.code.len() == 32 && l.code.bytes().all(|b| b.is_ascii_hexdigit())).then_some(l)
+}
+
+fn is_address(a: &str) -> bool {
+    !a.is_empty() && a.bytes().all(|b| b.is_ascii_alphanumeric() || b".:-[]".contains(&b))
 }
 
 /// Signs in with a link that another device showed.
 pub async fn join(link: &str, device: &str) -> Result<Config> {
-    let Link { address, code, pin, door } = read_link(link).ok_or_else(|| anyhow!("This is not a sign-in code of a Sonora server."))?;
+    let Link { address, code, pin, door, other } = read_link(link).ok_or_else(|| anyhow!("This is not a sign-in code of a Sonora server."))?;
     let http = client(trust(&pin)?)?;
     let way = Way::new(address.clone(), None, http.clone(), Pin::parse(&pin).expect("read before"), door.as_deref().and_then(Door::parse), true)?;
+    way.set_other(other);
     let base = way.base();
     let i = info(&http, &base).await.map_err(|e| way.problem().map_or(e, |p| anyhow!(p)))?;
     let r = http.post(format!("{base}/api/v1/join")).json(&json!({"code": code, "device": device})).send().await.map_err(unreachable)?;
@@ -354,7 +362,9 @@ impl Server {
         let way = match config.pin.as_deref().and_then(Pin::parse) {
             Some(pin) => {
                 let address = load::<Option<String>>(&dir.join("address.json")).unwrap_or_else(|| config.address.clone());
-                Some(Way::new(address, Some(config.id.clone()), http.clone(), pin, Door::parse(&config.door), away && user.away)?)
+                let w = Way::new(address, Some(config.id.clone()), http.clone(), pin, Door::parse(&config.door), away && user.away)?;
+                w.set_other(user.other.clone().filter(|a| is_address(a)));
+                Some(w)
             }
             None => None,
         };
@@ -452,6 +462,9 @@ impl Server {
     pub async fn sync_user(&self) -> Result<()> {
         let u: UserData = self.request(Method::GET, "/user-data", None).await?.json().await?;
         self.save("user.json", &u);
+        if let Some(w) = &self.way {
+            w.set_other(u.other.clone().filter(|a| is_address(a)));
+        }
         *self.user.write().unwrap() = u;
         Ok(())
     }

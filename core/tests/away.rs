@@ -24,7 +24,14 @@ fn start(dir: &Path, port: u16) -> Child {
 }
 
 fn port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
+    // Below the range that the system hands out by itself, so no other connection can be on it.
+    static NEXT: std::sync::atomic::AtomicU16 = std::sync::atomic::AtomicU16::new(19_000);
+    loop {
+        let p = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        if std::net::TcpListener::bind(("127.0.0.1", p)).is_ok() {
+            return p;
+        }
+    }
 }
 
 async fn until(what: &str, mut ok: impl AsyncFnMut() -> bool) {

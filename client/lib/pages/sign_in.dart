@@ -99,15 +99,54 @@ class _QrPainter extends CustomPainter {
   bool shouldRepaint(_QrPainter old) => old.rows != rows;
 }
 
+/// Asks once whether this device may look for its servers from elsewhere, as soon as one of them offers that.
+void watchAwayQuestion() {
+  var asking = false;
+  Future<void> look() async {
+    if (asking || core.away() != null || !store.servers.any((s) => s.awayOffered)) return;
+    final context = rootNavigator.currentContext;
+    if (context == null) return;
+    asking = true;
+    final yes = await showDialog<bool>(
+      context: context,
+      barrierDismissible: false,
+      builder: (c) => AlertDialog(
+        title: const Text('Listen away from home?'),
+        content: const Text(
+          'This device can connect straight to your server from anywhere. It finds the server through BitTorrent’s public network, where other computers can see this device’s internet address. '
+          'Your music and sign-in stay encrypted between this device and your server.\n\nYou can change this in Settings, under Servers.',
+        ),
+        actions: [TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('Only at home')), FilledButton(onPressed: () => Navigator.pop(c, true), child: const Text('Allow'))],
+      ),
+    );
+    if (yes != null) await attempt(() => core.setAway(on_: yes));
+    asking = false;
+  }
+
+  store.addListener(look);
+  unawaited(look());
+}
+
+/// Shows a code to keep, for when no signed-in device is near.
+Future<void> showRecoveryCode(BuildContext context, core.ServerView server) async {
+  final yes = await _ask('Make a recovery code?', 'It signs you in to ${server.name} when you have no other device with you, also away from home. It replaces your last recovery code.', 'Make code');
+  core.Invitation? i;
+  if (!yes || !await attempt(() async => i = await core.recoveryCode(id: server.id)) || !context.mounted) return;
+  await _showCode(context, 'Your recovery code', 'Print this code or keep the link in a password manager. It works once and does not run out. Anyone who has it can sign in as you. Making a new one, changing your password or signing out this device ends it.', i!);
+}
+
 /// Shows a code that signs in another device as the same person.
 Future<void> showInvitation(BuildContext context, core.ServerView server) async {
   core.Invitation? i;
   if (!await attempt(() async => i = await core.invite(id: server.id)) || !context.mounted) return;
-  await showDialog<void>(
+  await _showCode(context, 'Sign in another device', 'In Sonora on the other device, scan this code or paste the link where it asks for an address. It works once, within five minutes. Anyone who has it can sign in as you, so do not share it.', i!);
+}
+
+Future<void> _showCode(BuildContext context, String title, String text, core.Invitation i) => showDialog<void>(
     context: context,
     useRootNavigator: true,
     builder: (c) => AlertDialog(
-      title: const Text('Sign in another device'),
+      title: Text(title),
       content: SizedBox(
         width: 360,
         child: SingleChildScrollView(
@@ -115,8 +154,8 @@ Future<void> showInvitation(BuildContext context, core.ServerView server) async 
             mainAxisSize: MainAxisSize.min,
             spacing: 16,
             children: [
-              const Text('In Sonora on the other device, scan this code or paste the link where it asks for an address. It works once, within five minutes. Anyone who has it can sign in as you, so do not share it.', style: TextStyle(color: C.dim)),
-              QrCode(i!.rows),
+              Text(text, style: const TextStyle(color: C.dim)),
+              QrCode(i.rows),
             ],
           ),
         ),
@@ -124,7 +163,7 @@ Future<void> showInvitation(BuildContext context, core.ServerView server) async 
       actions: [
         TextButton(
           onPressed: () async {
-            await Clipboard.setData(ClipboardData(text: i!.link));
+            await Clipboard.setData(ClipboardData(text: i.link));
             say('Link copied');
           },
           child: const Text('Copy link'),
@@ -133,7 +172,6 @@ Future<void> showInvitation(BuildContext context, core.ServerView server) async 
       ],
     ),
   );
-}
 
 /// The devices that are signed in on a server.
 Future<void> showDevices(BuildContext context, core.ServerView server) => showDialog<void>(context: context, useRootNavigator: true, builder: (_) => _Devices(server));
