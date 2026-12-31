@@ -1,11 +1,11 @@
 use crate::calm::{Paced, low_priority};
-use crate::{App, db::next_rev, now_ms, random_hex};
+use crate::{App, db::next_rev, now_ms, random_hex, tempo};
 use anyhow::{Context, Result, anyhow, bail};
 use lofty::config::ParseOptions;
 use lofty::file::{AudioFile, FileType, TaggedFile, TaggedFileExt};
 use lofty::picture::PictureType;
 use lofty::probe::Probe;
-use lofty::tag::ItemKey;
+use lofty::tag::{ItemKey, Tag};
 use notify::{RecursiveMode, Watcher};
 use rusqlite::{OptionalExtension, params};
 use serde::Serialize;
@@ -67,6 +67,22 @@ pub fn run(app: Arc<App>, rx: Receiver<Msg>) {
             _watcher = watch(&app, &roots);
             watched = roots;
         }
+        // Only songs from before a server update are left here, so this normally ends at once.
+        let mut news = None;
+        match tempo::fill(&app, || {
+            news = news.take().or_else(|| rx.try_recv().ok());
+            news.is_some()
+        }) {
+            Ok(n) if n > 0 => app.hub.library_changed(),
+            Ok(_) => {}
+            Err(e) => report(&app, format!("tempo and key: {e:#}")),
+        }
+        if let Some(m) = news {
+            if matches!(m, Msg::Changed) {
+                settle(&rx);
+            }
+            continue;
+        }
         if !fill_waveforms(&app, &rx) {
             match rx.recv_timeout(Duration::from_secs(6 * 3600)) {
                 Ok(Msg::Changed) => settle(&rx),
@@ -108,7 +124,7 @@ fn report(app: &App, msg: String) {
     }
 }
 
-fn scan_all(app: &App) {
+pub fn scan_all(app: &App) {
     *app.scan_status.lock().unwrap() = Status { running: true, ..Default::default() };
     match libraries(app) {
         Ok(libs) => {
@@ -230,18 +246,20 @@ fn split_name(stem: &str) -> (i64, &str) {
     }
 }
 
+pub fn first_tag(tags: &[&Tag], keys: &[ItemKey]) -> String {
+    keys.iter()
+        .flat_map(|k| tags.iter().filter_map(move |t| t.get_string(*k)))
+        .map(str::trim)
+        .find(|s| !s.is_empty())
+        .unwrap_or("")
+        .to_owned()
+}
+
 fn index_file(app: &App, lib: &Library, f: &Found, folder_art: &mut HashMap<PathBuf, String>) -> Result<()> {
     let file = Probe::open(&f.path)?.options(ParseOptions::new()).guess_file_type()?.read()?;
     let props = file.properties();
     let tags: Vec<_> = file.primary_tag().into_iter().chain(file.tags()).collect();
-    let get = |keys: &[ItemKey]| -> String {
-        keys.iter()
-            .flat_map(|k| tags.iter().filter_map(move |t| t.get_string(*k)))
-            .map(str::trim)
-            .find(|s| !s.is_empty())
-            .unwrap_or("")
-            .to_owned()
-    };
+    let get = |keys: &[ItemKey]| first_tag(&tags, keys);
     let stem = f.path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
     let (name_no, name_title) = split_name(&stem);
     let or = |a: String, b: &str| if a.is_empty() { b.to_owned() } else { a };
@@ -322,6 +340,7 @@ fn index_file(app: &App, lib: &Library, f: &Found, folder_art: &mut HashMap<Path
             chapters.to_string()
         ],
     )?;
+    tempo::save(&c, &id, &tempo::from_tags(get))?;
     Ok(())
 }
 

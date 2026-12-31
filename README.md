@@ -65,6 +65,7 @@ Lossless, gapless, and with the shape of every song in the seek bar.
 - Waveform seek bar for every song
 - Lyrics that move along with the song
 - Daily mixes, song radio and autoplay, worked out on your device
+- 🆕 Sort, filter and mix by BPM and key, from the tags of your DJ program
 - Listening stats and history
 - Sleep timer, queue, and control of your other devices
 

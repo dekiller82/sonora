@@ -5,6 +5,7 @@ use crate::output::open_device;
 use crate::mixes::{self, Heard, Mix};
 use crate::player::{Listened, Player, Repeat, Sleep, Sound, State};
 use crate::podcasts;
+use crate::tempo;
 use crate::server::{self, Config, Play, Server};
 use crate::source::HttpSource;
 use crate::speakers::Home;
@@ -726,6 +727,12 @@ impl Sonora {
         let all = self.all();
         let seeds: Vec<&Song> = keys.iter().filter_map(|k| Some(&all.songs[*all.by_key.get(k)?])).collect();
         mixes::similar(&self.available(&all.songs), &seeds, &self.heard.read().unwrap(), n, &mut rand::make_rng())
+    }
+
+    /// Songs at the tempo of this one and in keys that fit, starting with itself.
+    pub fn tempo_mix(&self, key: &str, n: usize) -> Vec<String> {
+        let Some(seed) = self.song(key) else { return vec![] };
+        tempo::mix(&self.available(&self.all().songs), &seed, n, &mut rand::make_rng())
     }
 
     pub fn autoplay(&self) -> bool {

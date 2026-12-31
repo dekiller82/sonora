@@ -15,6 +15,7 @@ mod network;
 mod podcasts;
 pub mod scan;
 mod small;
+mod tempo;
 mod unused;
 pub mod update;
 

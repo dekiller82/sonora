@@ -160,6 +160,10 @@ Future<List<String>> similar({
   required int count,
 }) => RustLib.instance.api.crateApiAppSimilar(keys: keys, count: count);
 
+/// Keys of songs at the tempo of this one and in keys that fit, starting with itself. New each time.
+Future<List<String>> tempoMix({required String key, required int count}) =>
+    RustLib.instance.api.crateApiAppTempoMix(key: key, count: count);
+
 StreamQuality quality() => RustLib.instance.api.crateApiAppQuality();
 
 void setQuality({required StreamQuality q}) =>
@@ -477,6 +481,7 @@ class LibraryFilter {
 
   /// Also gives songs that cannot be played now.
   final bool unavailable;
+  final TempoRange? tempo;
 
   const LibraryFilter({
     required this.text,
@@ -486,6 +491,7 @@ class LibraryFilter {
     this.genre,
     required this.audiobooks,
     required this.unavailable,
+    this.tempo,
   });
 
   @override
@@ -496,7 +502,8 @@ class LibraryFilter {
       downloadedOnly.hashCode ^
       genre.hashCode ^
       audiobooks.hashCode ^
-      unavailable.hashCode;
+      unavailable.hashCode ^
+      tempo.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -509,7 +516,8 @@ class LibraryFilter {
           downloadedOnly == other.downloadedOnly &&
           genre == other.genre &&
           audiobooks == other.audiobooks &&
-          unavailable == other.unavailable;
+          unavailable == other.unavailable &&
+          tempo == other.tempo;
 }
 
 class MixView {
@@ -870,6 +878,12 @@ class SongView {
   final bool spoken;
   final List<ChapterView> chapters;
 
+  /// Beats per minute. Drum and bass that is tagged at half its tempo has the real one here.
+  final double? bpm;
+
+  /// In the Camelot notation, such as `8A`.
+  final String? musicalKey;
+
   const SongView({
     required this.key,
     required this.title,
@@ -895,6 +909,8 @@ class SongView {
     required this.available,
     required this.spoken,
     required this.chapters,
+    this.bpm,
+    this.musicalKey,
   });
 
   @override
@@ -922,7 +938,9 @@ class SongView {
       downloaded.hashCode ^
       available.hashCode ^
       spoken.hashCode ^
-      chapters.hashCode;
+      chapters.hashCode ^
+      bpm.hashCode ^
+      musicalKey.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -952,7 +970,9 @@ class SongView {
           downloaded == other.downloaded &&
           available == other.available &&
           spoken == other.spoken &&
-          chapters == other.chapters;
+          chapters == other.chapters &&
+          bpm == other.bpm &&
+          musicalKey == other.musicalKey;
 }
 
 /// How the sound is shaped.
@@ -1057,6 +1077,61 @@ class StreamQuality {
           runtimeType == other.runtimeType &&
           home == other.home &&
           mobile == other.mobile;
+}
+
+/// Every part that is set must fit.
+class TempoRange {
+  /// Lowest and highest beats per minute.
+  final int? from;
+  final int? to;
+
+  /// Songs at half or double that tempo fit too.
+  final bool halfDouble;
+
+  /// Only songs without a tempo.
+  final bool noBpm;
+
+  /// Camelot keys. Empty means all.
+  final List<String> keys;
+
+  /// Keys that mix well with those fit too.
+  final bool nearKeys;
+
+  /// Only songs without a key.
+  final bool noKey;
+
+  const TempoRange({
+    this.from,
+    this.to,
+    required this.halfDouble,
+    required this.noBpm,
+    required this.keys,
+    required this.nearKeys,
+    required this.noKey,
+  });
+
+  @override
+  int get hashCode =>
+      from.hashCode ^
+      to.hashCode ^
+      halfDouble.hashCode ^
+      noBpm.hashCode ^
+      keys.hashCode ^
+      nearKeys.hashCode ^
+      noKey.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is TempoRange &&
+          runtimeType == other.runtimeType &&
+          from == other.from &&
+          to == other.to &&
+          halfDouble == other.halfDouble &&
+          noBpm == other.noBpm &&
+          keys == other.keys &&
+          nearKeys == other.nearKeys &&
+          noKey == other.noKey;
 }
 
 class UpdateView {

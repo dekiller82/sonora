@@ -10,6 +10,7 @@ import 'src/rust/api/app.dart' as core;
 import 'src/rust/api/app.dart';
 import 'src/rust/api/downloads.dart' as keep;
 import 'src/rust/api/downloads.dart' show KeptPlaylist;
+import 'widgets/tempo.dart' show TempoFilter;
 
 class Album {
   Album(this.key, this.songs);
@@ -68,6 +69,10 @@ class Store extends ChangeNotifier {
   bool losslessOnly = false;
   bool downloadedOnly = false;
   bool audiobooks = false;
+  TempoFilter tempo = const TempoFilter();
+
+  /// Some song has a BPM or key tag, so sorting and filtering by them makes sense.
+  bool hasTempo = false;
 
   final player = ValueNotifier<PlayerView?>(null);
 
@@ -122,9 +127,23 @@ class Store extends ChangeNotifier {
     downloadedOnly: downloadedOnly,
     audiobooks: audiobooks,
     unavailable: false,
+    tempo: !_byTempo
+        ? null
+        : TempoRange(
+            from: tempo.from <= TempoFilter.lowest ? null : tempo.from,
+            to: tempo.to >= TempoFilter.highest ? null : tempo.to,
+            halfDouble: tempo.halfDouble,
+            noBpm: tempo.noBpm,
+            keys: tempo.keys.toList(),
+            nearKeys: tempo.nearKeys,
+            noKey: tempo.noKey,
+          ),
   );
 
-  bool get filtered => onServers.isNotEmpty || losslessOnly || downloadedOnly;
+  /// Audiobooks have no tempo.
+  bool get _byTempo => tempo.on && !audiobooks;
+
+  bool get filtered => onServers.isNotEmpty || losslessOnly || downloadedOnly || _byTempo;
 
   void setFilter(VoidCallback change) {
     change();
@@ -141,6 +160,7 @@ class Store extends ChangeNotifier {
     final pictures = await core.artistPictures();
     if (load != _load) return; // a newer reload is running
     songs = list;
+    hasTempo = all.any((s) => s.bpm != null || s.musicalKey != null);
     byKey = {for (final s in all.followedBy(books)) s.key: s};
     downloading = core.downloading().toSet();
     downloadsWait = keep.downloadsWait();

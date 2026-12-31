@@ -252,6 +252,7 @@ class _CollectionPageState extends State<CollectionPage> {
                         number: phone && widget.album == null ? null : (widget.album != null && s.trackNo > 0 ? s.trackNo : i + 1),
                         showCover: widget.album == null,
                         showAlbum: widget.album == null,
+                        showTempo: widget.mix?.id.startsWith('tempo') ?? false,
                         onPlay: () => s.spoken ? core.play(keys: all.toList(), index: i) : store.playSongs(songs, index: i, from: title),
                         menu: [
                           if (list != null && (list.mine || list.sharing == 2))

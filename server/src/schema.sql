@@ -26,6 +26,9 @@ CREATE INDEX IF NOT EXISTS tracks_moved ON tracks(library_id, size, mtime) WHERE
 CREATE INDEX IF NOT EXISTS tracks_artist ON tracks(album_artist);
 CREATE TABLE IF NOT EXISTS waves(
   track_id TEXT PRIMARY KEY REFERENCES tracks(id) ON DELETE CASCADE, mtime INTEGER NOT NULL, wave BLOB NOT NULL);
+-- What the tags say. A song without a row has not been read yet.
+CREATE TABLE IF NOT EXISTS tempos(
+  track_id TEXT PRIMARY KEY REFERENCES tracks(id) ON DELETE CASCADE, bpm REAL, key TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS likes(
   user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   track_id TEXT NOT NULL REFERENCES tracks(id) ON DELETE CASCADE,
