@@ -15,6 +15,7 @@ import 'src/rust/frb_generated.dart';
 import 'state.dart';
 import 'theme.dart';
 import 'widgets/common.dart';
+import 'window_frame.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -30,7 +31,7 @@ Future<void> main() async {
   } catch (e) {
     problem = errorText(e);
   }
-  runApp(SonoraApp(problem: problem));
+  runApp(WindowFrame(child: SonoraApp(problem: problem)));
   if (problem != null) return;
   // The connections may have been cut while the app was in the background.
   AppLifecycleListener(onResume: core.reconnect);

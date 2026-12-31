@@ -1,7 +1,9 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'history.dart';
 import 'layout.dart';
 import 'pages/browse.dart';
 import 'pages/servers.dart';
@@ -10,6 +12,7 @@ import 'state.dart';
 import 'theme.dart';
 import 'widgets/common.dart';
 import 'widgets/player.dart';
+import 'window_frame.dart';
 
 /// The frame around every page: panels on wide windows, tabs on phones.
 class Shell extends StatefulWidget {
@@ -20,7 +23,8 @@ class Shell extends StatefulWidget {
 
 class _ShellState extends State<Shell> with SingleTickerProviderStateMixin {
   late final _open = AnimationController(vsync: this, duration: Motion.playerOpen, reverseDuration: Motion.playerClose);
-  int _tab = 0;
+  final _observer = PageHistoryObserver();
+  int get _tab => history.tab;
   SidePanelKind? _panel = SidePanelKind.playing;
   String? _error;
 
@@ -28,6 +32,11 @@ class _ShellState extends State<Shell> with SingleTickerProviderStateMixin {
   void initState() {
     super.initState();
     closePlayer = _close;
+    history
+      ..reset()
+      ..addListener(_moved);
+    onWindowBack = _back;
+    onWindowForward = history.forward;
     HardwareKeyboard.instance.addHandler(_key);
     store.player.addListener(_showError);
   }
@@ -35,16 +44,41 @@ class _ShellState extends State<Shell> with SingleTickerProviderStateMixin {
   @override
   void dispose() {
     closePlayer = null;
+    history.removeListener(_moved);
+    onWindowBack = onWindowForward = null;
     HardwareKeyboard.instance.removeHandler(_key);
     store.player.removeListener(_showError);
     _open.dispose();
     super.dispose();
   }
 
-  bool _key(KeyEvent e) => handleKey(e, onSearch: () {
-    _search();
-    searchFocus.requestFocus();
-  });
+  void _moved() => setState(() {});
+
+  void _back() => _open.value > 0 ? _close() : history.back();
+
+  bool _key(KeyEvent e) {
+    final k = HardwareKeyboard.instance;
+    final mac = defaultTargetPlatform == TargetPlatform.macOS;
+    if (e is KeyDownEvent && (mac ? k.isMetaPressed : k.isAltPressed) && (ModalRoute.of(context)?.isCurrent ?? true)) {
+      if (e.logicalKey == (mac ? LogicalKeyboardKey.bracketLeft : LogicalKeyboardKey.arrowLeft)) {
+        _back();
+        return true;
+      }
+      if (e.logicalKey == (mac ? LogicalKeyboardKey.bracketRight : LogicalKeyboardKey.arrowRight)) {
+        history.forward();
+        return true;
+      }
+    }
+    return handleKey(e, onSearch: () {
+      _search();
+      searchFocus.requestFocus();
+    });
+  }
+
+  void _pointer(PointerDownEvent e) {
+    if (e.buttons == kBackMouseButton) _back();
+    if (e.buttons == kForwardMouseButton) history.forward();
+  }
 
   void _showError() {
     final e = store.player.value?.error;
@@ -62,14 +96,9 @@ class _ShellState extends State<Shell> with SingleTickerProviderStateMixin {
     open ? _expand() : _close();
   }
 
-  void _go(int tab) {
-    pages.currentState?.popUntil((r) => r.isFirst);
-    setState(() => _tab = tab);
-  }
-
   void _search() {
-    if (_tab == 1 && !(pages.currentState?.canPop() ?? false)) return;
-    _go(1);
+    if (_tab == 1 && history.atRoot) return;
+    history.go(1);
     // The new page takes the focus when it appears, so take it back.
     WidgetsBinding.instance.addPostFrameCallback((_) => searchFocus.requestFocus());
   }
@@ -88,6 +117,7 @@ class _ShellState extends State<Shell> with SingleTickerProviderStateMixin {
     final roots = phone ? const [HomePage(), SearchPage(), LibraryView()] : const [HomePage(), SearchPage(), HomePage()];
     final nav = Navigator(
       key: pages,
+      observers: [_observer],
       onGenerateRoute: (_) => PageRouteBuilder(pageBuilder: (_, _, _) => const SizedBox.shrink()),
       pages: [
         MaterialPage(
@@ -106,12 +136,16 @@ class _ShellState extends State<Shell> with SingleTickerProviderStateMixin {
         } else if (pages.currentState?.canPop() ?? false) {
           pages.currentState!.pop();
         } else if (_tab != 0) {
-          _go(0);
+          history.go(0);
         } else {
           SystemNavigator.pop();
         }
       },
-      child: Scaffold(body: phone ? _phone(nav) : _desktop(nav)),
+      child: Listener(
+        onPointerDown: _pointer,
+        // The top bar is the title bar, so nothing has to stay clear of it.
+        child: Scaffold(body: phone ? _phone(nav) : MediaQuery.removePadding(context: context, removeTop: true, child: _desktop(nav))),
+      ),
     );
   }
 
@@ -120,30 +154,7 @@ class _ShellState extends State<Shell> with SingleTickerProviderStateMixin {
     Widget panel(Widget child) => ClipRRect(borderRadius: BorderRadius.circular(8), child: child);
     return Column(
       children: [
-        SizedBox(
-          height: Sizes.topBar,
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 16),
-            child: Row(
-              children: [
-                const Icon(Icons.graphic_eq_rounded, color: C.accent, size: 28),
-                const SizedBox(width: 8),
-                const Text('Sonora', style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800)),
-                const Spacer(),
-                Pressable(
-                  label: 'Home',
-                  onTap: () => _go(0),
-                  child: Container(width: 48, height: 48, decoration: const BoxDecoration(color: C.raised, shape: BoxShape.circle), child: Icon(_tab == 0 ? Icons.home_rounded : Icons.home_outlined, color: C.text)),
-                ),
-                const SizedBox(width: 8),
-                ConstrainedBox(constraints: BoxConstraints(maxWidth: (width * .4).clamp(200, 474)), child: SearchField(onFocus: _search)),
-                const Spacer(),
-                IconButton(tooltip: 'Listening stats', onPressed: () => openPage(const StatsPage()), icon: const Icon(Icons.insights_rounded)),
-                IconButton(tooltip: 'Servers and settings', onPressed: () => openPage(const ServersPage()), icon: const Icon(Icons.settings_outlined)),
-              ],
-            ),
-          ),
-        ),
+        _topBar(width),
         Expanded(
           child: Padding(
             padding: const EdgeInsets.symmetric(horizontal: Sizes.gap),
@@ -176,6 +187,57 @@ class _ShellState extends State<Shell> with SingleTickerProviderStateMixin {
         SpeakerStrip(onTap: () => _togglePanel(SidePanelKind.devices)),
         PlayerBar(panel: width >= Sizes.rightPanelWidth ? _panel : null, onPanel: _togglePanel),
       ],
+    );
+  }
+
+  Widget _topBar(double width) {
+    Widget control(Widget child) => WindowArea(WindowPart.control, child: child);
+    Widget arrow(String name, IconData icon, VoidCallback? run) => control(IconButton(
+      tooltip: name,
+      onPressed: run,
+      constraints: const BoxConstraints.tightFor(width: 40, height: 40),
+      padding: EdgeInsets.zero,
+      icon: Icon(icon, size: 32),
+    ));
+    return WindowArea(
+      WindowPart.drag,
+      child: SizedBox(
+        height: Sizes.topBar,
+        child: NavigationToolbar(
+          middleSpacing: 8,
+          leading: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const SizedBox(width: 16),
+              const Icon(Icons.graphic_eq_rounded, color: C.accent, size: 28),
+              if (width >= 900) ...const [SizedBox(width: 8), Text('Sonora', style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800))],
+              const SizedBox(width: 12),
+              arrow('Go back', Icons.chevron_left_rounded, history.canGoBack ? _back : null),
+              arrow('Go forward', Icons.chevron_right_rounded, history.canGoForward ? history.forward : null),
+            ],
+          ),
+          middle: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              control(Pressable(
+                label: 'Home',
+                onTap: () => history.go(0),
+                child: Container(width: 48, height: 48, decoration: const BoxDecoration(color: C.raised, shape: BoxShape.circle), child: Icon(_tab == 0 ? Icons.home_rounded : Icons.home_outlined, color: C.text)),
+              )),
+              const SizedBox(width: 8),
+              Flexible(child: ConstrainedBox(constraints: BoxConstraints(maxWidth: (width * .4).clamp(200, 474)), child: control(SearchField(onFocus: _search)))),
+            ],
+          ),
+          trailing: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              control(IconButton(tooltip: 'Listening stats', onPressed: () => openPage(const StatsPage()), icon: const Icon(Icons.insights_rounded))),
+              control(IconButton(tooltip: 'Servers and settings', onPressed: () => openPage(const ServersPage()), icon: const Icon(Icons.settings_outlined))),
+              SizedBox(width: ownTitleBar ? WindowFrame.buttons + 8 : 16),
+            ],
+          ),
+        ),
+      ),
     );
   }
 
@@ -213,7 +275,7 @@ class _ShellState extends State<Shell> with SingleTickerProviderStateMixin {
                                 selected: _tab == i,
                                 button: true,
                                 child: InkResponse(
-                                  onTap: () => _go(i),
+                                  onTap: () => history.go(i),
                                   child: Column(
                                     mainAxisAlignment: MainAxisAlignment.center,
                                     children: [
