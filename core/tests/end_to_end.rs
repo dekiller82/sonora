@@ -23,6 +23,17 @@ impl Drop for Host {
     }
 }
 
+/// Below the range that the system hands out by itself, so no connection of another test can be on it.
+fn free_port() -> u16 {
+    static NEXT: std::sync::LazyLock<std::sync::atomic::AtomicU16> = std::sync::LazyLock::new(|| std::sync::atomic::AtomicU16::new((std::process::id() % 10_000) as u16));
+    loop {
+        let p = 20_000 + NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % 12_000;
+        if std::net::TcpListener::bind(("127.0.0.1", p)).is_ok() {
+            return p;
+        }
+    }
+}
+
 fn target_dir() -> PathBuf {
     let mut p = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../target/debug/sonora-server");
     p.set_extension(std::env::consts::EXE_EXTENSION);
@@ -46,7 +57,7 @@ async fn host(name: &str, files: &[(&str, &str)]) -> Host {
         std::fs::create_dir_all(to.parent().unwrap()).unwrap();
         std::fs::copy(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/audio").join(from), to).unwrap();
     }
-    let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let port = free_port();
     let h = Host { proc: spawn(&dir, port), base: format!("http://127.0.0.1:{port}"), port, dir, music };
     until("the server to start", async || reqwest_get(&h.base).await).await;
     h
