@@ -133,6 +133,7 @@ impl Peer {
         // Notes from apps that were answered. Every note is different, even with the same content.
         let mut answered = VecDeque::new();
         let mut place = None;
+        let mut strict = None;
         loop {
             let g = guests();
             if place != Some(g.knock) {
@@ -151,6 +152,9 @@ impl Peer {
                 continue;
             }
             let here = Spot { knock: hex::encode(g.knock.0), ..self.spot(&r.seen) };
+            if strict.replace(here.strict) != Some(here.strict) {
+                tracing::info!("This router uses {} outside port for every destination", if here.strict { "a new" } else { "the same" });
+            }
             told.retain(|d, _| g.doors.contains(d));
             let due: Vec<Door> = g.doors.iter().filter(|d| told.get(d).is_none_or(|(s, at)| *s != here || at.elapsed() > REPEAT)).copied().collect();
             let left = futures_util::stream::iter(due).map(|d| {
@@ -174,6 +178,7 @@ impl Peer {
                     answered.pop_front();
                 }
                 let Some(app) = app else { continue };
+                tracing::info!("An app elsewhere is asking for a connection. Its router uses {} outside port for every destination", if app.strict { "a new" } else { "the same" });
                 let socket = self.socket.clone();
                 tokio::spawn(async move {
                     if app.strict && let Some(ip) = outside(&app) {
