@@ -111,7 +111,7 @@ function dashboard() {
       lookup.replaceChildren(...[
         el("label", {class: "check"}, el("input", {type: "checkbox", checked: s.lookup.enabled, onchange: async e => { try { await api("PUT", "/admin/settings", {lookup: e.target.checked}) } catch (x) { alertText(x.message) } lastLookup = ""; status(); }}), "Look up what is missing"),
         s.lookup.enabled && s.lookup.left > 0 && el("p", {}, `${s.lookup.left.toLocaleString()} albums and artists left`),
-        s.lookup.enabled && s.lookup.error && el("p", {class: "err"}, s.lookup.error)].filter(Boolean));
+        ...(s.lookup.enabled && s.lookup.error ? s.lookup.error.split("\n").map(e => el("p", {class: "err"}, e)) : [])].filter(Boolean));
     }
     if (s.remote.home) apps.replaceChildren(el("p", {}, "On your home network, sign in to the Sonora app with this address:"), el("code", {}, s.remote.home));
     const r = s.remote, now = JSON.stringify(r);
