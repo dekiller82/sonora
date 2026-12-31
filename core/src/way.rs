@@ -31,6 +31,10 @@ struct Inner {
     /// The server's address on the owner's Tailscale network, if they chose that.
     other: RwLock<Option<String>>,
     state: Mutex<State>,
+    /// What it is doing now to reach the server, for people. Empty when it does nothing.
+    progress: Arc<RwLock<String>>,
+    /// Why the last try from elsewhere failed.
+    problem: RwLock<Option<String>>,
     /// Goes up when this device changed networks, which ends every connection at once.
     network: watch::Sender<u64>,
 }
@@ -65,6 +69,8 @@ impl Way {
             address: RwLock::new(address),
             other: Default::default(),
             state: Default::default(),
+            progress: Default::default(),
+            problem: Default::default(),
             network: watch::channel(0).0,
         });
         let me = inner.clone();
@@ -93,7 +99,7 @@ impl Way {
     }
 
     pub fn allow(&self, on: bool) {
-        if self.inner.allowed.swap(on, Relaxed) && !on {
+        if self.inner.allowed.swap(on, Relaxed) != on {
             self.network_changed();
         }
     }
@@ -102,9 +108,19 @@ impl Way {
         self.inner.network.send_modify(|n| *n += 1);
     }
 
-    /// Why the last try from elsewhere failed.
+    /// What it is doing, or else why the last try from elsewhere failed.
     pub fn problem(&self) -> Option<String> {
-        self.inner.state.try_lock().ok()?.failed.as_ref().map(|f| f.1.clone())
+        let now = self.inner.progress.read().unwrap().clone();
+        if now.is_empty() { self.inner.problem.read().unwrap().clone() } else { Some(now) }
+    }
+
+    pub fn progress(&self) -> Arc<RwLock<String>> {
+        self.inner.progress.clone()
+    }
+
+    /// Waits until there is a way to the server, however long that takes, and says why when there is none.
+    pub async fn reach(&self) -> Result<()> {
+        self.inner.enter().await.map(drop)
     }
 
     pub fn is_away(&self) -> bool {
@@ -161,6 +177,12 @@ impl Inner {
     }
 
     async fn enter(&self) -> Result<To> {
+        let r = self.find_way().await;
+        *self.problem.write().unwrap() = r.as_ref().err().map(|e| format!("{e:#}"));
+        r
+    }
+
+    async fn find_way(&self) -> Result<To> {
         let mut s = self.state.lock().await;
         let fresh = |t: Option<Instant>, secs| t.is_some_and(|t| t.elapsed() < Duration::from_secs(secs));
         let network = *self.network.borrow();
@@ -190,9 +212,11 @@ impl Inner {
             if let Some((at, why)) = &s.failed && at.elapsed() < Duration::from_secs(5) {
                 bail!("{why}");
             }
+            // Also cleared when this is given up halfway.
+            let doing = Doing(&self.progress);
             let away = async {
                 match self.door.filter(|_| self.allowed.load(Relaxed)) {
-                    Some(d) => connect(&d, self.pin).await,
+                    Some(d) => connect(&d, self.pin, |step| *doing.0.write().unwrap() = step.into()).await,
                     None => Err(at_home),
                 }
             };
@@ -237,11 +261,19 @@ enum To {
     Away(quinn::SendStream, quinn::RecvStream),
 }
 
-async fn connect(door: &Door, pin: Pin) -> Result<quinn::Connection> {
+struct Doing<'a>(&'a RwLock<String>);
+
+impl Drop for Doing<'_> {
+    fn drop(&mut self) {
+        self.0.write().unwrap().clear();
+    }
+}
+
+async fn connect(door: &Door, pin: Pin, step: impl Fn(&str)) -> Result<quinn::Connection> {
     // Only builds for development can use another network.
     let start: Vec<String> = std::env::var("SONORA_DHT").ok().filter(|_| cfg!(debug_assertions)).into_iter().collect();
     let peer = Peer::new(None, &start)?;
-    let (c, steps) = peer.connect(door, pin).await?;
+    let (c, steps) = peer.connect(door, pin, step).await?;
     tracing::info!("connected from elsewhere in {:?}", steps.connected);
     Ok(c) // this device leaves the public network here, because only the search needed it
 }

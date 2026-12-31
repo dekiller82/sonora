@@ -186,7 +186,17 @@ pub fn unreachable(e: impl std::error::Error) -> anyhow::Error {
 }
 
 pub fn client(tls: rustls::ClientConfig) -> Result<Client> {
-    Ok(Client::builder().tls_backend_preconfigured(tls).https_only(true).connect_timeout(Duration::from_secs(8)).read_timeout(Duration::from_secs(30)).build()?)
+    client_within(tls, 8)
+}
+
+/// For connections through a [`Way`], which first has to find the server. From elsewhere that can take a while, and
+/// giving up early would only start it over.
+fn patient_client(tls: rustls::ClientConfig) -> Result<Client> {
+    client_within(tls, 150)
+}
+
+fn client_within(tls: rustls::ClientConfig, seconds: u64) -> Result<Client> {
+    Ok(Client::builder().tls_backend_preconfigured(tls).https_only(true).connect_timeout(Duration::from_secs(seconds)).read_timeout(Duration::from_secs(30)).build()?)
 }
 
 /// The settings for a server whose key is known. An empty `pin` stands for a public certificate.
@@ -328,13 +338,16 @@ fn is_address(a: &str) -> bool {
 }
 
 /// Signs in with a link that another device showed.
-pub async fn join(link: &str, device: &str) -> Result<Config> {
+pub async fn join(link: &str, device: &str, progress: impl FnOnce(Arc<RwLock<String>>)) -> Result<Config> {
     let Link { address, code, pin, door, other } = read_link(link).ok_or_else(|| anyhow!("This is not a sign-in code of a Sonora server."))?;
-    let http = client(trust(&pin)?)?;
+    let http = patient_client(trust(&pin)?)?;
+    let from_afar = door.is_some() || other.is_some();
     let way = Way::new(address.clone(), None, http.clone(), Pin::parse(&pin).expect("read before"), door.as_deref().and_then(Door::parse), true)?;
     way.set_other(other);
     let base = way.base();
-    let i = info(&http, &base).await.map_err(|e| way.problem().map_or(e, |p| anyhow!(p)))?;
+    progress(way.progress());
+    way.reach().await.map_err(|e| if from_afar || e.to_string() != UNREACHABLE { e } else { anyhow!("The server is not on this network, and this code only works there. For a code that works anywhere, listening away from home has to be on when it is made.") })?;
+    let i = info(&http, &base).await?;
     let r = http.post(format!("{base}/api/v1/join")).json(&json!({"code": code, "device": device})).send().await.map_err(unreachable)?;
     let v = checked(r).await?.json::<Value>().await?;
     let text = |k: &str| v[k].as_str().unwrap_or_default().to_owned();
@@ -358,7 +371,7 @@ impl Server {
         let mut library: Library = load(&dir.join("library.json"));
         library.tracks.retain(|_, t| safe(t));
         let user: UserData = load(&dir.join("user.json"));
-        let http = client(tls.clone())?;
+        let http = patient_client(tls.clone())?;
         let way = match config.pin.as_deref().and_then(Pin::parse) {
             Some(pin) => {
                 let address = load::<Option<String>>(&dir.join("address.json")).unwrap_or_else(|| config.address.clone());
@@ -405,6 +418,11 @@ impl Server {
         if let Some(w) = &self.way {
             w.network_changed();
         }
+    }
+
+    /// What it is doing while it connects.
+    pub fn explain_connecting(&self) -> Option<String> {
+        self.way.as_ref().and_then(Way::problem)
     }
 
     /// Adds why the connection from elsewhere failed.

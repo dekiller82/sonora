@@ -124,6 +124,7 @@ pub struct Sonora {
     pub(crate) home: Home,
     pub(crate) rt: tokio::runtime::Handle,
     metered: std::sync::atomic::AtomicBool,
+    joining: RwLock<Arc<RwLock<String>>>,
     /// Goes up when this device changed networks.
     network: tokio::sync::watch::Sender<u64>,
     /// Songs that were opened as a small copy.
@@ -174,6 +175,7 @@ impl Sonora {
             player: Default::default(),
             home: Default::default(),
             metered: Default::default(),
+            joining: Default::default(),
             network: tokio::sync::watch::channel(0).0,
             small: Default::default(),
             rt: tokio::runtime::Handle::current(),
@@ -276,13 +278,18 @@ impl Sonora {
 
     /// Signs in with a QR code's link, without a password.
     pub async fn join(self: &Arc<Self>, link: &str) -> Result<()> {
-        let config = server::join(link, &self.device_name).await?;
+        let config = server::join(link, &self.device_name, |p| *self.joining.write().unwrap() = p).await?;
         // The link and what the app says about it count as the answer.
         if self.away().is_none() && server::read_link(link).is_some_and(|l| l.door.is_some()) {
             self.set_away(true)?;
         }
         let away = server::read_link(link).is_some_and(|l| l.door.is_some());
         self.signed_in(config, away).await
+    }
+
+    /// What [`Self::join`] is doing now, for people. Empty when there is nothing to say.
+    pub fn join_progress(&self) -> String {
+        self.joining.read().unwrap().read().unwrap().clone()
     }
 
     /// Shows a code for a signed-in device to scan. Then [`Self::wait_for_approval`] signs this one in.

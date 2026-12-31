@@ -98,7 +98,10 @@ pub fn servers() -> Vec<ServerView> {
             name: s.config.name.clone(),
             address: s.address(),
             username: s.config.username.clone(),
-            problem: s.problem.read().unwrap().clone(),
+            problem: match s.problem.read().unwrap().clone() {
+                p if p == "Connecting" => s.explain_connecting().unwrap_or(p),
+                p => p,
+            },
             away: s.is_away(),
             away_offered: s.user.read().unwrap().away,
             tracks: s.library.read().unwrap().tracks.len() as u32,
@@ -127,6 +130,12 @@ pub async fn add_server(address: String, pin: String, username: String, password
 /// Signs in with the link of a QR code.
 pub async fn join_server(link: String) -> Result<()> {
     run(async move { app().join(&link).await }).await
+}
+
+/// What `join_server` is doing now. Empty when there is nothing to say.
+#[frb(sync)]
+pub fn join_progress() -> String {
+    app().join_progress()
 }
 
 /// The address in a sign-in link, or nothing when it is something else.

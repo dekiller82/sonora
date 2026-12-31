@@ -51,7 +51,10 @@ async fn ask(app: &Sonora, method: &str, path: &str, body: Option<Value>) -> any
 fn plays_from_elsewhere_and_lets_nobody_else_in() {
     let network = mainline::Testnet::builder(10).build().unwrap();
     // SAFETY: this program has no other thread that reads the environment yet.
-    unsafe { std::env::set_var("SONORA_DHT", &network.bootstrap[0]) };
+    unsafe {
+        std::env::set_var("SONORA_DHT", &network.bootstrap[0]);
+        std::env::set_var("SONORA_DHT_DELAY", "9000");
+    }
     if std::env::var_os("SHOW").is_some() { tracing_subscriber::fmt().with_env_filter("sonora_core=debug,sonora_away=debug").init(); }
     tokio::runtime::Runtime::new().unwrap().block_on(run());
 }
@@ -91,11 +94,11 @@ async fn run() {
     tokio::time::sleep(Duration::from_secs(3)).await;
     assert!(!phone.servers()[0].is_away(), "it used the public network unasked");
     phone.set_away(true).unwrap();
-    until("the connection from elsewhere", async || { let r = ask(&phone, "GET", "/me", None).await; if let Err(e) = &r { println!("{:#}", phone.servers()[0].explain(anyhow::anyhow!("{e}"))); } r.is_ok() }).await;
-    assert!(phone.servers()[0].is_away() && phone.servers()[0].plain().is_none());
+    // One request has to be enough, however long the way takes. The real network is much slower than this one.
     let track = phone.songs(&Filter::default())[0].track().id.clone();
     let got = phone.servers()[0].request("GET".parse().unwrap(), &format!("/tracks/{track}/stream"), None).await.unwrap().bytes().await.unwrap();
     assert!(got == std::fs::read(&song).unwrap());
+    assert!(phone.servers()[0].is_away() && phone.servers()[0].plain().is_none());
 
     // From elsewhere a password does nothing, and neither does a token on another device's connection.
     let s = phone.servers()[0].clone();
@@ -108,14 +111,7 @@ async fn run() {
 
     // A code lets a new device in from elsewhere, once.
     let laptop = app("laptop");
-    until("the way in for the code", async || match laptop.join(&recovery).await {
-        Ok(()) => true,
-        Err(e) => {
-            println!("{e:#}");
-            false
-        }
-    })
-    .await;
+    laptop.join(&recovery).await.unwrap();
     assert_eq!(laptop.away(), Some(true));
     until("the laptop's own way in", async || laptop.servers()[0].is_away() && !laptop.songs(&Filter::default()).is_empty()).await;
     assert!(app("thief").join(&recovery).await.is_err());
