@@ -11,7 +11,7 @@ import 'package:sonora/widgets/player.dart';
 import 'package:sonora/widgets/waveform.dart';
 
 const _song = SongView(key: 'k', title: 'Song', artist: 'Artist', album: 'Album', albumKey: 'a', albumArtist: 'Artist', artistKey: 'b', trackNo: 1, discNo: 1, year: 2020, genre: '', durationMs: 240000, codec: 'flac', sampleRate: 44100, bitDepth: 16, bitrate: 900, lossless: true, art: '', servers: [], added: 0, downloaded: false, available: true, spoken: false, chapters: []);
-const _player = PlayerView(playing: false, loading: false, song: _song, uid: 1, index: 0, queueLen: 1, queueRev: 1, positionMs: 60000, durationMs: 240000, shuffle: false, repeat: RepeatMode.off, volume: .6, fileRate: 44100, outputRate: 44100, speed: 1, levelled: false, remote: false, small: 0);
+const _player = PlayerView(playing: false, loading: false, song: _song, uid: 1, index: 0, queueLen: 1, queueRev: 1, positionMs: 60000, durationMs: 240000, shuffle: false, repeat: RepeatMode.off, volume: .6, fileRate: 44100, outputRate: 44100, speed: 1, levelled: false, remote: false, small: 0, device: '');
 
 void main() {
   // The stand-in font of the tests is so wide that the times would wrap.

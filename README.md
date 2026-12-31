@@ -60,7 +60,8 @@ Lossless, gapless, and with the shape of every song in the seek bar.
 - Lyrics that move along with the song
 - Daily mixes, song radio and autoplay, worked out on your device
 - Listening stats and history
-- Sleep timer, queue, and control of your other devices
+- Sleep timer and queue
+- Control your other devices, pick songs that play there, and move the music between them
 
 </td>
 <td valign="top">

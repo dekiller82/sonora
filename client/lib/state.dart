@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:path_provider/path_provider.dart';
 
 import 'layout.dart';
@@ -48,6 +49,15 @@ class Store extends ChangeNotifier {
   SpeakerView? get speaker => speakers.where((s) => s.active).firstOrNull;
   Map<String, int> liked = {};
 
+  /// The person's other devices.
+  List<DeviceView> get others => [for (final d in devices) if (!d.thisDevice) d];
+
+  /// The device whose player is shown and controlled here, unless it is this one.
+  DeviceView? get controlled => devices.where((d) => d.controlled).firstOrNull;
+
+  /// Another device that plays while nothing plays here.
+  DeviceView? get playingElsewhere => (player.value?.playing ?? false) || (player.value?.device ?? '').isNotEmpty ? null : others.where((d) => d.playing).firstOrNull;
+
   /// Where audiobook files stopped.
   Map<String, Progress> progress = {};
   Set<String> downloading = {};
@@ -74,7 +84,7 @@ class Store extends ChangeNotifier {
     await layout.open(dir);
     await core.openApp(
       dir: dir,
-      deviceName: Platform.isAndroid ? 'Phone' : Platform.localHostname,
+      deviceName: Platform.isAndroid ? await _phoneName() : Platform.localHostname,
       deviceKind: Platform.isAndroid ? 'phone' : 'desktop',
     );
     core.events().listen((e) {
@@ -86,6 +96,9 @@ class Store extends ChangeNotifier {
         case AppEvent.servers:
           servers = core.servers();
           notifyListeners();
+        case AppEvent.sent:
+          playingFrom = '';
+          notifyListeners();
         case AppEvent.devices:
           devices = core.devices();
           speakers = core.speakers();
@@ -96,6 +109,7 @@ class Store extends ChangeNotifier {
     core.playerStates().listen((p) async {
       playerAge.reset();
       final rev = p.queueRev.toInt();
+      if (p.device != (player.value?.device ?? '')) playingFrom = '';
       player.value = p;
       if (rev != _queueRev) {
         _queueRev = rev;
@@ -104,6 +118,16 @@ class Store extends ChangeNotifier {
     });
     servers = core.servers();
     await reload();
+  }
+
+  /// The name that Android shows for this phone, so that two phones can be told apart.
+  static Future<String> _phoneName() async {
+    try {
+      final name = await const MethodChannel('sonora/network').invokeMethod<String>('deviceName');
+      return name == null || name.trim().isEmpty ? 'Phone' : name.trim();
+    } on Exception {
+      return 'Phone';
+    }
   }
 
   LibraryFilter filter({String text = ''}) => LibraryFilter(

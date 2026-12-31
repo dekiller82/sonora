@@ -192,6 +192,89 @@ async fn devices_see_each_other_and_take_commands() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn one_device_controls_another_and_takes_over() {
+    let h = host("connect", &[("a.flac", "Band/Album/01 First.flac"), ("b.flac", "Band/Album/02 Second.flac"), ("b.opus", "Other/Record/01 Third.opus")]).await;
+    let ((phone, d1), (desktop, d2)) = (app("phone"), app("desktop"));
+    for a in [&phone, &desktop] {
+        sign_in(a, &h.base, "eren", "correct horse").await.unwrap();
+    }
+    add_library(&phone, &h).await;
+    let songs = |a: &Sonora| a.songs(&Filter::default()).iter().map(|s| s.key.clone()).collect::<Vec<_>>();
+    until("the library", async || songs(&phone).len() == 3 && songs(&desktop).len() == 3).await;
+    until("both devices", async || phone.devices().iter().filter(|d| d.controllable).count() == 2 && desktop.devices().len() == 2).await;
+    let keys = songs(&phone);
+    let id = |a: &Sonora| a.devices().into_iter().find(|d| !d.this).unwrap().id;
+    let there = id(&phone);
+    let queue = |a: &Sonora| a.player().queue().iter().map(|i| i.song.key.clone()).collect::<Vec<_>>();
+    let shown = |a: &Sonora| a.shown_queue().iter().map(|i| i.song.key.clone()).collect::<Vec<_>>();
+    let playing_key = |a: &Sonora| a.player().state().borrow().current.as_ref().map(|i| i.song.key.clone());
+    let view = |a: &Sonora| a.view().borrow().clone();
+
+    // Songs picked on the phone play on the desktop, and only there.
+    phone.control(Some(&there)).unwrap();
+    until("the view", async || view(&phone).device == "desktop").await;
+    phone.start(&keys, 1, None);
+    until("the desktop to get the queue", async || queue(&desktop) == keys && playing_key(&desktop) == Some(keys[1].clone())).await;
+    until("the phone to show it", async || shown(&phone) == keys && view(&phone).state.current.is_some_and(|i| i.song.key == keys[1])).await;
+    assert!(queue(&phone).is_empty());
+
+    // Every button works there.
+    phone.press(json!({"action": "pause"}));
+    until("the pause", async || !desktop.player().state().borrow().playing && !view(&phone).state.playing).await;
+    phone.press(json!({"action": "seek", "positionMs": 700}));
+    until("the seek", async || (650..800).contains(&desktop.player().state().borrow().position_ms)).await;
+    until("the position", async || (650..800).contains(&view(&phone).state.position_ms)).await;
+    for v in [0.9, 0.8, 0.5, 0.3] {
+        phone.press(json!({"action": "volume", "volume": v}));
+    }
+    until("the last volume", async || desktop.player().state().borrow().volume == 0.3).await;
+    phone.press(json!({"action": "repeat", "mode": "All"}));
+    phone.press(json!({"action": "sleep", "minutes": 5}));
+    until("repeat and the timer", async || { let s = view(&phone).state; s.repeat == sonora_core::player::Repeat::All && s.sleep.is_some() && desktop.player().state().borrow().sleep.is_some() }).await;
+    let last = phone.shown_queue()[2].uid;
+    phone.press(json!({"action": "move", "uid": last, "to": 0}));
+    let moved = [&keys[2], &keys[0], &keys[1]].map(String::clone);
+    assert_eq!(shown(&phone), moved, "the phone does not wait for the desktop");
+    until("the move", async || queue(&desktop) == moved).await;
+    phone.enqueue(&keys[..1], false);
+    until("the added song", async || queue(&desktop).len() == 4 && shown(&phone) == queue(&desktop)).await;
+
+    // The music moves to the phone, with its queue and position.
+    desktop.player().seek(500);
+    until("the seek", async || (450..600).contains(&desktop.player().state().borrow().position_ms)).await;
+    let before = queue(&desktop);
+    phone.take(&there).unwrap();
+    until("the phone to have it", async || queue(&phone) == before && playing_key(&phone) == Some(keys[1].clone())).await;
+    assert_eq!(phone.player().state().borrow().repeat, sonora_core::player::Repeat::All);
+    until("the own player", async || view(&phone).device.is_empty()).await;
+    phone.player().set_playing(false);
+
+    // And back, where the phone becomes the remote control.
+    phone.transfer(&there).unwrap();
+    until("the desktop again", async || phone.controlling() == Some(there.clone()) && view(&phone).device == "desktop" && queue(&desktop) == before).await;
+
+    // A device that does not want to be controlled does nothing, and the other one lets go.
+    desktop.set_controllable(false).unwrap();
+    until("the phone to let go", async || phone.controlling().is_none()).await;
+    assert!(phone.control(Some(&there)).is_err() && phone.take(&there).is_err());
+    let volume = desktop.player().state().borrow().volume;
+    for c in [json!({"action": "volume", "volume": 0.77}), json!({"action": "play", "keys": keys, "index": 0}), json!({"action": "hand_over"})] {
+        phone.send_command(&there, c).unwrap();
+    }
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!((desktop.player().state().borrow().volume, queue(&desktop)), (volume, before.clone()));
+    // It can still take music itself.
+    phone.player().set_playing(false);
+    phone.play(&keys, 2, None);
+    until("the phone's queue", async || playing_key(&phone) == Some(keys[2].clone())).await;
+    desktop.take(&id(&desktop)).unwrap();
+    until("the desktop to have it", async || playing_key(&desktop) == Some(keys[2].clone()) && queue(&desktop) == keys).await;
+    for d in [d1, d2] {
+        let _ = std::fs::remove_dir_all(d);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn library_survives_restarts_and_comes_back_online() {
     let mut h = host("restart", &[("a.flac", "Band/Album/01 First.flac"), ("b.flac", "Band/Album/02 Second.flac")]).await;
     let (app, dir) = app("laptop");
