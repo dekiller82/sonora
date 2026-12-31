@@ -172,6 +172,7 @@ function dashboard() {
     const n = q.rows.length, pic = svg("svg", {viewBox: `-4 -4 ${n + 8} ${n + 8}`, class: "qr", role: "img", "aria-label": "QR code"});
     pic.append(svg("path", {fill: "#000", d: q.rows.map((r, y) => [...r].map((c, x) => c === "1" ? `M${x} ${y}h1v1h-1z` : "").join("")).join("")}));
     open(title, () => [el("p", {}, "In the Sonora app on the other device, choose Scan a QR code. It works once, within five minutes. Whoever scans it is signed in, so do not share a picture of it."), pic,
+      el("p", {}, {anywhere: "It works on any network. Connecting from elsewhere can take a minute.", starting: "It works on your home network. From elsewhere it works once Listening away from home says On.", tailscale: "It works on your home network and your Tailscale network."}[q.reach] || "It works only on your home network. For other places, choose a way under Listening away from home first."),
       el("details", {}, el("summary", {}, "The device has no camera"), el("p", {}, "Copy this link and paste it in the app where it asks for an address:"), el("code", {}, q.link)),
       el("div", {class: "end"}, el("button", {onclick: () => dlg.close()}, "Done"))]);
   }

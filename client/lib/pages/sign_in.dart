@@ -31,7 +31,7 @@ Future<bool> openLink(String link) async {
   if (address != null) {
     final away = core.linkAway(link: link) && core.away() == null ? '\n\nAway from home, this device finds the server through BitTorrent’s public network, where other computers can see its internet address. You can turn that off in Settings.' : '';
     final yes = await _ask('Sign in to this server?', 'The code leads to the server at $address. Only go on if you or someone you trust made it.$away', 'Sign in');
-    return yes && await attempt(() => core.joinServer(link: link), done: 'You are signed in');
+    return yes && await _join(link);
   }
   final core.DeviceRequest r;
   try {
@@ -42,6 +42,76 @@ Future<bool> openLink(String link) async {
   }
   final yes = await _ask('Let in “${r.device}”?', 'It will be signed in to ${r.server} as you. Only approve a device that is in front of you, never a code that someone sent you.', 'Approve');
   return yes && await attempt(() => core.approveDevice(link: link), done: '${r.device} is approved');
+}
+
+/// Signs in, and shows each step. From elsewhere it can take a minute.
+Future<bool> _join(String link) async {
+  final context = rootNavigator.currentContext;
+  if (context == null) return false;
+  final work = core.joinServer(link: link);
+  final error = await showDialog<String>(context: context, barrierDismissible: false, builder: (_) => _Joining(work));
+  if (error == null) return false;
+  if (error.isEmpty) {
+    say('You are signed in');
+    return true;
+  }
+  await showDialog<void>(
+    context: rootNavigator.currentContext!,
+    builder: (c) => AlertDialog(title: const Text('Could not connect'), content: SelectableText(error), actions: [FilledButton(onPressed: () => Navigator.pop(c), child: const Text('Close'))]),
+  );
+  return false;
+}
+
+class _Joining extends StatefulWidget {
+  const _Joining(this.work);
+  final Future<void> work;
+  @override
+  State<_Joining> createState() => _JoiningState();
+}
+
+class _JoiningState extends State<_Joining> {
+  late final Timer _timer;
+
+  @override
+  void initState() {
+    super.initState();
+    _timer = Timer.periodic(const Duration(milliseconds: 300), (_) => setState(() {}));
+    widget.work.then((_) => _close(''), onError: (Object e) => _close(errorText(e)));
+  }
+
+  void _close(String error) {
+    if (mounted) Navigator.pop(context, error);
+  }
+
+  @override
+  void dispose() {
+    _timer.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final now = core.joinProgress();
+    return PopScope(
+      canPop: false,
+      child: AlertDialog(
+        title: const Text('Connecting to the server'),
+        content: Row(
+          spacing: 16,
+          children: [
+            const SizedBox.square(dimension: 24, child: CircularProgressIndicator(strokeWidth: 3)),
+            Expanded(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [Semantics(liveRegion: true, child: Text(now.isEmpty ? 'Looking on this network' : now)), const Text('From another network this can take a minute.', style: TextStyle(color: C.dim))],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
 }
 
 Future<bool> _ask(String title, String text, String yes) async {

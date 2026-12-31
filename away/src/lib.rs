@@ -60,6 +60,17 @@ pub struct Guests {
     pub knock: Door,
 }
 
+/// What [`Peer::connect`] is doing, for people.
+pub const JOINING: &str = "Joining BitTorrent's network";
+pub const LOOKING: &str = "Looking for your server";
+pub const ASKING: &str = "Asking your server to connect";
+pub const OPENING: &str = "Opening a direct connection";
+
+/// How long to look for the server's note. A new invitation's note takes a few seconds to arrive everywhere.
+const FIND: Duration = Duration::from_secs(40);
+/// How long both sides try to get through to each other.
+const OPEN: Duration = Duration::from_secs(45);
+
 /// How long each step took, for the log.
 #[derive(Debug, Default, Clone)]
 pub struct Steps {
@@ -102,7 +113,7 @@ impl Peer {
 
     /// Nodes that answer notes about `target`, closest first.
     async fn nodes(&self, target: mainline::Id) -> Vec<SocketAddrV4> {
-        self.dht.get_closest_nodes(target).await.iter().map(|n| n.address()).take(8).collect()
+        self.dht.get_closest_nodes(target).await.iter().map(|n| n.address()).take(16).collect()
     }
 
     /// Every address this device may be reached at. The outside one is what several nodes say they see.
@@ -134,6 +145,7 @@ impl Peer {
         let mut answered = VecDeque::new();
         let mut place = None;
         let mut strict = None;
+        let mut old = None::<Spot>;
         loop {
             let g = guests();
             if place != Some(g.knock) {
@@ -151,7 +163,12 @@ impl Peer {
                 tokio::time::sleep(POLL).await;
                 continue;
             }
-            let here = Spot { knock: hex::encode(g.knock.0), ..self.spot(&r.seen) };
+            let mut here = Spot { knock: hex::encode(g.knock.0), ..self.spot(&r.seen) };
+            // The port of a strict router is a different one each time and of no use, so it is no reason for new notes.
+            if here.strict && let Some(old) = &old && old.strict && old.at.first().map(|a| a.ip()) == here.at.first().map(|a| a.ip()) {
+                here.at[0] = old.at[0];
+            }
+            old = Some(here.clone());
             if strict.replace(here.strict) != Some(here.strict) {
                 tracing::info!("This router uses {} outside port for every destination", if here.strict { "a new" } else { "the same" });
             }
@@ -192,25 +209,49 @@ impl Peer {
         }
     }
 
-    /// Connects to the server with this door, however long it has been elsewhere.
-    pub async fn connect(&self, door: &Door, pin: Pin) -> Result<(Connection, Steps)> {
+    /// Connects to the server with this door, however long it has been elsewhere. `step` hears what is going on.
+    pub async fn connect(&self, door: &Door, pin: Pin, step: impl Fn(&str)) -> Result<(Connection, Steps)> {
         let start = Instant::now();
         let mut steps = Steps::default();
-        let (_, to) = note::find(&self.dht, &door.home()).await.context("The server cannot be found. It may be offline.")?;
+        // The public network is much slower than the one on this computer that tests use.
+        if let Some(ms) = std::env::var("SONORA_DHT_DELAY").ok().filter(|_| cfg!(debug_assertions)).and_then(|d| d.parse().ok()) {
+            tokio::time::sleep(Duration::from_millis(ms)).await;
+        }
+        step(JOINING);
+        if !matches!(tokio::time::timeout(Duration::from_secs(20), self.dht.bootstrapped()).await, Ok(true)) {
+            bail!("BitTorrent's network does not answer. The network that this device uses may block it.");
+        }
+        step(LOOKING);
+        let find = async {
+            loop {
+                if let Some((_, to)) = note::find(&self.dht, &door.home()).await {
+                    return to;
+                }
+                tokio::time::sleep(Duration::from_secs(1)).await;
+            }
+        };
+        let to = tokio::time::timeout(FIND, find).await.ok().context("The server left no address in BitTorrent's network. Check that it runs, and that listening away from home is on.")?;
         let knock = Door::parse(&to.knock).context("The server's note cannot be read.")?.knock(door);
         let nodes = self.nodes(knock.target()).await;
         let (to, strict_server) = (to.at, to.strict);
         steps.found_server = start.elapsed();
-        let r = note::ask(&self.socket, &nodes, &knock, Duration::from_millis(1200)).await;
+        step(ASKING);
+        let mut r = note::Asked::default();
+        for _ in 0..4 {
+            r = note::ask(&self.socket, &nodes, &knock, Duration::from_millis(1500)).await;
+            if !r.seen.is_empty() {
+                break;
+            }
+        }
         if r.seen.is_empty() {
-            bail!("The network does not answer.");
+            bail!("BitTorrent's network stopped answering. Try again.");
         }
         let here = self.spot(&r.seen);
         tracing::debug!("this device is at {here:?}, the server at {to:?}");
         (steps.from, steps.to) = (here.at.clone(), to.clone());
         let socket = self.socket.clone();
         let targets = to.clone();
-        let punch = tokio::spawn(async move { socket.punch(&targets, 120).await });
+        let punch = tokio::spawn(async move { socket.punch(&targets, 200).await });
         let config = crypto::client_config(pin)?;
         let mut tries = tokio::task::JoinSet::new();
         for a in to.iter().copied().collect::<HashSet<_>>() {
@@ -252,26 +293,31 @@ impl Peer {
         let last = r.last;
         let left = async {
             // Another app can overwrite the note, so leave it again when nothing happens.
-            let mut version = last;
+            let (mut version, mut first) = (last, true);
             loop {
                 if let Err(e) = note::leave(&self.dht, &knock, &here, version).await {
                     tracing::debug!("cannot leave a note: {e:#}");
                 }
-                if version == last {
+                if first {
+                    first = false;
                     steps.left_note = start.elapsed();
+                    step(OPENING);
                 }
-                version += 1;
                 tokio::time::sleep(Duration::from_secs(8)).await;
+                version = note::ask(&self.socket, &nodes, &knock, Duration::from_millis(1500)).await.last.max(version) + 1;
             }
         };
         let done = async { tries.join_next().await };
         let c = tokio::select! {
             c = done => c,
             _ = left => None,
-            _ = tokio::time::sleep(Duration::from_secs(30)) => None,
+            _ = tokio::time::sleep(OPEN) => None,
         };
         punch.abort();
-        let Some(Ok(c)) = c else { bail!("The server is online, but the two networks do not let the devices connect directly.") };
+        let Some(Ok(c)) = c else { 
+            let kind = |strict| if strict { "a new port for every connection" } else { "one port" };
+            bail!("The server was found, but no direct connection got through. This device's router uses {}, and the server's uses {}.", kind(here.strict), kind(strict_server))
+        };
         // The server ends the connection of anyone who cannot show the secret of a device it knows.
         let (mut tx, mut rx) = c.open_bi().await?;
         tx.write_all(&door.0).await?;

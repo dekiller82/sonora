@@ -52,7 +52,7 @@ async fn main() -> anyhow::Result<()> {
             let (door, pin) = (Door(b[..32].try_into()?), Pin(b[32..].try_into()?));
             let p = Peer::new(None, &[a[2].clone()])?;
             let start = Instant::now();
-            match p.connect(&door, pin).await {
+            match p.connect(&door, pin, |s| println!("{s}")).await {
                 Ok((c, s)) => {
                     println!("CONNECTED {:.1}s to {} rtt {:?} {s:?}", start.elapsed().as_secs_f32(), c.remote_address(), c.rtt());
                     let t = Instant::now();

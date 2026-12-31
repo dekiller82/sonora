@@ -47,6 +47,9 @@ Future<void> addServer({
 Future<void> joinServer({required String link}) =>
     RustLib.instance.api.crateApiAppJoinServer(link: link);
 
+/// What `join_server` is doing now. Empty when there is nothing to say.
+String joinProgress() => RustLib.instance.api.crateApiAppJoinProgress();
+
 /// The address in a sign-in link, or nothing when it is something else.
 String? linkAddress({required String link}) =>
     RustLib.instance.api.crateApiAppLinkAddress(link: link);

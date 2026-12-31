@@ -69,7 +69,7 @@ fn invite(app: &App, user: i64, h: &HeaderMap) -> Res {
         open.insert(api::hash_token(&code), (user, now + SECONDS * 1000, door.clone()));
     }
     let link = link(app, h, &code, &door);
-    Ok(Json(json!({"link": link, "rows": rows(&link)?, "seconds": SECONDS})))
+    Ok(Json(json!({"link": link, "rows": rows(&link)?, "seconds": SECONDS, "reach": if away::on(app) { if app.away.ready.load(std::sync::atomic::Ordering::Relaxed) { "anywhere" } else { "starting" } } else if away::tailscale(app).is_some() { "tailscale" } else { "home" }})))
 }
 
 fn link(app: &App, h: &HeaderMap, code: &str, door: &str) -> String {
