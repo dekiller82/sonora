@@ -94,13 +94,14 @@ pub const ASK: usize = 16;
 
 /// The nodes closest to a note, found by asking `start` and then only nodes that are closer. The same start leads to the
 /// same nodes, so repeating this shows this device's address to hardly anyone new, unlike joining the network again.
-pub async fn walk(socket: &Socket, start: &[SocketAddrV4], place: &Place) -> Vec<Node> {
+/// `late` is how long to wait for slow nodes when half of them answered.
+pub async fn walk(socket: &Socket, start: &[SocketAddrV4], place: &Place, late: Duration) -> Vec<Node> {
     let target: NodeId = *place.target().as_bytes();
     let far = |id: &NodeId| -> NodeId { std::array::from_fn(|i| id[i] ^ target[i]) };
     let (mut found, mut asked, mut next) = (Vec::<Node>::new(), HashSet::new(), start.to_vec());
     for _ in 0..12 {
         asked.extend(next.iter().copied());
-        let r = ask_for(socket, &next, place, Duration::from_millis(1500), Duration::from_millis(400)).await;
+        let r = ask_for(socket, &next, place, Duration::from_millis(1500), late).await;
         found.extend(r.from);
         found.sort_by_key(|n| far(&n.id));
         found.truncate(ASK);
@@ -117,10 +118,11 @@ pub async fn walk(socket: &Socket, start: &[SocketAddrV4], place: &Place) -> Vec
     found
 }
 
-/// Leaves a note like [`leave`], but starts from known nodes and does not join the network. Fails when few take it.
-pub async fn leave_from(socket: &Socket, start: &[SocketAddrV4], place: &Place, here: &Spot) -> Result<()> {
+/// Leaves a note like [`leave`], but starts from known nodes and does not join the network. Fails when few take it,
+/// and otherwise returns who did: a good start for the next time.
+pub async fn leave_from(socket: &Socket, start: &[SocketAddrV4], place: &Place, here: &Spot) -> Result<Vec<SocketAddrV4>> {
     let item = sealed(place, here, 0)?;
-    let nodes = walk(socket, start, place).await;
+    let nodes = walk(socket, start, place, Duration::from_millis(400)).await;
     let (id, tag): ([u8; 20], [u8; 4]) = (rand::random(), rand::random());
     let mut answers = socket.answers();
     for n in nodes.iter().filter(|n| !n.token.is_empty()) {
@@ -154,7 +156,7 @@ pub async fn leave_from(socket: &Socket, start: &[SocketAddrV4], place: &Place, 
         }
     }
     ensure!(took.len() >= ASK / 2, "only {} nodes took the note", took.len());
-    Ok(())
+    Ok(nodes.iter().map(|n| n.at).filter(|a| took.contains(&SocketAddr::from(*a))).collect())
 }
 
 fn is_outside(a: Ipv4Addr) -> bool {

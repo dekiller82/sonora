@@ -33,8 +33,12 @@ use tokio::task::JoinSet;
 const POLL: Duration = Duration::from_secs(3);
 /// The network forgets notes after about two hours.
 const REPEAT: Duration = Duration::from_secs(30 * 60);
-/// How often to look for nodes that came closer to the notes from apps.
-const FOLLOW: Duration = Duration::from_secs(10 * 60);
+/// How often to look for nodes that came closer to the notes from apps, and how soon when some stopped answering. An app
+/// leaves its note with 20 nodes, and one that both know is enough.
+const FOLLOW: Duration = Duration::from_secs(2 * 60 * 60);
+const REPLACE: Duration = Duration::from_secs(2 * 60);
+/// So many of the nodes have to answer.
+const ENOUGH: usize = 10;
 /// How often to search for those nodes all over again, in case the known ones lost touch with the rest.
 const SEARCH: Duration = Duration::from_secs(6 * 60 * 60);
 /// How long an app tries what it remembers before it looks for a note as well.
@@ -127,16 +131,24 @@ async fn closest(dht: &AsyncDht, target: mainline::Id) -> Vec<SocketAddrV4> {
     dht.get_closest_nodes(target).await.iter().map(|n| n.address()).take(note::ASK).collect()
 }
 
-/// Tells each of these devices where the server is. Returns who was told.
-async fn tell(socket: Arc<Socket>, bootstrap: Vec<String>, nodes: Vec<SocketAddrV4>, doors: Vec<Door>, here: Spot) -> Vec<(Door, Spot)> {
-    let left = futures_util::stream::iter(doors).map(|d| {
-        let (here, socket, nodes) = (&here, &socket, &nodes);
-        async move { (d, note::leave_from(socket, nodes, &d.home(), here).await) }
+/// What a device was told, when, and which nodes keep the note.
+struct Told {
+    here: Spot,
+    at: Instant,
+    nodes: Vec<SocketAddrV4>,
+}
+
+/// Tells each of these devices where the server is, starting from nodes that may know who keeps its note. Returns who was told.
+async fn tell(socket: Arc<Socket>, bootstrap: Vec<String>, doors: Vec<(Door, Vec<SocketAddrV4>)>, here: Spot) -> Vec<(Door, Told)> {
+    let told = |nodes| Told { here: here.clone(), at: Instant::now(), nodes };
+    let left = futures_util::stream::iter(doors).map(|(d, nodes)| {
+        let (here, socket) = (&here, &socket);
+        async move { (d, note::leave_from(socket, &nodes, &d.home(), here).await) }
     });
     let (mut done, mut failed) = (vec![], vec![]);
     for (d, r) in left.buffer_unordered(4).collect::<Vec<_>>().await {
         match r {
-            Ok(()) => done.push((d, here.clone())),
+            Ok(nodes) => done.push((d, told(nodes))),
             Err(e) => {
                 tracing::debug!("cannot leave the server's address the quiet way: {e:#}");
                 failed.push(d);
@@ -148,7 +160,7 @@ async fn tell(socket: Arc<Socket>, bootstrap: Vec<String>, nodes: Vec<SocketAddr
             let dht = join(bootstrap).await?;
             for d in failed {
                 note::leave(&dht, &d.home(), &here, 0).await?;
-                done.push((d, here.clone()));
+                done.push((d, told(vec![])));
             }
             anyhow::Ok(())
         };
@@ -203,9 +215,9 @@ impl Peer {
         let (mut nodes, mut followed, mut searched) = (Vec::<SocketAddrV4>::new(), Instant::now(), None::<Instant>);
         // Both run beside the questions, so that an app that asks meanwhile does not have to wait.
         let (mut search, mut telling) = (JoinSet::new(), JoinSet::new());
-        let mut silent = 0;
-        // What each device was told, and when.
-        let mut told: HashMap<Door, (Spot, Instant)> = HashMap::new();
+        // How often in a row nobody answered, and too few did.
+        let (mut silent, mut few) = (0, 0);
+        let mut told: HashMap<Door, Told> = HashMap::new();
         // Notes from apps that were answered. Every note is different, even with the same content.
         let mut answered = VecDeque::new();
         let mut place = None;
@@ -233,9 +245,9 @@ impl Peer {
                     r => tracing::debug!("found no nodes: {:?}", r.err()),
                 }
             }
-            if followed.elapsed() > FOLLOW && silent == 0 {
+            if silent == 0 && (followed.elapsed() > FOLLOW || few >= 5 && followed.elapsed() > REPLACE) {
                 followed = Instant::now();
-                match note::walk(&self.socket, &nodes, &knock).await {
+                match note::walk(&self.socket, &nodes, &knock, Duration::from_millis(1500)).await {
                     n if n.len() < note::ASK / 2 => searched = None,
                     n => nodes = n.iter().map(|n| n.at).collect(),
                 }
@@ -251,6 +263,7 @@ impl Peer {
                 continue;
             }
             silent = 0;
+            few = if r.from.len() < ENOUGH.min(nodes.len()) { few + 1 } else { 0 };
             let mut here = Spot { knock: hex::encode(g.knock.0), ..self.spot(&r.seen) };
             // The port of a strict router is a different one each time and of no use, so it is no reason for new notes.
             if here.strict && let Some(old) = &old && old.strict && old.at.first().map(|a| a.ip()) == here.at.first().map(|a| a.ip()) {
@@ -263,15 +276,16 @@ impl Peer {
             let id = here.id();
             told.retain(|d, _| g.doors.contains(d));
             let unaware = || g.doors.iter().filter(|d| g.know.get(d) != Some(&id));
-            let due: Vec<Door> = unaware().filter(|d| told.get(d).is_none_or(|(s, at)| *s != here || at.elapsed() > REPEAT)).copied().collect();
+            let due: Vec<Door> = unaware().filter(|d| told.get(d).is_none_or(|t| t.here != here || t.at.elapsed() > REPEAT)).copied().collect();
             if !due.is_empty() && telling.is_empty() {
-                telling.spawn(tell(self.socket.clone(), self.bootstrap.clone(), nodes.clone(), due, here.clone()));
+                let start = |d| told.get(d).map(|t| &t.nodes).filter(|n| n.len() >= note::ASK / 2).unwrap_or(&nodes).clone();
+                telling.spawn(tell(self.socket.clone(), self.bootstrap.clone(), due.iter().map(|d| (*d, start(d))).collect(), here.clone()));
             }
             // On a quick network this takes less than a second.
             if let Ok(Some(Ok(done))) = tokio::time::timeout(Duration::from_millis(200), telling.join_next()).await {
-                told.extend(done.into_iter().map(|(d, s)| (d, (s, Instant::now()))));
+                told.extend(done);
             }
-            host.status(unaware().all(|d| told.get(d).is_some_and(|t| t.0 == here)), Some(&here));
+            host.status(unaware().all(|d| told.get(d).is_some_and(|t| t.here == here)), Some(&here));
             for n in r.notes {
                 if answered.contains(&n) {
                     continue;
