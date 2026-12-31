@@ -3,6 +3,7 @@
 pub mod convert;
 pub mod small;
 mod chapters;
+pub mod cue;
 pub use chapters::{Chapter, chapters};
 
 use anyhow::{Context, Result, anyhow};

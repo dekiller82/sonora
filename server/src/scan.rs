@@ -1,5 +1,5 @@
 use crate::calm::{Paced, low_priority};
-use crate::{App, db::next_rev, now_ms, random_hex, tempo};
+use crate::{App, cue, db::next_rev, now_ms, random_hex, tempo};
 use anyhow::{Context, Result, anyhow, bail};
 use lofty::config::ParseOptions;
 use lofty::file::{AudioFile, FileType, TaggedFile, TaggedFileExt};
@@ -69,13 +69,16 @@ pub fn run(app: Arc<App>, rx: Receiver<Msg>) {
         }
         // Only songs from before a server update are left here, so this normally ends at once.
         let mut news = None;
-        match tempo::fill(&app, || {
+        let mut stop = || {
             news = news.take().or_else(|| rx.try_recv().ok());
             news.is_some()
-        }) {
-            Ok(n) if n > 0 => app.hub.library_changed(),
-            Ok(_) => {}
-            Err(e) => report(&app, format!("tempo and key: {e:#}")),
+        };
+        for (what, done) in [("tempo and key", tempo::fill(&app, &mut stop)), ("cue sheets", cue::look_inside(&app, &mut stop))] {
+            match done {
+                Ok(n) if n > 0 => app.hub.library_changed(),
+                Ok(_) => {}
+                Err(e) => report(&app, format!("{what}: {e:#}")),
+            }
         }
         if let Some(m) = news {
             if matches!(m, Msg::Changed) {
@@ -166,6 +169,7 @@ fn scan_library(app: &App, lib: &Library) -> Result<()> {
         }
     }
     let (mut seen, mut todo, mut complete) = (HashSet::new(), Vec::new(), true);
+    let mut sheets = Vec::new();
     let walk = walkdir::WalkDir::new(&lib.path).follow_links(true).into_iter();
     for entry in walk.filter_entry(|e| e.depth() == 0 || !e.file_name().to_string_lossy().starts_with('.')) {
         let entry = match entry {
@@ -177,7 +181,8 @@ fn scan_library(app: &App, lib: &Library) -> Result<()> {
             }
         };
         let ext = entry.path().extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
-        if !entry.file_type().is_file() || !sonora_media::EXTENSIONS.contains(&ext.as_str()) {
+        let sheet = ext == "cue";
+        if !entry.file_type().is_file() || !(sheet || sonora_media::EXTENSIONS.contains(&ext.as_str())) {
             continue;
         }
         let Some(rel) = entry.path().strip_prefix(&lib.path).ok().and_then(|p| p.to_str()) else {
@@ -191,6 +196,10 @@ fn scan_library(app: &App, lib: &Library) -> Result<()> {
         };
         let mtime = meta.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map_or(0, |d| d.as_millis() as i64);
         let size = meta.len() as i64;
+        if sheet {
+            sheets.push(cue::Found { rel, path: entry.into_path(), size, mtime });
+            continue;
+        }
         if !known.get(&rel).is_some_and(|k| !k.3 && k.1 == size && k.2 == mtime) {
             todo.push(Found { rel: rel.clone(), path: entry.into_path(), size, mtime });
         }
@@ -223,6 +232,10 @@ fn scan_library(app: &App, lib: &Library) -> Result<()> {
                 report(app, format!("{}: {e:#}", f.rel));
             }
         }
+    }
+    if complete {
+        let changed = cue::apply(app, lib, sheets, &mut app.cues.lock().unwrap_or_else(|e| e.into_inner())).context("cue sheets")?;
+        app.scan_status.lock().unwrap().updated += changed;
     }
     Ok(())
 }
@@ -296,8 +309,7 @@ fn index_file(app: &App, lib: &Library, f: &Found, folder_art: &mut HashMap<Path
         art = embedded_cover(app, &file);
     }
 
-    let chapters: serde_json::Value =
-        sonora_media::chapters(&f.path).into_iter().map(|c| serde_json::json!({"startMs": c.start_ms, "title": c.title})).collect();
+    let chapters = cue::chapters(&f.path);
 
     let c = app.db.lock();
     let mut id: Option<String> =
@@ -337,7 +349,7 @@ fn index_file(app: &App, lib: &Library, f: &Found, folder_art: &mut HashMap<Path
             art,
             now_ms(),
             next_rev(&c)?,
-            chapters.to_string()
+            chapters
         ],
     )?;
     tempo::save(&c, &id, &tempo::from_tags(get))?;

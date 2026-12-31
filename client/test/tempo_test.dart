@@ -28,6 +28,8 @@ class _Core implements RustLibApi {
   @override
   List<String> crateApiAppDownloading() => [];
   @override
+  bool crateApiDownloadsDownloadsWait() => false;
+  @override
   Future<List<PlaylistInfo>> crateApiAppPlaylists() async => [];
   @override
   Future<Map<String, Progress>> crateApiAppProgress() async => {};

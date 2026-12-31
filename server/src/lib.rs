@@ -4,6 +4,7 @@ mod api;
 pub mod away;
 mod backup;
 mod calm;
+mod cue;
 mod db;
 mod door;
 mod feed;
@@ -38,6 +39,7 @@ pub struct App {
     pub measuring: scan::Measuring,
     /// How long songs are to the sample, with the time of the file, for small copies.
     pub lengths: Mutex<HashMap<String, (i64, sonora_media::small::Length)>>,
+    pub cues: Mutex<cue::Known>,
     pub link_key: [u8; 32],
     pub identity: sonora_trust::Identity,
     pub logins: logins::Logins,
@@ -82,6 +84,7 @@ impl App {
             wave_lock: Default::default(),
             measuring: Default::default(),
             lengths: Default::default(),
+            cues: Default::default(),
             logins: Default::default(),
             updates: Default::default(),
             backup: Default::default(),

@@ -29,6 +29,9 @@ CREATE TABLE IF NOT EXISTS waves(
 -- What the tags say. A song without a row has not been read yet.
 CREATE TABLE IF NOT EXISTS tempos(
   track_id TEXT PRIMARY KEY REFERENCES tracks(id) ON DELETE CASCADE, bpm REAL, key TEXT NOT NULL);
+-- Songs in a long recording, from a cue sheet next to it. They replace the chapters inside of the file.
+CREATE TABLE IF NOT EXISTS tracklists(
+  track_id TEXT PRIMARY KEY REFERENCES tracks(id) ON DELETE CASCADE, chapters TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS likes(
   user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   track_id TEXT NOT NULL REFERENCES tracks(id) ON DELETE CASCADE,
