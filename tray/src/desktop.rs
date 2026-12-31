@@ -4,7 +4,7 @@ use crate::tray::Tray;
 use crate::{folder, log, login};
 use anyhow::{Context, Result};
 use clap::Parser;
-use sonora_server::{App, Options, away, update};
+use sonora_server::{App, Next, Options, away, update};
 use std::ffi::OsStr;
 use std::io::{Read, Write};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpStream};
@@ -53,7 +53,7 @@ pub enum Event {
     Click(Action),
     Status([String; 4]),
     Ready(u16),
-    Ended(Result<bool>),
+    Ended(Result<Next>),
 }
 
 pub fn main() {
@@ -156,9 +156,8 @@ fn start(args: Args) -> Result<()> {
     // Before anything else, or Windows keeps showing the icon of a program that is gone.
     drop(tray);
     match result {
-        Ok(true) => Err(update::restart(true)),
-        Ok(false) if start_over => Err(update::restart(false)),
-        Ok(false) => Ok(()),
+        Ok(Next::Stop) if !start_over => Ok(()),
+        Ok(next) => Err(update::restart(next == Next::Updated)),
         Err(_) if !update::just_updated() && another(args.listen) => {
             open_page(args.listen.port());
             Ok(())

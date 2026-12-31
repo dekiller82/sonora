@@ -1,6 +1,6 @@
 use anyhow::Result;
 use clap::Parser;
-use sonora_server::{Options, update};
+use sonora_server::{Next, Options, update};
 use std::net::SocketAddr;
 use std::path::PathBuf;
 
@@ -28,8 +28,8 @@ fn main() -> Result<()> {
         }
     });
     match result {
-        Ok(true) => Err(update::restart(true)),
-        Ok(false) => Ok(()),
+        Ok(Next::Stop) => Ok(()),
+        Ok(next) => Err(update::restart(next == Next::Updated)),
         Err(e) => {
             let e = update::roll_back(e);
             // Started from its folder on Windows, the window would close before anyone can read this.

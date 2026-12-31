@@ -1,7 +1,7 @@
 //! Replaces the server with a new version from the administration page, and restarts it.
 
 use crate::api::{Admin, ApiError};
-use crate::{App, now_ms};
+use crate::{App, Next, now_ms};
 use anyhow::{Result, anyhow, ensure};
 use axum::extract::State;
 use axum::http::StatusCode;
@@ -32,17 +32,32 @@ pub struct Updates {
     busy: AtomicBool,
     received: AtomicU64,
     restart: Notify,
-    restarting: AtomicBool,
+    next: Mutex<Next>,
 }
 
 impl Updates {
-    /// Waits until a new version is in place.
+    /// Keeps updates away until the server starts again, or `release` is called. False when one is going on.
+    pub fn hold(&self) -> bool {
+        !self.busy.swap(true, Relaxed)
+    }
+
+    pub fn release(&self) {
+        self.busy.store(false, Relaxed);
+    }
+
+    /// Restarts the server for a reason other than a new version.
+    pub fn start_again(&self) {
+        *self.next.lock().unwrap() = Next::Restored;
+        self.restart.notify_one();
+    }
+
+    /// Waits until the server has to stop for a restart.
     pub async fn ready(&self) {
         self.restart.notified().await;
     }
 
-    pub fn restarting(&self) -> bool {
-        self.restarting.load(Relaxed)
+    pub fn next(&self) -> Next {
+        *self.next.lock().unwrap()
     }
 }
 
@@ -136,7 +151,7 @@ fn begin(app: Arc<App>) {
         match replace(&app, &release).await {
             Ok(()) => {
                 tracing::info!("Sonora {} is installed, restarting", release.version);
-                app.updates.restarting.store(true, Relaxed);
+                *app.updates.next.lock().unwrap() = Next::Updated;
                 app.updates.restart.notify_one();
             }
             Err(e) => {
@@ -168,13 +183,7 @@ async fn replace(app: &Arc<App>, release: &up::Release) -> Result<()> {
     let runs = out.is_ok_and(|o| o.status.success() && String::from_utf8_lossy(&o.stdout).trim().ends_with(&format!(" {}", release.version)));
     ensure!(runs, "Sonora {} does not run on this computer, so nothing was changed.", release.version);
     let app = app.clone();
-    tokio::task::spawn_blocking(move || -> Result<()> {
-        let copy = app.dir.join("before-update.db");
-        let _ = std::fs::remove_file(&copy);
-        app.db.lock().execute("VACUUM INTO ?", [copy.to_string_lossy()])?;
-        Ok(())
-    })
-    .await??;
+    tokio::task::spawn_blocking(move || crate::db::save_copy(&app.db.lock(), &app.dir.join("before-update.db"))).await??;
     up::swap(&new, dir, &up::work_dir(dir).join("old"))
 }
 
@@ -237,6 +246,10 @@ pub fn roll_back(problem: anyhow::Error) -> anyhow::Error {
     let Some(dir) = exe.parent() else { return problem };
     tracing::error!("the new version cannot start, going back to the last one: {problem:#}");
     let work = up::work_dir(dir);
+    // The last version would refuse a database that this one has changed.
+    if let Err(e) = crate::db::undo_migration() {
+        return problem.context(format!("the database from before the update could not be put back: {e:#}"));
+    }
     match up::swap(&work.join("old"), dir, &work.join("failed")) {
         Ok(()) => start_again(&exe, Some((FAILED, up::VERSION.as_ref()))),
         Err(e) => problem.context(format!("{e:#}")),

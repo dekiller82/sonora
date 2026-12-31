@@ -2,6 +2,7 @@
 
 mod api;
 pub mod away;
+mod backup;
 mod db;
 mod door;
 mod feed;
@@ -38,6 +39,7 @@ pub struct App {
     pub invites: invite::Invites,
     pub lookup: lookup::Lookup,
     pub updates: update::Updates,
+    pub backup: backup::Turn,
     pub podcasts: podcasts::Podcasts,
 }
 
@@ -50,6 +52,7 @@ impl App {
     /// The receiver goes to the scanner.
     pub fn new(dir: PathBuf, port: u16, sites: lookup::Sites) -> Result<(Arc<Self>, Receiver<scan::Msg>)> {
         let (scan_tx, scan_rx) = std::sync::mpsc::channel();
+        backup::apply(&dir)?;
         let db = db::Db::open(&dir.join("sonora.db"))?;
         // Before this server had a key, sign-ins crossed the network where others could read them, so they end here.
         let first = !dir.join("server.key").exists();
@@ -74,6 +77,7 @@ impl App {
             small_turn: Default::default(),
             logins: Default::default(),
             updates: Default::default(),
+            backup: Default::default(),
         };
         Ok((Arc::new(app), scan_rx))
     }
@@ -110,6 +114,17 @@ pub fn secret(dir: &std::path::Path, name: &str) -> Result<[u8; 32]> {
     Ok(key)
 }
 
+/// What happens after the server has let go of its port.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Next {
+    #[default]
+    Stop,
+    /// Start again, as the new version.
+    Updated,
+    /// Start again, with the data of a backup.
+    Restored,
+}
+
 /// Writes what the server reports to a terminal or a file.
 pub fn log_to<W>(to: W, colors: bool)
 where
@@ -124,16 +139,16 @@ where
     tracing_subscriber::registry().with(tracing_subscriber::fmt::layer().with_ansi(colors).with_writer(to)).with(filter).init();
 }
 
-/// Runs the server until `stop` or Ctrl+C. Returns true when it should start again as a new version.
+/// Runs the server until `stop` or Ctrl+C. Returns whether it should start again.
 /// `ready` gets the server as soon as it listens.
-pub fn run(options: Options, stop: impl Future<Output = ()>, ready: impl FnOnce(&Arc<App>)) -> Result<bool> {
+pub fn run(options: Options, stop: impl Future<Output = ()>, ready: impl FnOnce(&Arc<App>)) -> Result<Next> {
     let runtime = tokio::runtime::Runtime::new()?;
     let result = runtime.block_on(serve(options, stop, ready));
     runtime.shutdown_timeout(std::time::Duration::from_secs(1));
     result
 }
 
-async fn serve(args: Options, stop_asked: impl Future<Output = ()>, ready: impl FnOnce(&Arc<App>)) -> Result<bool> {
+async fn serve(args: Options, stop_asked: impl Future<Output = ()>, ready: impl FnOnce(&Arc<App>)) -> Result<Next> {
     let _ = update::PROGRAM.set(args.program);
     std::fs::create_dir_all(args.data.join("art")).with_context(|| format!("create {}", args.data.display()))?;
     #[cfg(unix)]
@@ -163,14 +178,16 @@ async fn serve(args: Options, stop_asked: impl Future<Output = ()>, ready: impl 
     tokio::spawn(update::run(app.clone()));
     let (stop, stopped) = tokio::sync::oneshot::channel();
     let service = api::router(app.clone()).into_make_service_with_connect_info::<door::Peer>();
-    let server = axum::serve(door::Door::new(listener, app.identity.server()?, app.clone())?, service).with_graceful_shutdown(async {
+    let door = door::Door::new(listener, app.identity.server()?, app.clone())?;
+    db::keep_migration();
+    let server = axum::serve(door, service).with_graceful_shutdown(async {
         let _ = stopped.await;
     });
     let mut server = tokio::spawn(async move { server.await });
     tokio::select! {
         r = &mut server => {
             r??;
-            return Ok(false);
+            return Ok(Next::Stop);
         }
         _ = tokio::signal::ctrl_c() => {}
         _ = stop_asked => {}
@@ -180,5 +197,5 @@ async fn serve(args: Options, stop_asked: impl Future<Output = ()>, ready: impl 
     // Apps keep a live link open, so waiting for every connection to end could take forever.
     let _ = tokio::time::timeout(std::time::Duration::from_secs(3), &mut server).await;
     server.abort();
-    Ok(app.updates.restarting())
+    Ok(app.updates.next())
 }
