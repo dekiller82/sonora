@@ -1054,13 +1054,8 @@ impl Sonora {
         let (ms, played) = podcasts::ended(song, ms);
         for c in song.sources.iter().filter(|c| c.audiobook) {
             let Ok(s) = self.server(&c.server) else { continue };
-            let p = server::Progress { track: c.track.id.clone(), position_ms: ms, at: now_ms(), played };
-            {
-                let mut u = s.user.write().unwrap();
-                u.progress.retain(|x| x.track != p.track);
-                u.progress.push(p.clone());
-            }
-            let _ = s.request(Method::PUT, "/progress", Some(json!(p))).await;
+            s.add_position(server::Progress { track: c.track.id.clone(), position_ms: ms, at: now_ms(), played });
+            let _ = s.send_positions().await; // or later, when the server is back
         }
         if podcasts::is_episode(&song.key) {
             self.podcasts.changed();
