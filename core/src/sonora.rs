@@ -12,7 +12,7 @@ use futures_util::{SinkExt, StreamExt};
 use reqwest::Method;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use sonora_media::Decoder;
+use sonora_media::{Decoder, small::Shape};
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -912,12 +912,20 @@ impl Sonora {
             if cancel.load(std::sync::atomic::Ordering::Relaxed) > 0 {
                 break;
             }
-            // An older server cannot make small copies, and then the original plays.
-            if kbps > 0 && !podcasts::is_episode(&c.track.id) && c.track.size * 8 > c.track.duration_ms * kbps as i64 * 5 / 4
-                && let Ok(d) = self.open_small(c, &s, kbps, cancel.clone())
-            {
-                self.small.lock().unwrap().insert(song.key.clone(), kbps);
-                return Ok(d);
+            if kbps > 0 && !podcasts::is_episode(&c.track.id) && c.track.size * 8 > c.track.duration_ms * kbps as i64 * 5 / 4 {
+                match self.open_small(c, &s, kbps, cancel.clone()) {
+                    Ok(Some(d)) => {
+                        self.small.lock().unwrap().insert(song.key.clone(), kbps);
+                        return Ok(d);
+                    }
+                    // An older server cannot make small copies, and then the original plays.
+                    Ok(None) => {}
+                    // After any other problem the original would use far more data than was chosen.
+                    Err(e) => {
+                        last = e;
+                        continue;
+                    }
+                }
             }
             self.small.lock().unwrap().remove(&song.key);
             let r = self.rt.block_on(async { anyhow::Ok((s.base(), self.file_size(c).await?)) }).and_then(|(base, size)| {
@@ -933,14 +941,23 @@ impl Sonora {
         Err(last)
     }
 
-    fn open_small(&self, c: &Source, s: &Server, kbps: u32, cancel: Arc<std::sync::atomic::AtomicUsize>) -> Result<Decoder> {
-        let (base, v): (String, Value) = self.rt.block_on(async {
-            let made = s.request(Method::GET, &format!("/tracks/{}/small?kbps={kbps}", c.track.id), None).await?;
-            anyhow::Ok((s.base(), made.json().await?))
+    /// Returns nothing when the server cannot make small copies.
+    fn open_small(&self, c: &Source, s: &Server, kbps: u32, cancel: Arc<std::sync::atomic::AtomicUsize>) -> Result<Option<Decoder>> {
+        let answer: Option<Value> = self.rt.block_on(async {
+            let r = s.send(Method::GET, &format!("/tracks/{}/small?kbps={kbps}", c.track.id), None).await?;
+            if r.status() == reqwest::StatusCode::NOT_FOUND {
+                return Ok(None);
+            }
+            anyhow::Ok(Some(server::checked(r).await?.json().await?))
         })?;
-        let size = v["size"].as_u64().ok_or_else(|| anyhow!("no size"))?;
-        let url = format!("{base}/api/v1/tracks/{}/stream?kbps={kbps}", c.track.id);
-        Decoder::open(Box::new(HttpSource::new(s.http.clone(), self.rt.clone(), url, s.config.token.clone(), size, cancel)), "opus")
+        let Some(v) = answer else { return Ok(None) };
+        let (Some(size), Some(page), Some(head)) = (v["size"].as_u64(), v["page"].as_u64(), v["head"].as_str()) else { return Ok(None) };
+        let shape = Shape { size, page, head: hex::decode(head)? };
+        let first = shape.head.len() as u64;
+        let url = format!("{}/api/v1/tracks/{}/stream?kbps={kbps}", s.base(), c.track.id);
+        let (http, rt, token) = (s.http.clone(), self.rt.clone(), s.config.token.clone());
+        let read = move |from| HttpSource::new(http.clone(), rt.clone(), url.clone(), token.clone(), size, cancel.clone()).pages(first, page).at(from);
+        sonora_media::small::play(shape, read).map(Some)
     }
 
     pub fn is_downloaded(&self, song: &Song) -> bool {

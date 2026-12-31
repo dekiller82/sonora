@@ -444,12 +444,17 @@ impl Server {
     }
 
     pub async fn request(&self, method: Method, path: &str, body: Option<Value>) -> Result<Response> {
+        checked(self.send(method, path, body).await?).await
+    }
+
+    /// Like [`Self::request`], but an answer that says no is not an error.
+    pub(crate) async fn send(&self, method: Method, path: &str, body: Option<Value>) -> Result<Response> {
         ensure!(self.config.pin.is_some(), SIGN_IN);
         let mut r = self.http.request(method, format!("{}/api/v1{path}", self.base())).bearer_auth(&self.config.token);
         if let Some(b) = body {
             r = r.json(&b);
         }
-        checked(r.send().await.map_err(unreachable)?).await
+        r.send().await.map_err(unreachable)
     }
 
     fn save<T: Serialize>(&self, name: &str, value: &T) {

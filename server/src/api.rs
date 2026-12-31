@@ -438,8 +438,12 @@ async fn stream(State(app): S, Path(id): Path<String>, Query(q): Query<Signed>, 
     let mut res = if podcasts::is_episode(&id) {
         podcasts::stream(&app, &id, req).await?
     } else if let Some(kbps) = q.kbps {
-        let Some(path) = small::copy(&app, &id, kbps).await? else { return not_found() };
-        ServeFile::new(path).try_call(req).await?.into_response()
+        let Some(copy) = small::copy(&app, &id, kbps).await? else { return not_found() };
+        let total = copy.plan.size();
+        match podcasts::range(req.headers(), total) {
+            Ok((partial, from, to)) => podcasts::part("audio/ogg", copy.read(from, to), partial, from, to, total)?,
+            Err(refusal) => *refusal,
+        }
     } else {
         let Some((path, ..)) = scan::track_path(&app, &id)? else { return not_found() };
         ServeFile::new(path).try_call(req).await?.into_response()
@@ -448,11 +452,11 @@ async fn stream(State(app): S, Path(id): Path<String>, Query(q): Query<Signed>, 
     Ok(res)
 }
 
-/// Makes the small copy of a song and tells its size.
+/// Tells how the small copy of a song is laid out, so that an app can start at any second of it.
 async fn small_size(State(app): S, u: User, Path(id): Path<String>, Query(q): Query<Signed>) -> Res {
     can_see(&app, &u, &id)?;
-    let Some(path) = small::copy(&app, &id, q.kbps.unwrap_or(160)).await? else { return not_found() };
-    Ok(Json(json!({"size": tokio::fs::metadata(path).await?.len()})))
+    let Some(small::Copy { plan, .. }) = small::copy(&app, &id, q.kbps.unwrap_or(160)).await? else { return not_found() };
+    Ok(Json(json!({"size": plan.size(), "head": hex::encode(&plan.head), "page": plan.page()})))
 }
 
 async fn waveform(State(app): S, u: User, Path(id): Path<String>) -> Res<Response> {

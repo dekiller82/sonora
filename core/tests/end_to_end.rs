@@ -361,10 +361,19 @@ async fn small_copies_save_mobile_data() {
     until("the song", async || !app.songs(&Filter::default()).is_empty()).await;
     let song = app.songs(&Filter::default())[0].clone();
     let get = async |path: &str| app.servers()[0].request("GET".parse().unwrap(), &format!("/tracks/{}/{path}", song.track().id), None).await;
-    let size = get("small?kbps=96").await.unwrap().json::<serde_json::Value>().await.unwrap()["size"].as_u64().unwrap();
+    let shape = get("small?kbps=96").await.unwrap().json::<serde_json::Value>().await.unwrap();
+    let (size, page) = (shape["size"].as_u64().unwrap(), shape["page"].as_u64().unwrap() as usize);
     let small = get("stream?kbps=96").await.unwrap().bytes().await.unwrap();
     assert!(small.starts_with(b"OggS") && small.len() as u64 == size && size * 2 < song.track().size as u64, "{size} of {}", song.track().size);
     assert!(get("small?kbps=97").await.is_err());
+    // Any part can be asked for on its own.
+    let head = shape["head"].as_str().unwrap().len() / 2;
+    for (range, want) in [("bytes=0-3", 0..4), ("bytes=10-", 10..small.len()), (&*format!("bytes={}-", head + 1), head + 1..small.len()), (&*format!("bytes={}-{}", head + page - 5, head + page + 5), head + page - 5..head + page + 6), ("bytes=-7", small.len() - 7..small.len())] {
+        let s = &app.servers()[0];
+        let r = s.http.get(format!("{}/api/v1/tracks/{}/stream?kbps=96", s.base(), song.track().id)).bearer_auth(&s.config.token).header("range", range).send().await.unwrap();
+        assert_eq!(r.status(), 206);
+        assert!(r.bytes().await.unwrap() == small[want], "{range}");
+    }
 
     // Only a connection that counts data gets the small copy.
     app.set_quality(sonora_core::Quality { home: 0, mobile: 96 }).unwrap();

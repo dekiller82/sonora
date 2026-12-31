@@ -2,7 +2,7 @@
 //! One long answer brings the file in order, so on a slow connection the first bytes can be used at once,
 //! and nothing that arrived is fetched twice after an interruption.
 
-use bytes::{Buf, Bytes};
+use bytes::{Buf, Bytes, BytesMut};
 use futures_util::StreamExt;
 use sonora_media::source::MediaSource;
 use std::collections::VecDeque;
@@ -28,6 +28,7 @@ pub struct HttpSource {
     url: String,
     token: String,
     len: u64,
+    pages: Option<(u64, u64)>,
     pos: u64,
     /// The part in use, and the one before it: reading the end of a file for its tags must not lose the start.
     parts: Vec<Part>,
@@ -67,7 +68,18 @@ impl Drop for Part {
 impl HttpSource {
     /// `len` is the file size from the library. A waiting read stops while `cancel` is above zero, for example on skip.
     pub fn new(client: reqwest::Client, rt: Handle, url: String, token: String, len: u64, cancel: Arc<AtomicUsize>) -> Self {
-        Self { client, rt, url, token, len, pos: 0, parts: vec![], cancel }
+        Self { client, rt, url, token, len, pages: None, pos: 0, parts: vec![], cancel }
+    }
+
+    /// For a file that the server makes in pages of `page` bytes from `first` on. A page that broke off is fetched again
+    /// as a whole, because its halves do not have to match when the server makes it twice.
+    pub fn pages(self, first: u64, page: u64) -> Self {
+        Self { pages: Some((first, page)), ..self }
+    }
+
+    /// Starts reading at `pos`.
+    pub fn at(self, pos: u64) -> Self {
+        Self { pos, ..self }
     }
 
     /// Makes the part that holds the current position the first one.
@@ -81,7 +93,7 @@ impl HttpSource {
             Some(i) => self.parts.swap(0, i),
             None => {
                 let shared = Arc::new(Shared { state: Mutex::new(State { start: pos, end: pos, pos, ..Default::default() }), ..Default::default() });
-                let task = self.rt.spawn(fetch(shared.clone(), self.client.clone(), self.url.clone(), self.token.clone(), self.len));
+                let task = self.rt.spawn(fetch(shared.clone(), self.client.clone(), self.url.clone(), self.token.clone(), self.len, self.pages));
                 self.parts.insert(0, Part { shared, task });
                 self.parts.truncate(2);
             }
@@ -91,7 +103,7 @@ impl HttpSource {
 }
 
 /// Keeps asking until the end of the file, each time from where the last answer stopped.
-async fn fetch(me: Arc<Shared>, client: reqwest::Client, url: String, token: String, len: u64) {
+async fn fetch(me: Arc<Shared>, client: reqwest::Client, url: String, token: String, len: u64, pages: Option<(u64, u64)>) {
     let (mut tries, mut wait) = (0, Duration::from_millis(300));
     loop {
         let from = me.state.lock().unwrap().end;
@@ -104,7 +116,18 @@ async fn fetch(me: Arc<Shared>, client: reqwest::Client, url: String, token: Str
                 return Ok(false);
             }
             let mut body = r.bytes_stream();
+            let mut held = BytesMut::new();
             while let Some(b) = body.next().await.transpose()? {
+                let b = match pages {
+                    Some((first, page)) => {
+                        held.extend_from_slice(&b);
+                        let start = me.state.lock().unwrap().end;
+                        let end = start + held.len() as u64;
+                        let whole = if end >= len { end } else { first + end.saturating_sub(first) / page * page };
+                        held.split_to(whole.saturating_sub(start) as usize).freeze()
+                    }
+                    None => b,
+                };
                 if b.is_empty() {
                     continue;
                 }
@@ -278,6 +301,34 @@ mod tests {
             s.read_exact(&mut b).unwrap();
             assert!(b == file()[..100_000]);
             assert!(t.elapsed() < Duration::from_secs(2), "the first half second of music took {:?}", t.elapsed());
+        })
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_page_never_comes_from_two_answers() {
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/", l.local_addr().unwrap());
+        // Every answer has other bytes, and breaks off in the middle of a page.
+        tokio::spawn(async move {
+            for n in 1..=u8::MAX {
+                let (mut s, _) = l.accept().await.unwrap();
+                let mut b = vec![0; 4096];
+                let r = s.read(&mut b).await.unwrap();
+                let head = String::from_utf8_lossy(&b[..r]).to_lowercase();
+                let from: usize = head.split("bytes=").nth(1).unwrap().split('-').next().unwrap().parse().unwrap();
+                let left = 10_500 - from;
+                s.write_all(format!("HTTP/1.1 206 Partial Content\r\ncontent-length: {left}\r\n\r\n").as_bytes()).await.unwrap();
+                s.write_all(&vec![n; left.min(3300)]).await.unwrap();
+            }
+        });
+        let mut s = HttpSource { len: 10_500, ..open(url) }.pages(100, 1000).at(1100);
+        tokio::task::spawn_blocking(move || {
+            let mut b = vec![];
+            s.read_to_end(&mut b).unwrap();
+            assert_eq!(b.len(), 9400);
+            assert!(b.chunks(1000).all(|p| p.iter().all(|x| *x == p[0])) && b[0] == 1 && b[9399] > 2);
         })
         .await
         .unwrap();

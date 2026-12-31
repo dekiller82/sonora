@@ -29,7 +29,8 @@ pub struct App {
     pub scan_tx: Sender<scan::Msg>,
     pub scan_status: Mutex<scan::Status>,
     pub wave_lock: Mutex<()>,
-    pub small_turn: tokio::sync::Mutex<()>,
+    /// How long songs are to the sample, with the time of the file, for small copies.
+    pub lengths: Mutex<HashMap<String, (i64, sonora_media::small::Length)>>,
     pub link_key: [u8; 32],
     pub identity: sonora_trust::Identity,
     pub logins: Mutex<HashMap<String, (u32, i64)>>,
@@ -65,7 +66,7 @@ impl App {
             scan_tx,
             scan_status: Default::default(),
             wave_lock: Default::default(),
-            small_turn: Default::default(),
+            lengths: Default::default(),
             logins: Default::default(),
             updates: Default::default(),
         };
@@ -143,6 +144,8 @@ async fn serve() -> Result<bool> {
         tokio::net::TcpListener::bind(args.listen).await.with_context(|| format!("cannot listen on {}", args.listen))?;
     let port = listener.local_addr()?.port();
     let elsewhere = !listener.local_addr()?.ip().is_loopback();
+    // Earlier test versions kept small copies here.
+    let _ = std::fs::remove_dir_all(args.data.join("small"));
     let (app, scan_rx) = App::new(args.data, port, Default::default())?;
     if app.db.setting("server_id").is_none() {
         app.db.set_setting("server_id", &random_hex(8))?;
