@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/gestures.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../history.dart';
 import '../pages/collection.dart';
 import '../pages/artist.dart';
 import '../pages/podcasts.dart';
@@ -82,7 +83,7 @@ VoidCallback? closePlayer;
 
 void openPage(Widget page) {
   closePlayer?.call();
-  pages.currentState?.push(pageRoute(page));
+  history.open(page);
 }
 
 Route<void> pageRoute(Widget page) => PageRouteBuilder(
