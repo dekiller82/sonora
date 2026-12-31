@@ -28,6 +28,8 @@ pub struct HttpSource {
     url: String,
     token: String,
     len: u64,
+    /// Nothing is fetched from here on.
+    end: u64,
     pages: Option<(u64, u64)>,
     pos: u64,
     /// The part in use, and the one before it: reading the end of a file for its tags must not lose the start.
@@ -36,6 +38,7 @@ pub struct HttpSource {
 }
 
 struct Part {
+    end: u64,
     shared: Arc<Shared>,
     task: JoinHandle<()>,
 }
@@ -68,13 +71,18 @@ impl Drop for Part {
 impl HttpSource {
     /// `len` is the file size from the library. A waiting read stops while `cancel` is above zero, for example on skip.
     pub fn new(client: reqwest::Client, rt: Handle, url: String, token: String, len: u64, cancel: Arc<AtomicUsize>) -> Self {
-        Self { client, rt, url, token, len, pages: None, pos: 0, parts: vec![], cancel }
+        Self { client, rt, url, token, len, end: len, pages: None, pos: 0, parts: vec![], cancel }
     }
 
     /// For a file that the server makes in pages of `page` bytes from `first` on. A page that broke off is fetched again
     /// as a whole, because its halves do not have to match when the server makes it twice.
     pub fn pages(self, first: u64, page: u64) -> Self {
         Self { pages: Some((first, page)), ..self }
+    }
+
+    /// Sets where the next request ends. Reading beyond it starts another one.
+    pub fn set_end(&mut self, end: u64) {
+        self.end = end;
     }
 
     /// Starts reading at `pos`.
@@ -87,14 +95,15 @@ impl HttpSource {
         let pos = self.pos;
         let fits = |p: &Part| {
             let s = p.shared.state.lock().unwrap();
-            s.start <= pos && pos <= s.end + SKIP && s.failed.is_none()
+            s.start <= pos && pos < p.end && pos <= s.end + SKIP && s.failed.is_none()
         };
         match self.parts.iter().position(fits) {
             Some(i) => self.parts.swap(0, i),
             None => {
+                let end = if self.end > pos { self.end } else { self.len };
                 let shared = Arc::new(Shared { state: Mutex::new(State { start: pos, end: pos, pos, ..Default::default() }), ..Default::default() });
-                let task = self.rt.spawn(fetch(shared.clone(), self.client.clone(), self.url.clone(), self.token.clone(), self.len, self.pages));
-                self.parts.insert(0, Part { shared, task });
+                let task = self.rt.spawn(fetch(shared.clone(), self.client.clone(), self.url.clone(), self.token.clone(), end, self.pages));
+                self.parts.insert(0, Part { end, shared, task });
                 self.parts.truncate(2);
             }
         }
@@ -102,7 +111,7 @@ impl HttpSource {
     }
 }
 
-/// Keeps asking until the end of the file, each time from where the last answer stopped.
+/// Keeps asking until `len`, each time from where the last answer stopped.
 async fn fetch(me: Arc<Shared>, client: reqwest::Client, url: String, token: String, len: u64, pages: Option<(u64, u64)>) {
     let (mut tries, mut wait) = (0, Duration::from_millis(300));
     loop {
@@ -111,7 +120,7 @@ async fn fetch(me: Arc<Shared>, client: reqwest::Client, url: String, token: Str
             return;
         }
         let answer = async {
-            let r = client.get(&url).bearer_auth(&token).header("range", format!("bytes={from}-")).send().await?.error_for_status()?;
+            let r = client.get(&url).bearer_auth(&token).header("range", format!("bytes={from}-{}", len - 1)).send().await?.error_for_status()?;
             if from > 0 && r.status() != reqwest::StatusCode::PARTIAL_CONTENT {
                 return Ok(false);
             }
@@ -323,7 +332,7 @@ mod tests {
                 s.write_all(&vec![n; left.min(3300)]).await.unwrap();
             }
         });
-        let mut s = HttpSource { len: 10_500, ..open(url) }.pages(100, 1000).at(1100);
+        let mut s = HttpSource { len: 10_500, end: 10_500, ..open(url) }.pages(100, 1000).at(1100);
         tokio::task::spawn_blocking(move || {
             let mut b = vec![];
             s.read_to_end(&mut b).unwrap();

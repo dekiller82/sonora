@@ -244,6 +244,9 @@ async fn lost_access_clears_the_device() {
     let get = async || {
         until("the library", async || everything().len() == 1).await;
         let keys = [everything()[0].key.clone()];
+        let (app, song) = (friend.clone(), everything()[0].clone());
+        tokio::task::spawn_blocking(move || while app.open_song(&song, Default::default()).unwrap().next().unwrap().is_none() {}).await.unwrap();
+        until("the cache", async || friend.song_cache_used() > 0).await;
         friend.download(&keys);
         until("the download", async || friend.downloading().is_empty() && files() == 1).await;
         friend.play(&keys, 0, None);
@@ -252,7 +255,9 @@ async fn lost_access_clears_the_device() {
     let nothing = async || {
         until("the songs to go", async || everything().is_empty()).await;
         until("the player to forget", async || friend.player().queue().is_empty() && friend.player().state().borrow().current.is_none()).await;
+        assert_eq!(friend.song_cache_used(), 0);
     };
+    friend.set_song_cache(100).unwrap();
 
     // Without the library, its songs and their downloads go.
     get().await;
@@ -385,6 +390,47 @@ async fn small_copies_save_mobile_data() {
     playing(96).await;
     app.set_metered(false);
     playing(0).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn played_songs_play_again_without_the_server() {
+    let mut h = host("again", &[("a.flac", "A/B/01 One.flac"), ("b.flac", "A/B/02 Two.flac")]).await;
+    let (app, dir) = app("phone");
+    sign_in(&app, &h.base, "eren", "correct horse").await.unwrap();
+    add_library(&app, &h).await;
+    until("the songs", async || app.songs(&Filter::default()).len() == 2).await;
+    let songs = app.songs(&Filter::default());
+    app.set_song_cache(100).unwrap();
+    app.set_quality(sonora_core::Quality { home: 0, mobile: 96 }).unwrap();
+    app.set_metered(true);
+    let a = app.clone();
+    let play = async |i: usize| {
+        let (a, s) = (a.clone(), songs[i].clone());
+        tokio::task::spawn_blocking(move || {
+            let mut d = a.open_song(&s, Default::default())?;
+            let mut n = 0;
+            while let Some(b) = d.next()? {
+                n += b.len() / d.channels;
+            }
+            anyhow::Ok((d.rate, n, a.plays_small(&s.key)))
+        })
+        .await
+        .unwrap()
+    };
+    let small = play(0).await.unwrap();
+    assert_eq!(small, (48_000, 48_000, 96));
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(app.song_cache_used() > 0 && !app.is_downloaded(&songs[0]));
+    let _ = (h.proc.kill(), h.proc.wait());
+    assert_eq!(play(0).await.unwrap(), small);
+    assert!(play(1).await.is_err());
+    // Someone who wants the original does not get the small copy.
+    app.set_metered(false);
+    assert!(play(0).await.is_err());
+
+    app.remove_server(&app.servers()[0].config.id).await.unwrap();
+    assert_eq!(app.song_cache_used(), 0);
+    let _ = std::fs::remove_dir_all(dir);
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -1,3 +1,4 @@
+use crate::cache::{self, Cache};
 use crate::library::{self, Filter, Song, Source};
 use crate::output::open_device;
 use crate::mixes::{self, Heard, Mix};
@@ -67,6 +68,8 @@ struct Settings {
     away: Option<bool>,
     #[serde(flatten)]
     quality: Quality,
+    /// Megabytes for songs that were streamed. Unset until the person chooses.
+    song_cache: Option<u32>,
 }
 
 /// Kilobits per second to stream with, or 0 for the original files.
@@ -79,7 +82,7 @@ pub struct Quality {
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { device_id: String::new(), output: None, sound: Sound::default(), autoplay: true, check_updates: None, away: None, quality: Quality::default() }
+        Self { device_id: String::new(), output: None, sound: Sound::default(), autoplay: true, check_updates: None, away: None, quality: Quality::default(), song_cache: None }
     }
 }
 
@@ -107,6 +110,16 @@ struct Link {
     task: JoinHandle<()>,
     outgoing: tokio::sync::mpsc::Sender<Value>,
     devices: Arc<Mutex<Vec<Device>>>,
+}
+
+/// Megabytes for streamed songs until the person chooses. Only phones pay for data as a rule.
+fn default_cache(device_kind: &str) -> u32 {
+    if device_kind == "phone" { 2000 } else { 0 }
+}
+
+/// The name of a streamed song in the cache. The size of the original tells versions of a file apart.
+fn kept_name(c: &Source, kbps: u32) -> String {
+    format!("{}+{}-{kbps}", c.track.id, c.track.size)
 }
 
 /// How long a server may be gone before its songs are hidden, so that a short drop does not change the lists.
@@ -146,6 +159,7 @@ pub struct Sonora {
     pub(crate) rt: tokio::runtime::Handle,
     metered: std::sync::atomic::AtomicBool,
     joining: RwLock<Arc<RwLock<String>>>,
+    songs: Cache,
     /// Songs that were opened as a small copy.
     small: Mutex<HashMap<String, u32>>,
 }
@@ -178,7 +192,10 @@ impl Sonora {
                     }
             }
         }
+        let limit = settings.song_cache.unwrap_or(default_cache(device_kind)) as u64 * 1_000_000;
+        let ids: Vec<&str> = configs.iter().map(|c| c.id.as_str()).collect();
         let app = Arc::new(Self {
+            songs: Cache::new(dir.join("songs"), limit, &ids),
             podcasts: podcasts::Store::open(dir, &configs),
             dir: dir.to_owned(),
             device_name: device_name.into(),
@@ -388,6 +405,7 @@ impl Sonora {
         self.wanted.lock().unwrap().retain(|(w, _)| w.server != id);
         self.downloads.write().unwrap().retain(|(server, _)| server != id);
         let _ = std::fs::remove_dir_all(self.dir.join("downloads").join(id));
+        self.songs.forget(id, |_| true);
         self.change_away(|a| a.remove(id));
         self.rebuild();
         self.tidy_queue();
@@ -464,6 +482,7 @@ impl Sonora {
             for t in lost {
                 let _ = std::fs::remove_file(self.dir.join("downloads").join(id).join(format!("{}.{}", t.id, t.ext)));
             }
+            self.songs.forget(id, |name| name.split_once('+').is_some_and(|(track, _)| ids.contains(track)));
             self.tidy_queue();
         }
     }
@@ -476,6 +495,7 @@ impl Sonora {
         }
         self.wanted.lock().unwrap().retain(|(c, _)| c.server != s.config.id);
         self.podcasts.forget(&s.config.id);
+        self.songs.forget(&s.config.id, |_| true);
         self.rebuild();
         self.tidy_queue();
         self.emit(Event::UserData);
@@ -724,6 +744,27 @@ impl Sonora {
         Ok(write_atomic(&self.dir.join("settings.json"), &serde_json::to_vec(&*s)?)?)
     }
 
+    /// Megabytes that streamed songs may take on this device, or 0 when they are not kept.
+    pub fn song_cache(&self) -> u32 {
+        self.settings.lock().unwrap().song_cache.unwrap_or(default_cache(&self.device_kind))
+    }
+
+    /// Less room deletes what does not fit any more.
+    pub fn set_song_cache(&self, mb: u32) -> Result<()> {
+        {
+            let mut s = self.settings.lock().unwrap();
+            s.song_cache = Some(mb);
+            write_atomic(&self.dir.join("settings.json"), &serde_json::to_vec(&*s)?)?;
+        }
+        self.songs.set_limit(mb as u64 * 1_000_000);
+        Ok(())
+    }
+
+    /// Bytes that streamed songs take now.
+    pub fn song_cache_used(&self) -> u64 {
+        self.songs.used()
+    }
+
     /// Tells whether the connection counts data, as mobile networks do.
     pub fn set_metered(&self, on: bool) {
         self.metered.store(on, std::sync::atomic::Ordering::Relaxed);
@@ -895,19 +936,23 @@ impl Sonora {
         self.dir.join("downloads").join(&c.server).join(format!("{}.{}", c.track.id, c.track.ext))
     }
 
-    fn open_song(&self, song: &Song, cancel: Arc<std::sync::atomic::AtomicUsize>) -> Result<Decoder> {
+    /// Opens a song from a download, from the cache, or from a server.
+    pub fn open_song(&self, song: &Song, cancel: Arc<std::sync::atomic::AtomicUsize>) -> Result<Decoder> {
         for c in &song.sources {
             if let Ok(f) = std::fs::File::open(self.download_path(c)) {
                 self.small.lock().unwrap().remove(&song.key);
                 return Decoder::open(Box::new(f), &c.track.ext);
             }
         }
+        let q = self.quality();
+        let kbps = if self.metered.load(std::sync::atomic::Ordering::Relaxed) { q.mobile } else { q.home };
+        if let Some(d) = self.open_kept(song, kbps) {
+            return Ok(d);
+        }
         // Prefer servers that are online, and fall back to the next copy when one fails.
         let mut copies: Vec<_> = song.sources.iter().filter_map(|c| Some((c, self.server(&c.server).ok()?))).collect();
         copies.sort_by_key(|(_, s)| !s.problem.read().unwrap().is_empty());
         let mut last = anyhow!("This song is not on any of your servers.");
-        let q = self.quality();
-        let kbps = if self.metered.load(std::sync::atomic::Ordering::Relaxed) { q.mobile } else { q.home };
         for (c, s) in copies {
             if cancel.load(std::sync::atomic::Ordering::Relaxed) > 0 {
                 break;
@@ -931,7 +976,11 @@ impl Sonora {
             let r = self.rt.block_on(async { anyhow::Ok((s.base(), self.file_size(c).await?)) }).and_then(|(base, size)| {
                 let url = format!("{base}/api/v1/tracks/{}/stream", c.track.id);
                 let src = HttpSource::new(s.http.clone(), self.rt.clone(), url, s.config.token.clone(), size as u64, cancel.clone());
-                Decoder::open(Box::new(src), &c.track.ext)
+                let keep = || self.songs.keep(&c.server, &kept_name(c, 0), cache::Shape::file(size as u64));
+                match (!podcasts::is_episode(&c.track.id)).then(keep).flatten() {
+                    Some(k) => Decoder::open(Box::new(cache::Reader::new(k, Some(src), 0)), &c.track.ext),
+                    None => Decoder::open(Box::new(src), &c.track.ext),
+                }
             });
             match r {
                 Ok(d) => return Ok(d),
@@ -939,6 +988,33 @@ impl Sonora {
             }
         }
         Err(last)
+    }
+
+    /// Opens a song that was streamed before in this quality or a better one. This needs no connection.
+    fn open_kept(&self, song: &Song, kbps: u32) -> Option<Decoder> {
+        let good = [0, 256, 160, 96].into_iter().filter(|k| *k == 0 || kbps > 0 && *k >= kbps);
+        for (k, c) in good.flat_map(|k| song.sources.iter().map(move |c| (k, c))) {
+            let Some(kept) = self.songs.complete(&c.server, &kept_name(c, k)) else { continue };
+            let d = if k == 0 {
+                Decoder::open(Box::new(cache::Reader::new(kept, None, 0)), &c.track.ext)
+            } else {
+                let shape = kept.shape().as_small();
+                sonora_media::small::play(shape, move |from| cache::Reader::new(kept.clone(), None, from))
+            };
+            match d {
+                Ok(d) => {
+                    let mut small = self.small.lock().unwrap();
+                    if k > 0 { small.insert(song.key.clone(), k) } else { small.remove(&song.key) };
+                    return Some(d);
+                }
+                Err(e) => {
+                    tracing::warn!("cannot play a kept song: {e:#}");
+                    let name = kept_name(c, k);
+                    self.songs.forget(&c.server, |n| n == name);
+                }
+            }
+        }
+        None
     }
 
     /// Returns nothing when the server cannot make small copies.
@@ -956,7 +1032,11 @@ impl Sonora {
         let first = shape.head.len() as u64;
         let url = format!("{}/api/v1/tracks/{}/stream?kbps={kbps}", s.base(), c.track.id);
         let (http, rt, token) = (s.http.clone(), self.rt.clone(), s.config.token.clone());
-        let read = move |from| HttpSource::new(http.clone(), rt.clone(), url.clone(), token.clone(), size, cancel.clone()).pages(first, page).at(from);
+        let kept = self.songs.keep(&c.server, &kept_name(c, kbps), cache::Shape::small(&shape));
+        let read = move |from| {
+            let net = HttpSource::new(http.clone(), rt.clone(), url.clone(), token.clone(), size, cancel.clone()).pages(first, page);
+            cache::Song::new(net, kept.clone(), from)
+        };
         sonora_media::small::play(shape, read).map(Some)
     }
 

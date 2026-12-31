@@ -39,6 +39,7 @@ Lossless, gapless, and with the shape of every song in the seek bar.
 - FLAC, Apple Lossless, WAV, AIFF, MP3, AAC, Opus and Vorbis
 - Six-band equaliser, and the same volume for every song
 - 🆕 Smaller Opus streams for mobile data, if you choose them
+- 🆕 Played songs stay on the phone up to a size you choose, so playing them again uses no data
 
 </td>
 <td width="50%" valign="top">
