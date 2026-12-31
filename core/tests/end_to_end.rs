@@ -151,8 +151,14 @@ async fn two_servers_become_one_library() {
     app.download(std::slice::from_ref(&second));
     until("the download", async || app.downloading().is_empty()).await;
     let c = &songs[1].sources[0];
-    let wave = dir.join("cache").join(format!("{}-{}.wave", c.track.id, c.track.size));
+    let wave = dir.join("cache").join(format!("{}-{}.wave2", c.track.id, c.track.size));
     until("its waveform", async || wave.exists()).await;
+    // One from an older version is replaced when the app connects again.
+    let old = wave.with_extension("wave");
+    std::fs::rename(&wave, &old).unwrap();
+    let again = Sonora::open(&dir, "again", "desktop").unwrap();
+    until("a new waveform", async || wave.exists() && !old.exists()).await;
+    drop(again);
     let copy = std::fs::read(dir.join("downloads").join(&c.server).join(format!("{}.flac", c.track.id))).unwrap();
     assert!(copy == std::fs::read(one.music.join("Band/Album/02 Second.flac")).unwrap());
 

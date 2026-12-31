@@ -802,6 +802,31 @@ impl Sonora {
         self.cached(&format!("{art}-{size}"), server, &format!("/art/{art}?size={size}")).await
     }
 
+    /// Older servers send waveforms that look like solid blocks. Those are used only until better ones come.
+    pub(crate) async fn wave(&self, name: &str, c: &Source) -> Result<Vec<u8>> {
+        let cache = self.dir.join("cache");
+        let (file, old) = (cache.join(format!("{name}.wave2")), cache.join(format!("{name}.wave")));
+        if let Ok(b) = tokio::fs::read(&file).await {
+            return Ok(b);
+        }
+        let fetch = async {
+            let r = self.server(&c.server)?.request(Method::GET, &format!("/tracks/{}/waveform", c.track.id), None).await?;
+            let new = r.headers().contains_key("x-waveform");
+            Ok::<_, anyhow::Error>((r.bytes().await?.to_vec(), new))
+        };
+        match fetch.await {
+            Ok((b, new)) => {
+                if let Err(e) = write_atomic(if new { &file } else { &old }, &b) {
+                    tracing::warn!("cannot cache {name}: {e}");
+                } else if new {
+                    let _ = tokio::fs::remove_file(&old).await;
+                }
+                Ok(b)
+            }
+            Err(e) => tokio::fs::read(&old).await.map_err(|_| e),
+        }
+    }
+
     /// 1000 loudness values from 0 to 255 for the seek bar.
     pub async fn waveform(&self, key: &str) -> Result<Vec<u8>> {
         let song = self.song(key).ok_or_else(|| anyhow!("unknown song"))?;
@@ -810,7 +835,7 @@ impl Sonora {
             if podcasts::is_episode(key) {
                 return self.episode_waveform(c).await;
             }
-            match self.cached(&format!("{}-{}.wave", c.track.id, c.track.size), &c.server, &format!("/tracks/{}/waveform", c.track.id)).await {
+            match self.wave(&format!("{}-{}", c.track.id, c.track.size), c).await {
                 Ok(b) => return Ok(b),
                 Err(e) => last = e,
             }
@@ -1213,6 +1238,7 @@ async fn link(
         app.change_away(|a| a.remove(&s.config.id));
         app.emit(Event::Servers);
     }
+    tokio::spawn(renew_waves(app.clone(), s.config.id.clone()));
     *wait = Duration::from_secs(1);
     loop {
         tokio::select! {
@@ -1294,6 +1320,25 @@ async fn report_state(app: Weak<Sonora>) {
                 app.save_position(&i.song, s.position_ms).await;
                 app.emit(Event::UserData);
             }
+    }
+}
+
+/// Replaces old waveforms of downloaded songs, because they may be played without a server next time.
+async fn renew_waves(app: Weak<Sonora>, server: String) {
+    let ids: Vec<String> = match app.upgrade() {
+        Some(a) => a.downloads.read().unwrap().iter().filter(|(s, id)| *s == server && !podcasts::is_episode(id)).map(|(_, id)| id.clone()).collect(),
+        None => return,
+    };
+    for id in ids {
+        let Some(a) = app.upgrade() else { return };
+        let Some(song) = a.song_by_id(&server, &id) else { continue };
+        let Some(c) = song.sources.iter().find(|c| c.server == server && c.track.id == id) else { continue };
+        let name = format!("{}-{}", c.track.id, c.track.size);
+        let old = a.dir.join("cache").join(format!("{name}.wave"));
+        // Still there afterwards: this server is older or went away.
+        if old.exists() && (a.wave(&name, c).await.is_err() || old.exists()) {
+            return;
+        }
     }
 }
 

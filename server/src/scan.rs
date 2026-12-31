@@ -384,7 +384,7 @@ pub fn waveform(app: &App, id: &str) -> Result<Vec<u8>> {
     let stored = |app: &App| {
         app.db
             .lock()
-            .query_row("SELECT w.peaks FROM waveforms w JOIN tracks t ON t.id=w.track_id AND t.mtime=w.mtime WHERE t.id=?", [id], |r| r.get(0))
+            .query_row("SELECT w.wave FROM waves w JOIN tracks t ON t.id=w.track_id AND t.mtime=w.mtime WHERE t.id=?", [id], |r| r.get(0))
             .optional()
     };
     if let Some(p) = stored(app)? {
@@ -395,42 +395,77 @@ pub fn waveform(app: &App, id: &str) -> Result<Vec<u8>> {
         return Ok(p);
     }
     let (path, mtime, ms) = track_path(app, id)?.ok_or_else(|| anyhow!("no such track"))?;
-    let (peaks, loudness, peak) = measure(&path, ms)?;
+    let (wave, loudness, peak) = measure(&path, ms)?;
     let c = app.db.lock();
     c.execute(
-        "INSERT INTO waveforms VALUES(?1,?2,?3) ON CONFLICT(track_id) DO UPDATE SET mtime=?2, peaks=?3",
-        params![id, mtime, peaks],
+        "INSERT INTO waves VALUES(?1,?2,?3) ON CONFLICT(track_id) DO UPDATE SET mtime=?2, wave=?3",
+        params![id, mtime, wave],
     )?;
     // Same reference as ReplayGain 2. Gain from the file's own tags wins.
     let gain = loudness.map(|l| ((-18.0 - l) * 100.0).round() / 100.0);
-    c.execute("UPDATE tracks SET gain=COALESCE(gain,?2),peak=?3,rev=?4 WHERE id=?1", params![id, gain, peak, next_rev(&c)?])?;
-    Ok(peaks)
+    let news = c.execute(
+        "UPDATE tracks SET gain=COALESCE(gain,?2),peak=?3 WHERE id=?1 AND (peak IS NOT ?3 OR gain IS NOT COALESCE(gain,?2))",
+        params![id, gain, peak],
+    )?;
+    // Apps fetch a track again only when it changed.
+    if news > 0 {
+        c.execute("UPDATE tracks SET rev=?2 WHERE id=?1", params![id, next_rev(&c)?])?;
+    }
+    Ok(wave)
 }
 
-/// Loudest sample in each of 1000 equal slices, scaled so the loudest slice is 255. Also the loudness
-/// in LUFS, unless the file is silent, and the loudest sample.
+/// How loud each of 1000 equal slices is, from 0 to 255. Also the loudness in LUFS, unless the file is
+/// silent, and the loudest sample.
 pub fn measure(path: &Path, duration_ms: i64) -> Result<(Vec<u8>, Option<f64>, f64)> {
     let ext = path.extension().unwrap_or_default().to_string_lossy();
     let mut dec = sonora_media::Decoder::open(Box::new(std::fs::File::open(path)?), &ext)?;
     let total = (duration_ms.max(1) as f64 / 1000.0 * dec.rate as f64).max(1.0);
     let channels = dec.channels.max(1);
-    let mut peaks = vec![0f32; WAVE_POINTS];
+    // Energy and number of samples of each slice, without the deep bass. Bass holds most of the energy
+    // and hardly changes, so it would hide the shape of the song.
+    let mut slices = vec![(0f64, 0u64); WAVE_POINTS];
+    let mut bass = vec![0f32; channels];
+    let follow = 1.0 - (-std::f32::consts::TAU * 150.0 / dec.rate as f32).exp();
+    let mut top = 1e-6f32;
     let mut frame = 0u64;
     let mut meter = ebur128::EbuR128::new(channels as u32, dec.rate, ebur128::Mode::I)?;
     while let Some(block) = dec.next()? {
         meter.add_frames_f32(block)?;
         for s in block.chunks_exact(channels) {
             let i = ((frame as f64 * WAVE_POINTS as f64 / total) as usize).min(WAVE_POINTS - 1);
-            peaks[i] = s.iter().fold(peaks[i], |m, v| m.max(v.abs()));
+            let mut energy = 0f32;
+            for (v, low) in s.iter().zip(&mut bass) {
+                top = top.max(v.abs());
+                *low += (v - *low) * follow;
+                energy += (v - *low) * (v - *low);
+            }
+            slices[i].0 += energy as f64;
+            slices[i].1 += channels as u64;
             frame += 1;
         }
     }
     if frame == 0 {
         bail!("no audio decoded");
     }
-    let top = peaks.iter().fold(1e-6f32, |m, v| m.max(*v));
     let loudness = meter.loudness_global().ok().filter(|l| l.is_finite());
-    Ok((peaks.iter().map(|p| (p / top * 255.0).round() as u8).collect(), loudness, top as f64))
+    let levels: Vec<f64> = slices.iter().map(|(e, n)| (e / (*n).max(1) as f64).sqrt()).collect();
+    Ok((shape(&levels), loudness, top as f64))
+}
+
+/// Scales levels to 0..255. Modern music is about equally loud all the way through, so its small
+/// differences are stretched until the middle level is half as tall as the loudest.
+fn shape(levels: &[f64]) -> Vec<u8> {
+    let mut sorted = levels.to_vec();
+    sorted.sort_by(f64::total_cmp);
+    // A single bang does not make the rest small.
+    let top = sorted[sorted.len() * 99 / 100].max(sorted[sorted.len() - 1] / 4.0);
+    if top < 1e-6 {
+        return vec![0; levels.len()];
+    }
+    let heard = &sorted[sorted.partition_point(|l| *l < top * 0.05)..];
+    let middle = (heard[heard.len() / 2] / top).min(0.999);
+    let stretch = (0.5f64.ln() / middle.ln()).clamp(1.0, 4.0);
+    levels.iter().map(|l| ((l / top).min(1.0).powf(stretch) * 255.0).round() as u8).collect()
 }
 
 /// Builds missing waveforms. Returns true when it stopped early because a new scan is due.
@@ -438,7 +473,7 @@ fn fill_waveforms(app: &App, rx: &Receiver<Msg>) -> bool {
     let ids: Vec<String> = {
         let c = app.db.lock();
         let Ok(mut q) = c.prepare(
-            "SELECT t.id FROM tracks t LEFT JOIN waveforms w ON w.track_id=t.id AND w.mtime=t.mtime
+            "SELECT t.id FROM tracks t LEFT JOIN waves w ON w.track_id=t.id AND w.mtime=t.mtime
              WHERE t.missing=0 AND w.track_id IS NULL ORDER BY t.added DESC",
         ) else {
             return false;
@@ -509,5 +544,20 @@ mod tests {
         assert_eq!(number("4/12"), 4);
         assert_eq!(year("2004-05-01"), 2004);
         assert_eq!(year(""), 0);
+    }
+
+    #[test]
+    fn waveform_shapes() {
+        // Loud all the way through: verses at 85% of the chorus still look clearly smaller.
+        let loud: Vec<f64> = (0..1000).map(|i| if i / 100 % 3 == 2 { 0.4 } else { 0.34 }).collect();
+        let w = shape(&loud);
+        assert!((120..150).contains(&w[0]) && w[250] == 255, "{} {}", w[0], w[250]);
+        // How loud the file is makes no difference.
+        assert_eq!(w, shape(&loud.iter().map(|l| l / 100.0).collect::<Vec<_>>()));
+        // Music that already has contrast keeps its proportions.
+        let calm: Vec<f64> = (0..1000).map(|i| if i < 800 { 0.1 } else { 0.4 }).collect();
+        assert_eq!((shape(&calm)[0], shape(&calm)[900]), (64, 255));
+        assert_eq!(shape(&[0.0; 1000]), [0; 1000]);
+        assert_eq!(shape(&[0.3; 1000]), [255; 1000]);
     }
 }

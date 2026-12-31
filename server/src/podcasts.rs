@@ -354,7 +354,7 @@ fn tidy(app: &App) -> Result<()> {
     };
     for (id, ext) in old {
         app.db.lock().execute("UPDATE episodes SET size=0 WHERE id=?", [&id])?;
-        for ext in [&ext, "wave"] {
+        for ext in [&ext, "wave", "wave2"] {
             let _ = std::fs::remove_file(file(app, &id, ext));
         }
     }
@@ -614,7 +614,7 @@ async fn arriving(app: &Arc<App>, id: &str, j: &Job, from: u64, to: u64) -> Res<
 
 /// The waveform, once the whole episode is here. Asks the app to try again when that takes long.
 pub async fn waveform(app: &Arc<App>, id: &str) -> Res<Vec<u8>> {
-    let wave = file(app, id, "wave");
+    let (wave, old) = (file(app, id, "wave2"), file(app, id, "wave"));
     if let Ok(b) = tokio::fs::read(&wave).await {
         return Ok(b);
     }
@@ -634,6 +634,7 @@ pub async fn waveform(app: &Arc<App>, id: &str) -> Res<Vec<u8>> {
         }
         let p = scan::measure(&path, ms)?.0;
         scan::write_atomic(&wave, &p)?;
+        let _ = std::fs::remove_file(old);
         anyhow::Ok(p)
     });
     peaks.await?.map_err(|e| {
