@@ -91,7 +91,7 @@ fn stranger(key: &str, title: &str, artist: &str, duration_ms: i64) -> Arc<Song>
         id: String::new(), library: 0, title: title.into(), artist: artist.into(), album: String::new(), album_artist: artist.into(),
         track_no: 0, disc_no: 0, year: 0, genre: String::new(), duration_ms, codec: String::new(), sample_rate: 0, bit_depth: 0,
         channels: 2, bitrate: 0, lossless: false, gain: None, album_gain: None, art: String::new(), added: 0, size: 0,
-        ext: String::new(), peak: None, chapters: vec![],
+        ext: String::new(), peak: None, chapters: vec![], bpm: None, musical_key: String::new(),
     };
     Arc::new(Song { key: key.into(), sources: vec![Source { server: String::new(), track, audiobook: false }] })
 }
@@ -381,11 +381,13 @@ impl Sonora {
         ensure!(s.current.is_some(), "Nothing plays here.");
         let sizes: Vec<_> = queue.iter().map(|i| i.song.key.len() + 16).collect();
         let part = window(&sizes, s.index);
-        let mut uids: Vec<_> = queue[part.clone()].iter().map(|i| i.uid).collect();
         let keys: Vec<_> = queue[part.clone()].iter().map(|i| &i.song.key).collect();
-        let order = uids.clone();
-        uids.sort_unstable();
-        let places: Vec<_> = order.iter().map(|u| uids.partition_point(|x| x < u)).collect();
+        // Shuffled or not, the other device has to know the order without shuffle.
+        let all = self.player().places();
+        let order: Vec<_> = queue[part.clone()].iter().map(|i| (all.get(&i.uid).copied().unwrap_or(u64::MAX), i.uid)).collect();
+        let mut sorted = order.clone();
+        sorted.sort_unstable();
+        let places: Vec<_> = order.iter().map(|p| sorted.partition_point(|x| x < p)).collect();
         self.send_command(device, json!({"action": "play", "keys": keys, "index": s.index.saturating_sub(part.start), "positionMs": s.position_ms,
             "places": places, "shuffle": s.shuffle, "repeat": s.repeat}))?;
         self.player().set_playing(false);
