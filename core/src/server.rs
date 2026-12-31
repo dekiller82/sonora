@@ -47,7 +47,13 @@ pub struct Library {
     #[serde(default)]
     pub artists: Vec<Artist>,
     pub tracks: HashMap<String, Track>,
+    /// The [`KNOWS`] of the app that fetched this.
+    #[serde(default)]
+    pub knows: u32,
 }
+
+/// Goes up when songs get a new field. An older app dropped it from what it fetched, so everything is fetched again.
+const KNOWS: u32 = 1;
 
 #[derive(Deserialize)]
 struct Changes {
@@ -393,6 +399,9 @@ impl Server {
         };
         let mut library: Library = load(&dir.join("library.json"));
         library.tracks.retain(|_, t| safe(t));
+        if library.knows != KNOWS {
+            (library.rev, library.epoch) = (0, -1);
+        }
         let mut user: UserData = load(&dir.join("user.json"));
         let (whose, mut positions): (String, Vec<Progress>) = load(&dir.join("positions.json"));
         if whose != config.username {
@@ -510,7 +519,7 @@ impl Server {
             let mut tracks = if c.full { HashMap::new() } else { old.tracks.clone() };
             c.removed.iter().for_each(|id| drop(tracks.remove(id)));
             tracks.extend(c.tracks.into_iter().filter(safe).map(|t| (t.id.clone(), t)));
-            let lib = Arc::new(Library { rev: c.rev, epoch: c.epoch, libraries: c.libraries, artists: c.artists, tracks });
+            let lib = Arc::new(Library { rev: c.rev, epoch: c.epoch, libraries: c.libraries, artists: c.artists, tracks, knows: KNOWS });
             self.save("library.json", &*lib);
             *self.library.write().unwrap() = lib;
         }

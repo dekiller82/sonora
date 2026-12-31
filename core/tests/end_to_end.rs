@@ -316,7 +316,13 @@ async fn library_survives_restarts_and_comes_back_online() {
     assert_eq!(app.playlists()[0].songs.iter().map(|s| app.is_available(s)).collect::<Vec<_>>(), [false, true]);
     app.play(&keys, 0, None);
     assert_eq!(app.player().queue().iter().map(|i| i.song.key.clone()).collect::<Vec<_>>(), keys[1..]);
+    // An older app would have fetched the songs without the fields that it did not know.
+    let file = dir.join("servers").join(&app.servers()[0].config.id).join("library.json");
     drop(app);
+    let mut old: serde_json::Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    old.as_object_mut().unwrap().remove("knows").unwrap();
+    old["tracks"].as_object_mut().unwrap().values_mut().for_each(|t| t["genre"] = json!("not from the server"));
+    std::fs::write(&file, old.to_string()).unwrap();
 
     // The app does not open with songs that vanish a moment later.
     let again = Sonora::open(&dir, "laptop", "desktop").unwrap();
@@ -326,6 +332,7 @@ async fn library_survives_restarts_and_comes_back_online() {
     until("the server to start", async || reqwest_get(&h.base).await).await;
     again.reconnect();
     until("online again", async || again.servers()[0].problem.read().unwrap().is_empty() && shown(&again) == keys).await;
+    until("whole songs", async || again.songs(&Filter::default()).iter().all(|s| s.track().genre != "not from the server")).await;
     assert!(std::iter::from_fn(|| events.try_recv().ok()).any(|e| e == Event::Servers));
     let _ = std::fs::remove_dir_all(dir);
 }

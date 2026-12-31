@@ -25,7 +25,7 @@ fn start(dir: &Path, port: u16) -> Child {
 
 fn port() -> u16 {
     // Below the range that the system hands out by itself, so no other connection can be on it.
-    static NEXT: std::sync::atomic::AtomicU16 = std::sync::atomic::AtomicU16::new(19_000);
+    static NEXT: std::sync::LazyLock<std::sync::atomic::AtomicU16> = std::sync::LazyLock::new(|| std::sync::atomic::AtomicU16::new(10_000 + (std::process::id() % 900 * 10) as u16));
     loop {
         let p = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         if std::net::TcpListener::bind(("127.0.0.1", p)).is_ok() {
