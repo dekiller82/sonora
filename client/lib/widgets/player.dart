@@ -90,7 +90,8 @@ class PlayerBar extends StatelessWidget {
                 mainAxisAlignment: MainAxisAlignment.center,
                 children: [
                   SizedBox(height: 40, child: TransportButtons(p)),
-                  const Padding(padding: EdgeInsets.symmetric(horizontal: 8), child: WaveformSeekBar(height: 32)),
+                  const SizedBox(height: 6),
+                  const Padding(padding: EdgeInsets.symmetric(horizontal: 8), child: WaveformSeekBar(height: 28)),
                 ],
               ),
             ),
@@ -99,7 +100,8 @@ class PlayerBar extends StatelessWidget {
               child: Row(
                 mainAxisAlignment: MainAxisAlignment.end,
                 children: [
-                  if (s != null && MediaQuery.sizeOf(context).width > 1360) Flexible(child: Text(signalPath(p), maxLines: 2, textAlign: TextAlign.right, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 10, color: s.lossless ? C.accent : C.dim))),
+                  // Songs have two more buttons than audiobooks, so the text needs a wider window. The 10 px match the space inside the buttons.
+                  if (s != null && MediaQuery.sizeOf(context).width > (s.spoken ? 1360 : 1500)) Flexible(child: Padding(padding: const EdgeInsets.only(right: 10), child: Text(signalPath(p), maxLines: 2, textAlign: TextAlign.right, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 10, color: s.lossless ? C.accent : C.dim)))),
                   if (!(s?.spoken ?? false)) SleepButton(p),
                   if (!(s?.spoken ?? false)) ValueListenableBuilder(
                     valueListenable: lyricsOpen,
