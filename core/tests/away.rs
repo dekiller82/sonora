@@ -143,9 +143,10 @@ async fn run() {
     let code = ask(&laptop, "POST", "/me/recovery", None).await.unwrap()["link"].as_str().unwrap().to_owned();
     let tablet = app("tablet");
     tablet.join(&code).await.unwrap();
-    until("the tablet", async || ask(&tablet, "GET", "/me", None).await.is_ok()).await;
-    tablet.set_away(false).unwrap();
-    until("the tablet to leave", async || ask(&tablet, "GET", "/me", None).await.is_err()).await;
+    until("the tablet", async || laptop.devices().iter().any(|d| d.name == "tablet")).await;
+    // Closed, or it would count as used again: it reaches this server directly too.
+    drop(tablet);
+    until("the server to notice", async || laptop.servers()[0].problem.read().unwrap().is_empty() && laptop.devices().iter().all(|d| d.name != "tablet")).await;
     let year = 365 * 86_400_000_i64;
     let db = rusqlite::Connection::open(dir.join("data/sonora.db")).unwrap();
     until("the tablet's last visit", async || db.execute("UPDATE sessions SET seen=seen-?1 WHERE device='tablet'", [year]).unwrap() == 1).await;
@@ -159,6 +160,6 @@ async fn run() {
     until("the laptop after the sign-out", async || ask(&laptop, "GET", "/me", None).await.is_ok()).await;
     // Not known for a moment while another request looks for the way.
     until("the laptop's way", async || laptop.servers()[0].is_away()).await;
-    tablet.set_away(true).unwrap();
+    let tablet = app("tablet");
     assert!(ask(&tablet, "GET", "/me", None).await.is_err());
 }
