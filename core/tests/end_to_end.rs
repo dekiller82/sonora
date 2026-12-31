@@ -2,7 +2,7 @@
 
 use serde_json::json;
 use sonora_core::library::Filter;
-use sonora_core::{Event, Sonora, tunnel};
+use sonora_core::{Event, Sonora};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
@@ -70,6 +70,11 @@ fn app(name: &str) -> (Arc<Sonora>, PathBuf) {
     (Sonora::open(&dir, name, "desktop").unwrap(), dir)
 }
 
+async fn sign_in(app: &Arc<Sonora>, address: &str, name: &str, password: &str) -> anyhow::Result<()> {
+    let i = app.server_info(address).await?;
+    app.add_server(address, &i.pin, name, password).await
+}
+
 async fn add_library(app: &Sonora, h: &Host) {
     let s = app.servers().into_iter().find(|s| s.config.address == h.base).unwrap();
     let body = json!({"name": "Music", "kind": "music", "path": h.music});
@@ -83,7 +88,7 @@ async fn two_servers_become_one_library() {
     let two = host("two", &[("a.mp3", "Band/Album/01 First.mp3"), ("b.opus", "Other/Record/01 Third.opus")]).await;
     let (app, dir) = app("phone");
     for h in [&one, &two] {
-        app.add_server(&h.base, "eren", "correct horse").await.unwrap();
+        sign_in(&app, &h.base, "eren", "correct horse").await.unwrap();
         add_library(&app, h).await;
     }
     let all = || app.songs(&Filter::default());
@@ -111,7 +116,7 @@ async fn two_servers_become_one_library() {
     // Someone who only knows one of the servers sees a part, and does not lose the rest by changing it.
     let (other, d3) = self::app("other");
     let home = [&one, &two].into_iter().find(|h| id(h) == mixed().server).unwrap();
-    other.add_server(&home.base, "eren", "correct horse").await.unwrap();
+    sign_in(&other, &home.base, "eren", "correct horse").await.unwrap();
     until("the part", async || other.playlists().iter().any(|p| p.name == "Mixed" && p.songs.len() == 2)).await;
     let part = other.playlists().into_iter().find(|p| p.name == "Mixed").unwrap();
     let turned: Vec<_> = names(&part).into_iter().rev().collect();
@@ -149,9 +154,9 @@ async fn two_servers_become_one_library() {
 async fn devices_see_each_other_and_take_commands() {
     let h = host("hub", &[("a.flac", "Band/Album/01 First.flac")]).await;
     let ((phone, d1), (desktop, d2)) = (app("phone"), app("desktop"));
-    phone.add_server(&h.base, "eren", "correct horse").await.unwrap();
-    desktop.add_server(&h.base, "eren", "correct horse").await.unwrap();
-    assert!(desktop.add_server(&h.base, "eren", "wrong password").await.unwrap_err().to_string().contains("Wrong user name"));
+    sign_in(&phone, &h.base, "eren", "correct horse").await.unwrap();
+    sign_in(&desktop, &h.base, "eren", "correct horse").await.unwrap();
+    assert!(sign_in(&desktop, &h.base, "eren", "wrong password").await.unwrap_err().to_string().contains("Wrong user name"));
     until("both devices", async || phone.devices().len() == 2 && desktop.devices().len() == 2).await;
     let other = phone.devices().into_iter().find(|d| !d.this).unwrap();
     assert_eq!(other.name, "desktop");
@@ -167,7 +172,7 @@ async fn devices_see_each_other_and_take_commands() {
 async fn library_survives_restarts_and_comes_back_online() {
     let mut h = host("restart", &[("a.flac", "Band/Album/01 First.flac")]).await;
     let (app, dir) = app("laptop");
-    app.add_server(&h.base, "eren", "correct horse").await.unwrap();
+    sign_in(&app, &h.base, "eren", "correct horse").await.unwrap();
     add_library(&app, &h).await;
     until("the library", async || app.songs(&Filter::default()).len() == 1).await;
     h.proc.kill().unwrap();
@@ -182,39 +187,91 @@ async fn library_survives_restarts_and_comes_back_online() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
-/// The same code path as remote access, but between two endpoints on this computer, without public relays.
+/// The server gets another address while the app is running, as when a router hands out a new one.
 #[tokio::test(flavor = "multi_thread")]
-async fn tunnel_carries_http() {
-    use iroh::endpoint::presets;
-    let ep = iroh::Endpoint::builder(presets::N0DisableRelay).alpns(vec![b"sonora/http/1".to_vec()]).bind().await.unwrap();
-    let addr = ep.addr();
-    tokio::spawn(async move {
-        let conn = ep.accept().await.unwrap().await.unwrap();
-        while let Ok((mut tx, mut rx)) = conn.accept_bi().await {
-            tokio::spawn(async move {
-                let mut b = [0; 4];
-                rx.read_exact(&mut b).await.unwrap();
-                tx.write_all(&b.map(|c| c + 1)).await.unwrap();
-                tx.finish().unwrap();
-            });
-        }
-    });
-    let base = tunnel::open_addr(addr).await.unwrap();
-    for _ in 0..3 {
+async fn found_at_home_and_joined_by_code() {
+    let mut h = host("home", &[("a.flac", "A/B/01 One.flac")]).await;
+    let (admin, _a) = app("desk");
+    sign_in(&admin, &h.base, "eren", "correct horse").await.unwrap();
+    let post = async |s: &sonora_core::server::Server, path: &str| s.request("POST".parse().unwrap(), path, None).await.unwrap().json::<serde_json::Value>().await.unwrap();
+    let id = admin.servers()[0].config.id.clone();
+    let open = |h: &mut Host| {
+        h.proc.kill().unwrap();
+        h.proc.wait().unwrap();
+        h.port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        h.proc = Command::new(target_dir()).args(["--data", h.dir.join("data").to_str().unwrap(), "--listen", &format!("0.0.0.0:{}", h.port)]).stdout(Stdio::null()).spawn().unwrap();
+    };
+    open(&mut h);
+    let find = async || sonora_core::discover::servers().await.unwrap().into_iter().find(|f| f.id == id);
+    until("the server to answer", async || find().await.is_some()).await;
+    let moved = async |a: &Sonora, port: u16| until("the new address", async || a.servers()[0].address().ends_with(&format!(":{port}")) && a.servers()[0].problem.read().unwrap().is_empty()).await;
+    moved(&admin, h.port).await;
+
+    // Another device gets nothing without encryption, except a song that somebody signed a link for.
+    if let Some(ip) = if_addrs::get_if_addrs().unwrap().into_iter().map(|i| i.ip()).find(|i| i.is_ipv4() && !i.is_loopback()) {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
-        let mut s = tokio::net::TcpStream::connect(base.trim_start_matches("http://")).await.unwrap();
-        s.write_all(b"HAL9").await.unwrap();
-        let mut out = vec![];
-        tokio::time::timeout(Duration::from_secs(10), s.read_to_end(&mut out)).await.unwrap().unwrap();
-        assert_eq!(out, b"IBM:");
+        let status = async |method: &str, path: &str| {
+            let mut s = tokio::net::TcpStream::connect((ip, h.port)).await.unwrap();
+            s.write_all(format!("{method} {path} HTTP/1.1\r\nhost: {ip}\r\nconnection: close\r\ncontent-length: 0\r\n\r\n").as_bytes()).await.unwrap();
+            let mut b = vec![];
+            s.read_to_end(&mut b).await.unwrap();
+            String::from_utf8_lossy(&b[9..12]).into_owned()
+        };
+        add_library(&admin, &h).await;
+        until("the song", async || !admin.songs(&Filter::default()).is_empty()).await;
+        let track = admin.songs(&Filter::default())[0].track().id.clone();
+        let link = post(&admin.servers()[0], &format!("/tracks/{track}/link")).await["path"].as_str().unwrap().to_owned();
+        assert_eq!(status("GET", &link).await, "200");
+        assert_eq!(status("GET", &link.replace("sig=", "sig=0")).await, "401");
+        assert_eq!(status("GET", "/").await, "307");
+        for (m, p) in [("POST", "/api/v1/login"), ("GET", "/api/v1/server"), ("GET", "/api/v1/server?sig=1"), ("POST", &link)] {
+            assert_eq!(status(m, p).await, "426", "{m} {p}");
+        }
     }
+
+    let made = post(&admin.servers()[0], "/me/invite").await;
+    let link = made["link"].as_str().unwrap().to_owned();
+    let code = link.split_once("&code=").unwrap().1[..32].to_owned();
+    let key = admin.servers()[0].config.pin.clone().unwrap();
+    assert!(link.starts_with("sonora://join?address=") && link.ends_with(&key));
+    let link = format!("sonora://join?address=127.0.0.1:{}&code={code}&key={key}", h.port);
+    // Another server at that address gets nothing, not even the code.
+    let wrong = link.replace(&key, &"0".repeat(64));
+    let (phone, dir) = app("phone");
+    assert!(phone.join(&wrong).await.unwrap_err().to_string().contains("key is different"));
+    phone.join(&link).await.unwrap();
+    assert_eq!(phone.servers()[0].config.username, "eren");
+    assert!(phone.join(&link).await.unwrap_err().to_string().contains("used already"));
+    assert!(phone.join("https://example.com/").await.is_err());
+
+    // A new device shows a code, and the phone lets it in.
+    let (tv, _t) = app("living room");
+    let w = tv.ask_approval(&format!("127.0.0.1:{}", h.port)).await.unwrap();
+    assert!(w.ask().await.unwrap().is_none());
+    assert!(phone.approve(&w.link.replace(&key, &"0".repeat(64))).await.unwrap_err().to_string().contains("pretends"));
+    assert_eq!(phone.check_request(&w.link).unwrap().1.device, "living room");
+    phone.approve(&w.link).await.unwrap();
+    tv.wait_for_approval(&w).await.unwrap();
+    assert!(w.ask().await.unwrap().is_none(), "one approval let two devices in");
+
+    // Removing it on the phone signs it out.
+    let list = phone.servers()[0].request("GET".parse().unwrap(), "/me/devices", None).await.unwrap().json::<serde_json::Value>().await.unwrap();
+    let id = list.as_array().unwrap().iter().find(|d| d["name"] == "living room").unwrap()["id"].as_str().unwrap().to_owned();
+    phone.servers()[0].request("DELETE".parse().unwrap(), &format!("/me/devices/{id}"), None).await.unwrap();
+    until("the sign-out", async || tv.servers()[0].problem.read().unwrap().contains("sign in")).await;
+
+    open(&mut h);
+    moved(&phone, h.port).await;
+    // It is still known after the app was closed.
+    let again = Sonora::open(&dir, "phone", "phone").unwrap();
+    assert!(again.servers()[0].address().ends_with(&format!(":{}", h.port)));
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn small_copies_save_mobile_data() {
     let h = host("small", &[("a.flac", "A/B/01 One.flac")]).await;
     let (app, _dir) = app("phone");
-    app.add_server(&h.base, "eren", "correct horse").await.unwrap();
+    sign_in(&app, &h.base, "eren", "correct horse").await.unwrap();
     add_library(&app, &h).await;
     until("the song", async || !app.songs(&Filter::default()).is_empty()).await;
     let song = app.songs(&Filter::default())[0].clone();
@@ -240,11 +297,11 @@ async fn small_copies_save_mobile_data() {
 async fn shared_playlists_open_only_as_far_as_the_owner_says() {
     let h = host("share", &[("a.flac", "Band/Album/01 First.flac"), ("b.flac", "Band/Album/02 Second.flac")]).await;
     let ((owner, d1), (friend, d2)) = (app("owner"), app("friend"));
-    owner.add_server(&h.base, "eren", "correct horse").await.unwrap();
+    sign_in(&owner, &h.base, "eren", "correct horse").await.unwrap();
     add_library(&owner, &h).await;
     let body = json!({"name": "sam", "password": "correct horse", "allLibraries": true});
     owner.servers()[0].request("POST".parse().unwrap(), "/admin/users", Some(body)).await.unwrap();
-    friend.add_server(&h.base, "sam", "correct horse").await.unwrap();
+    sign_in(&friend, &h.base, "sam", "correct horse").await.unwrap();
     until("the library", async || friend.songs(&Filter::default()).len() == 2 && owner.songs(&Filter::default()).len() == 2).await;
     let keys: Vec<_> = owner.songs(&Filter::default()).iter().map(|s| s.key.clone()).collect();
 

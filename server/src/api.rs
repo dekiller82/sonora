@@ -1,4 +1,4 @@
-use crate::{App, db::next_rev, hub::Device, lookup, now_ms, podcasts, random_hex, remote, scan, small, update};
+use crate::{App, db::next_rev, door, hub::Device, lookup, now_ms, invite, network, podcasts, random_hex, scan, small, update};
 use argon2::Argon2;
 use argon2::password_hash::{PasswordHasher, PasswordVerifier, phc::PasswordHash};
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
@@ -11,7 +11,7 @@ use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use std::net::{IpAddr, SocketAddr};
+use std::net::IpAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
 use tower_http::compression::CompressionLayer;
@@ -77,6 +77,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/admin/users", get(admin_users).post(add_user))
         .route("/admin/users/{id}", put(edit_user).delete(remove_user))
         .merge(update::routes())
+        .merge(invite::routes())
         .merge(podcasts::routes())
         .layer(CompressionLayer::new().compress_when(
             // Sound is compressed already, and apps need to know the size of what they download.
@@ -85,6 +86,7 @@ pub fn router(app: Arc<App>) -> Router {
     Router::new()
         .route("/", get(|| async { ([(header::CONTENT_SECURITY_POLICY, "default-src 'self' 'unsafe-inline'; frame-ancestors 'none'")], Html(include_str!("web/index.html"))) }))
         .nest("/api/v1", api)
+        .layer(axum::middleware::from_fn(door::guard))
         .with_state(app)
 }
 
@@ -96,10 +98,10 @@ pub struct User {
     admin: bool,
     all: bool,
     epoch: i64,
-    token_hash: String,
+    pub token_hash: String,
 }
 
-fn hash_token(t: &str) -> String {
+pub fn hash_token(t: &str) -> String {
     hex::encode(Sha256::digest(t.as_bytes()))
 }
 
@@ -134,7 +136,7 @@ impl User {
     }
 }
 
-pub struct Admin(User);
+pub struct Admin(pub User);
 
 impl FromRequestParts<Arc<App>> for Admin {
     type Rejection = ApiError;
@@ -161,7 +163,7 @@ async fn password_ok(pw: String, stored: String) -> bool {
     .unwrap_or(false)
 }
 
-fn new_session(c: &Connection, user: i64, device: &str) -> rusqlite::Result<String> {
+pub fn new_session(c: &Connection, user: i64, device: &str) -> rusqlite::Result<String> {
     let token = random_hex(32);
     let device: String = device.chars().take(80).collect();
     c.execute("INSERT INTO sessions VALUES(?,?,?,?,?)", params![hash_token(&token), user, device, now_ms(), now_ms()])?;
@@ -172,11 +174,15 @@ fn has_users(c: &Connection) -> rusqlite::Result<bool> {
     c.query_row("SELECT EXISTS(SELECT 1 FROM users)", [], |r| r.get(0))
 }
 
+pub fn server_name(app: &App) -> String {
+    app.db.setting("name").unwrap_or_else(|| "Sonora".into())
+}
+
 async fn server_info(State(app): S) -> Res {
     let ready = has_users(&app.db.lock())?;
     Ok(Json(json!({
         "id": app.db.setting("server_id"),
-        "name": app.db.setting("name").unwrap_or_else(|| "Sonora".into()),
+        "name": server_name(&app),
         "version": env!("CARGO_PKG_VERSION"),
         "setupRequired": !ready,
     })))
@@ -192,15 +198,23 @@ struct Login {
     server_name: String,
 }
 
-fn on_home_network(ip: IpAddr) -> bool {
+pub fn on_home_network(ip: IpAddr) -> bool {
     match ip.to_canonical() {
         IpAddr::V4(v) => v.is_loopback() || v.is_private() || v.is_link_local() || (v.octets()[0] == 100 && v.octets()[1] & 0xc0 == 64),
         IpAddr::V6(v) => v.is_loopback() || v.is_unique_local() || v.is_unicast_link_local(),
     }
 }
 
-async fn setup(State(app): S, peer: Option<Extension<ConnectInfo<SocketAddr>>>, Json(b): Json<Login>) -> Res {
-    if !peer.is_some_and(|p| on_home_network(p.0.0.ip())) {
+async fn setup(State(app): S, peer: Option<Extension<ConnectInfo<door::Peer>>>, h: HeaderMap, Json(b): Json<Login>) -> Res {
+    // A web page can point its own name at this computer, but cannot change what the browser calls it.
+    let named = h.get(header::HOST).and_then(|h| h.to_str().ok()).is_some_and(|h| {
+        let host = h.rsplit_once(':').filter(|(_, p)| p.parse::<u16>().is_ok()).map_or(h, |(h, _)| h);
+        host != "localhost" && host.trim_matches(['[', ']']).parse::<IpAddr>().is_err()
+    });
+    if peer.as_ref().is_some_and(|p| !p.0.0.encrypted) && named {
+        return Err(ApiError(StatusCode::FORBIDDEN, "Open http://localhost:4747 on the server's computer to set it up.".into()));
+    }
+    if !peer.is_some_and(|p| on_home_network(p.0.0.addr.ip())) {
         return Err(ApiError(StatusCode::FORBIDDEN, "Set up the server from the same network it runs on.".into()));
     }
     let name = b.username.trim().to_owned();
@@ -254,6 +268,7 @@ async fn login(State(app): S, Json(b): Json<Login>) -> Res {
 
 async fn logout(State(app): S, u: User) -> Res<StatusCode> {
     app.db.lock().execute("DELETE FROM sessions WHERE token_hash=?", [&u.token_hash])?;
+    app.hub.drop_user(u.id); // the other devices come back by themselves
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -276,6 +291,8 @@ async fn change_password(State(app): S, u: User, Json(b): Json<NewPassword>) -> 
     let c = app.db.lock();
     c.execute("UPDATE users SET pass=? WHERE id=?", params![hash, u.id])?;
     c.execute("DELETE FROM sessions WHERE user_id=? AND token_hash<>?", params![u.id, u.token_hash])?;
+    app.invites.drop_user(u.id);
+    app.hub.drop_user(u.id);
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -823,17 +840,19 @@ async fn admin_status(State(app): S, _a: Admin) -> Res {
         |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
     )?;
     let scan = app.scan_status.lock().unwrap().clone();
+    // Until an administrator answers, none of these go online.
+    let ask = ["lookup", "podcast_directory", "update_check"].iter().any(|k| app.db.setting(k).is_none());
     Ok(Json(json!({
-        "name": app.db.setting("name").unwrap_or_else(|| "Sonora".into()), "version": env!("CARGO_PKG_VERSION"),
-        "tracks": tracks, "durationMs": ms, "bytes": bytes, "devices": app.hub.online(), "scan": scan, "remote": remote::status(&app).await,
+        "name": server_name(&app), "version": env!("CARGO_PKG_VERSION"),
+        "tracks": tracks, "durationMs": ms, "bytes": bytes, "devices": app.hub.online(), "scan": scan, "network": network::status(&app),
         "lookup": lookup::status(&app),
+        "ask": ask,
     })))
 }
 
 #[derive(Deserialize)]
 struct Settings {
     name: Option<String>,
-    remote: Option<bool>,
     lookup: Option<bool>,
 }
 
@@ -847,15 +866,6 @@ async fn admin_settings(State(app): S, _a: Admin, Json(b): Json<Settings>) -> Re
     if let Some(on) = b.lookup {
         app.db.set_setting("lookup", if on { "1" } else { "0" })?;
         app.lookup.wake.notify_one();
-    }
-    if let Some(on) = b.remote {
-        app.db.set_setting("remote", if on { "1" } else { "0" })?;
-        if on {
-            remote::start(app).await;
-        } else {
-            // Stopping also ends the request that asked for it, when that request came in remotely.
-            tokio::spawn(async move { remote::stop(&app).await });
-        }
     }
     Ok(StatusCode::NO_CONTENT)
 }
@@ -1013,6 +1023,7 @@ async fn edit_user(State(app): S, a: Admin, Path(id): Path<i64>, Json(b): Json<U
         }
         tx.commit()?;
     }
+    app.invites.drop_user(id);
     app.hub.drop_user(id);
     Ok(StatusCode::NO_CONTENT)
 }
@@ -1022,6 +1033,7 @@ async fn remove_user(State(app): S, a: Admin, Path(id): Path<i64>) -> Res<Status
         return bad("You cannot remove your own account.");
     }
     app.db.lock().execute("DELETE FROM users WHERE id=?", [id])?;
+    app.invites.drop_user(id);
     app.hub.drop_user(id);
     Ok(StatusCode::NO_CONTENT)
 }

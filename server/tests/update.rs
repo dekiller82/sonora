@@ -69,6 +69,8 @@ async fn server_replaces_itself() {
     let token = r.json::<Value>().await.unwrap()["token"].as_str().unwrap().to_owned();
     let post = async |path: &str| assert!(http.post(format!("{base}{path}")).bearer_auth(&token).send().await.unwrap().status().is_success());
 
+    assert_eq!(wait("the settings", &|_| true, &token).await["checkedAt"], 0, "it went online unasked");
+    assert!(http.put(format!("{base}/admin/update")).bearer_auth(&token).json(&json!({"check": true})).send().await.unwrap().status().is_success());
     wait("the first check", &|v| v["available"]["version"] == "9.0.0", &token).await;
     post("/admin/update").await;
     let v = wait("the refusal", &|v| !v["error"].is_null(), &token).await;

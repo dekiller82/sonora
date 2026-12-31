@@ -1,10 +1,12 @@
 mod api;
 mod db;
+mod door;
 mod feed;
 mod hub;
+mod invite;
 mod lookup;
+mod network;
 mod podcasts;
-mod remote;
 mod scan;
 mod small;
 mod update;
@@ -28,8 +30,9 @@ pub struct App {
     pub wave_lock: Mutex<()>,
     pub small_turn: tokio::sync::Mutex<()>,
     pub link_key: [u8; 32],
+    pub identity: sonora_trust::Identity,
     pub logins: Mutex<HashMap<String, (u32, i64)>>,
-    pub remote: remote::Remote,
+    pub invites: invite::Invites,
     pub lookup: lookup::Lookup,
     pub updates: update::Updates,
     pub podcasts: podcasts::Podcasts,
@@ -40,12 +43,19 @@ impl App {
     pub fn new(dir: PathBuf, port: u16, sites: lookup::Sites) -> Result<(Arc<Self>, Receiver<scan::Msg>)> {
         let (scan_tx, scan_rx) = std::sync::mpsc::channel();
         let db = db::Db::open(&dir.join("sonora.db"))?;
+        // Before this server had a key, sign-ins crossed the network where others could read them, so they end here.
+        let first = !dir.join("server.key").exists();
+        let identity = sonora_trust::Identity::load(&dir.join("server.key"))?;
+        if first {
+            db.lock().execute("DELETE FROM sessions", [])?;
+        }
         let app = Self {
             podcasts: podcasts::Podcasts::new(&dir, &db)?,
             db,
             link_key: secret(&dir, "link.key")?,
+            identity,
             lookup: lookup::Lookup::new(sites)?,
-            remote: Default::default(),
+            invites: Default::default(),
             dir,
             port,
             hub: Default::default(),
@@ -128,6 +138,7 @@ async fn serve() -> Result<bool> {
     let listener =
         tokio::net::TcpListener::bind(args.listen).await.with_context(|| format!("cannot listen on {}", args.listen))?;
     let port = listener.local_addr()?.port();
+    let elsewhere = !listener.local_addr()?.ip().is_loopback();
     let (app, scan_rx) = App::new(args.data, port, Default::default())?;
     if app.db.setting("server_id").is_none() {
         app.db.set_setting("server_id", &random_hex(8))?;
@@ -136,11 +147,11 @@ async fn serve() -> Result<bool> {
     std::thread::Builder::new().name("scanner".into()).spawn(move || scan::run(scanner, scan_rx))?;
     tokio::spawn(lookup::run(app.clone()));
     tokio::spawn(podcasts::run(app.clone()));
-    if app.db.setting("remote").as_deref() == Some("1") {
-        let app = app.clone();
-        tokio::spawn(async move { remote::start(app).await });
+    if elsewhere {
+        tokio::spawn(network::answer(app.clone()));
     }
     tracing::info!("Sonora {} is ready: open http://localhost:{port} to set it up", env!("CARGO_PKG_VERSION"));
+    tracing::info!("Security code of this server: {}", app.identity.pin().code());
     // On Windows people start the program from its folder, and see only a black window.
     #[cfg(windows)]
     if std::io::IsTerminal::is_terminal(&std::io::stdout())
@@ -150,8 +161,8 @@ async fn serve() -> Result<bool> {
     }
     tokio::spawn(update::run(app.clone()));
     let (stop, stopped) = tokio::sync::oneshot::channel();
-    let service = api::router(app.clone()).into_make_service_with_connect_info::<SocketAddr>();
-    let server = axum::serve(listener, service).with_graceful_shutdown(async {
+    let service = api::router(app.clone()).into_make_service_with_connect_info::<door::Peer>();
+    let server = axum::serve(door::Door::new(listener, app.identity.server()?)?, service).with_graceful_shutdown(async {
         let _ = stopped.await;
     });
     let mut server = tokio::spawn(async move { server.await });
@@ -167,6 +178,5 @@ async fn serve() -> Result<bool> {
     // Apps keep a live link open, so waiting for every connection to end could take forever.
     let _ = tokio::time::timeout(std::time::Duration::from_secs(3), &mut server).await;
     server.abort();
-    remote::stop(&app).await;
     Ok(app.updates.restarting())
 }

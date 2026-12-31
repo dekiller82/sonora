@@ -202,7 +202,7 @@ fn capital(w: &str) -> String {
 }
 
 pub fn enabled(app: &App) -> bool {
-    app.db.setting("lookup").as_deref() != Some("0")
+    app.db.setting("lookup").as_deref() == Some("1")
 }
 
 pub fn status(app: &App) -> Status {
@@ -468,6 +468,7 @@ mod tests {
                 .unwrap();
             }
         }
+        app.db.set_setting("lookup", "1").unwrap();
         pass(&app).await.unwrap();
         let row = |id: &str| app.db.lock().query_row("SELECT art,year,genre FROM tracks WHERE id=?", [id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?, r.get::<_, String>(2)?))).unwrap();
         let (t1, t2) = (row("t1"), row("t2"));

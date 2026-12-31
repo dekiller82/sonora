@@ -6,12 +6,14 @@ edition.workspace = true
 [dependencies]
 sonora-media = { path = "../media" }
 sonora-update = { path = "../update" }
+sonora-trust = { path = "../trust" }
 sonora-speakers = { path = "../speakers" }
 anyhow = "1.0.105"
 cpal = { version = "0.18.2", features = ["pulseaudio"] }
 futures-util = "0.3.34"
 hex = "0.4.3"
-iroh = "1.7.0"
+if-addrs = "0.16.0"
+qrcodegen = "1.8.0"
 rand = "0.10.5"
 ringbuf = "0.6.1"
 serde = { version = "1.0.230", features = ["derive"] }

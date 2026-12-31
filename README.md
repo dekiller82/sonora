@@ -21,7 +21,8 @@ Take the files from the [latest release](https://github.com/dekiller82/sonora/re
 
 1. Open `sonora-android-arm64-v8a.apk` on the phone. Phones from before about 2017 need the `armeabi-v7a` one.
    Android asks once whether your browser may install apps.
-2. Type the address that the server's page shows, such as `192.168.1.10`, and sign in.
+2. On the server's page, choose **Show QR code**, and scan it in the app. Or pick your server from the list and
+   sign in with your password, after checking that the app and the server show the same security code.
 
 **App on Windows**: unpack `sonora-windows-x64.zip` and start `sonora.exe`.
 
@@ -33,12 +34,17 @@ cargo run --release -p sonora-server
 
 Open http://localhost:4747 to make the administrator account, add music folders and invite
 users. Everything is set on that page. `--data` chooses where the server keeps its database
-and `--listen` its address and port.
+and `--listen` its address and port. Apps find the server at home over UDP port 4747, so a
+container needs that port as well.
+
+Apps and browsers on other devices use the server encrypted. The server makes its own key, `server.key` in its data
+folder: apps remember it and refuse any other, and a browser warns about it, because no public authority knows your
+server. Without encryption the port only serves the computer itself and signed song links for speakers.
 
 Podcasts need no folder. People find and follow them in the app, and the server fetches the episodes.
 
-Away from home, turn on **Remote access** on the same page and type the server code into the
-app. It needs no port forwarding. With Tailscale, use the Tailscale address on that page.
+Sonora does not use any other company's servers to connect your devices. Away from home, use your
+own VPN and sign in with the server's address in it. With Tailscale, the page shows that address.
 
 ## Build and run the app
 
@@ -55,6 +61,7 @@ cd client && flutter run --release
 | `media` | Decoding, shared by the server and the app |
 | `update` | Finding, checking and swapping in new versions, for the server and the app |
 | `server` | Scanning, accounts, streaming, statistics and the administration page |
+| `trust` | The server's key, and how the app checks it |
 | `core` | The app without screens: player, merged library, downloads, connections |
 | `speakers` | Playback on Cast, Sonos, DLNA and AirPlay speakers |
 | `client` | Flutter screens, and `client/rust`, the bridge to `core` |

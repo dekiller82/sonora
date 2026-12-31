@@ -30,13 +30,47 @@ Future<ServerInfo> serverInfo({required String address}) =>
 
 Future<void> addServer({
   required String address,
+  required String pin,
   required String username,
   required String password,
 }) => RustLib.instance.api.crateApiAppAddServer(
   address: address,
+  pin: pin,
   username: username,
   password: password,
 );
+
+/// Signs in with the link of a QR code.
+Future<void> joinServer({required String link}) =>
+    RustLib.instance.api.crateApiAppJoinServer(link: link);
+
+/// The address in a sign-in link, or nothing when it is something else.
+String? linkAddress({required String link}) =>
+    RustLib.instance.api.crateApiAppLinkAddress(link: link);
+
+DeviceRequest readRequest({required String link}) =>
+    RustLib.instance.api.crateApiAppReadRequest(link: link);
+
+Future<void> approveDevice({required String link}) =>
+    RustLib.instance.api.crateApiAppApproveDevice(link: link);
+
+Future<Approval> askApproval({required String address}) =>
+    RustLib.instance.api.crateApiAppAskApproval(address: address);
+
+/// Looks for servers on the home network for two seconds.
+Future<List<FoundServer>> findServers() =>
+    RustLib.instance.api.crateApiAppFindServers();
+
+/// Makes a code that signs in another device as the same person.
+/// The signed-in devices on a server, as JSON.
+Future<String> signedInDevices({required String id}) =>
+    RustLib.instance.api.crateApiAppSignedInDevices(id: id);
+
+Future<void> removeDevice({required String id, required String device}) =>
+    RustLib.instance.api.crateApiAppRemoveDevice(id: id, device: device);
+
+Future<Invitation> invite({required String id}) =>
+    RustLib.instance.api.crateApiAppInvite(id: id);
 
 Future<void> removeServer({required String id}) =>
     RustLib.instance.api.crateApiAppRemoveServer(id: id);
@@ -243,6 +277,12 @@ String appVersion() => RustLib.instance.api.crateApiAppAppVersion();
 /// False for builds that have no place to get updates from.
 bool updatesConfigured() => RustLib.instance.api.crateApiAppUpdatesConfigured();
 
+/// Nothing until the person said whether the app may look for new versions online.
+bool? updateChecks() => RustLib.instance.api.crateApiAppUpdateChecks();
+
+Future<void> setUpdateChecks({required bool on_}) =>
+    RustLib.instance.api.crateApiAppSetUpdateChecks(on_: on_);
+
 Future<UpdateView?> checkUpdate() =>
     RustLib.instance.api.crateApiAppCheckUpdate();
 
@@ -266,6 +306,14 @@ Future<String?> cleanUpUpdate() =>
 Future<String> serverUpdate({required String id, required String action}) =>
     RustLib.instance.api.crateApiAppServerUpdate(id: id, action: action);
 
+// Rust type: RustOpaqueMoi<flutter_rust_bridge::for_generated::RustAutoOpaqueInner<Approval>>
+abstract class Approval implements RustOpaqueInterface {
+  List<String> qr();
+
+  /// Ends when somebody approved this device, and it is signed in.
+  Future<void> wait();
+}
+
 enum AppEvent { library_, servers, userData, downloads, devices }
 
 class ChapterView {
@@ -284,6 +332,25 @@ class ChapterView {
           runtimeType == other.runtimeType &&
           startMs == other.startMs &&
           title == other.title;
+}
+
+/// A new device that wants to join, from the code it shows.
+class DeviceRequest {
+  final String server;
+  final String device;
+
+  const DeviceRequest({required this.server, required this.device});
+
+  @override
+  int get hashCode => server.hashCode ^ device.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is DeviceRequest &&
+          runtimeType == other.runtimeType &&
+          server == other.server &&
+          device == other.device;
 }
 
 class DeviceView {
@@ -327,6 +394,56 @@ class DeviceView {
           playing == other.playing &&
           title == other.title &&
           artist == other.artist;
+}
+
+class FoundServer {
+  final String id;
+  final String name;
+  final String address;
+
+  const FoundServer({
+    required this.id,
+    required this.name,
+    required this.address,
+  });
+
+  @override
+  int get hashCode => id.hashCode ^ name.hashCode ^ address.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is FoundServer &&
+          runtimeType == other.runtimeType &&
+          id == other.id &&
+          name == other.name &&
+          address == other.address;
+}
+
+class Invitation {
+  final String link;
+
+  /// The QR code, a text of 0 and 1 for each row.
+  final List<String> rows;
+  final PlatformInt64 seconds;
+
+  const Invitation({
+    required this.link,
+    required this.rows,
+    required this.seconds,
+  });
+
+  @override
+  int get hashCode => link.hashCode ^ rows.hashCode ^ seconds.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is Invitation &&
+          runtimeType == other.runtimeType &&
+          link == other.link &&
+          rows == other.rows &&
+          seconds == other.seconds;
 }
 
 class LibraryFilter {
@@ -603,19 +720,32 @@ class QueueItem {
 enum RepeatMode { off, all, one }
 
 class ServerInfo {
+  /// The key that the server showed. Pass it on to `add_server`.
+  final String pin;
+
+  /// The person has to compare this with the code on the server, unless it is empty.
+  final String code;
   final String name;
   final bool setupRequired;
 
-  const ServerInfo({required this.name, required this.setupRequired});
+  const ServerInfo({
+    required this.pin,
+    required this.code,
+    required this.name,
+    required this.setupRequired,
+  });
 
   @override
-  int get hashCode => name.hashCode ^ setupRequired.hashCode;
+  int get hashCode =>
+      pin.hashCode ^ code.hashCode ^ name.hashCode ^ setupRequired.hashCode;
 
   @override
   bool operator ==(Object other) =>
       identical(this, other) ||
       other is ServerInfo &&
           runtimeType == other.runtimeType &&
+          pin == other.pin &&
+          code == other.code &&
           name == other.name &&
           setupRequired == other.setupRequired;
 }

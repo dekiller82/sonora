@@ -27,6 +27,8 @@ code{background:var(--bg);padding:8px 10px;border-radius:8px;display:block;overf
 dialog{background:var(--card);color:var(--text);border:1px solid var(--line);border-radius:12px;width:min(520px,94vw);padding:20px}dialog::backdrop{background:#000a}
 .folders{max-height:240px;overflow:auto;border:1px solid var(--line);border-radius:8px;margin-bottom:12px}
 .folders button{display:block;width:100%;text-align:left;background:none;color:var(--text);border-radius:0;font-weight:400}.folders button:hover{background:var(--line)}
+.qr{display:block;width:min(260px,70vw);margin:12px auto;background:#fff;border-radius:8px}
+.check small{display:block}
 .end{display:flex;gap:8px;justify-content:flex-end}
 </style>
 <main id="app"></main>
@@ -83,7 +85,7 @@ function signIn(info) {
 async function signOut() { try { await api("POST", "/logout") } catch {} delete localStorage.token; token = null; start(); }
 
 function dashboard() {
-  const title = el("h1"), stats = el("div", {class: "stats"}), apps = el("div", {style: "margin-top: 16px"}), scan = el("div"), libs = el("div"), users = el("div"), pods = el("div"), remote = el("div"), lookup = el("div"), update = el("div");
+  const title = el("h1"), stats = el("div", {class: "stats"}), apps = el("div", {style: "margin-top: 16px"}), scan = el("div"), libs = el("div"), users = el("div"), pods = el("div"), lookup = el("div"), update = el("div");
   app.replaceChildren(
     el("header", {}, title, el("button", {class: "quiet", onclick: rename}, "Rename"), el("button", {class: "quiet", onclick: signOut}, "Sign out")),
     el("section", {}, stats, apps),
@@ -92,9 +94,8 @@ function dashboard() {
     el("section", {}, el("h2", {}, "Users"), users, el("div", {class: "end"}, el("button", {onclick: () => editUser()}, "Add user"))),
     el("section", {}, el("h2", {}, "Artwork, details and lyrics"), el("p", {}, "Finds missing covers, artist pictures, years, genres and lyrics at MusicBrainz, the Cover Art Archive, Wikimedia and LRCLIB. They receive the names of your albums, artists and songs. Your files are never changed."), lookup),
     el("section", {}, el("h2", {}, "Podcasts"), el("p", {}, "People follow podcasts in the Sonora app. This server checks the feeds and keeps each episode for a while after it was last played."), pods),
-    el("section", {}, el("h2", {}, "Remote access"), el("p", {}, "Listen away from home without port forwarding. The connection is encrypted between your device and this server. When a direct connection is not possible, it goes through a public relay that cannot read it."), remote),
     el("section", {}, el("h2", {}, "Updates"), update));
-  let known = [], last = "", lastRemote = "", lastLookup = "";
+  let updating = "", lastUpdate = "", known = [], last = "", lastApps = "", asked = false, lastLookup = "";
   async function rename() { open("Rename server", () => form("Save", [field("Server name", "name", {value: title.textContent})], async v => { await api("PUT", "/admin/settings", v); dlg.close(); status(); })); }
   async function status() {
     const s = await api("GET", "/admin/status"); title.textContent = s.name;
@@ -113,16 +114,38 @@ function dashboard() {
         s.lookup.enabled && s.lookup.left > 0 && el("p", {}, `${s.lookup.left.toLocaleString()} albums and artists left`),
         s.lookup.enabled && s.lookup.error && el("p", {class: "err"}, s.lookup.error)].filter(Boolean));
     }
-    if (s.remote.home) apps.replaceChildren(el("p", {}, "On your home network, sign in to the Sonora app with this address:"), el("code", {}, s.remote.home));
-    const r = s.remote, now = JSON.stringify(r);
-    if (now !== lastRemote) {
-      lastRemote = now;
-      remote.replaceChildren(...[
-        el("label", {class: "check"}, el("input", {type: "checkbox", checked: r.enabled, onchange: async e => { e.target.disabled = true; try { await api("PUT", "/admin/settings", {remote: e.target.checked}) } catch (x) { alertText(x.message) } lastRemote = ""; status(); }}), "Allow remote access"),
-        r.enabled && r.error && el("p", {class: "err"}, r.error),
-        r.enabled && r.code && el("p", {}, r.reachable ? "Ready. Enter this code as the server address in the Sonora app:" : "Connecting to the relay. You can already copy the code:"), r.enabled && r.code && el("code", {}, r.code),
-        r.tailscale && el("p", {}, "Tailscale is running on this computer, so this address also works from your Tailscale devices:"), r.tailscale && el("code", {}, r.tailscale)].filter(Boolean));
+    const n = s.network, now = JSON.stringify(n);
+    if (now !== lastApps) {
+      lastApps = now;
+      apps.replaceChildren(...[
+        el("p", {}, "The Sonora app finds this server by itself on your home network. The quickest way to sign in is a QR code."),
+        el("div", {class: "end"}, el("button", {onclick: () => showCode("/me/invite", "Sign in another device")}, "Show QR code")),
+        el("p", {}, "Signing in with a password instead? The app shows a security code. Go on only if it is the same as this one:"), el("code", {}, n.code),
+        n.home && el("p", {}, "Address on your home network:"), n.home && el("code", {}, n.home),
+        n.tailscale && el("p", {}, "Address on your Tailscale network:"), n.tailscale && el("code", {}, n.tailscale)].filter(Boolean));
     }
+    if (s.ask && !asked && !dlg.open) { asked = true; askOnline(); }
+  }
+  // Nothing goes online for these until an administrator has answered.
+  function askOnline() {
+    const box = (name, label, more) => el("label", {class: "check"}, el("input", {type: "checkbox", name}), el("span", {}, label, el("small", {}, more)));
+    open("What may this server look up online?", () => [el("p", {}, "Your music stays on this computer. These extras need the internet, and you can change them later on this page."), form("Save choices", [
+      box("lookup", "Artwork, details and lyrics", "Sends the names of your albums, artists and songs to MusicBrainz, the Cover Art Archive, Wikimedia and LRCLIB."),
+      box("directory", "Podcast search", "Sends what people search for to the Apple Podcasts directory."),
+      box("check", "New versions of Sonora", "Asks GitHub once a day. Sends nothing about you or your music.")],
+      async v => {
+        await api("PUT", "/admin/settings", {lookup: !!v.lookup}); await api("PUT", "/admin/podcasts", {directory: !!v.directory}); await api("PUT", "/admin/update", {check: !!v.check});
+        dlg.close(); lastLookup = lastUpdate = ""; status(); updates(); loadPods();
+      })]);
+  }
+  async function showCode(path, title) {
+    let q; try { q = await api("POST", path) } catch (x) { return alertText(x.message) }
+    const svg = (tag, attrs) => { const e = document.createElementNS("http://www.w3.org/2000/svg", tag); for (const k in attrs) e.setAttribute(k, attrs[k]); return e; };
+    const n = q.rows.length, pic = svg("svg", {viewBox: `-4 -4 ${n + 8} ${n + 8}`, class: "qr", role: "img", "aria-label": "QR code"});
+    pic.append(svg("path", {fill: "#000", d: q.rows.map((r, y) => [...r].map((c, x) => c === "1" ? `M${x} ${y}h1v1h-1z` : "").join("")).join("")}));
+    open(title, () => [el("p", {}, "In the Sonora app on the other device, choose Scan a QR code. It works once, within five minutes. Whoever scans it is signed in, so do not share a picture of it."), pic,
+      el("details", {}, el("summary", {}, "The device has no camera"), el("p", {}, "Copy this link and paste it in the app where it asks for an address:"), el("code", {}, q.link)),
+      el("div", {class: "end"}, el("button", {onclick: () => dlg.close()}, "Done"))]);
   }
   const alertText = m => open("That did not work", () => [el("p", {}, m), el("div", {class: "end"}, el("button", {onclick: () => dlg.close()}, "Close"))]);
   const confirmBox = (t, text, label, go) => open(t, () => [el("p", {}, text), form(label, [], async () => { await go(); dlg.close(); })]);
@@ -134,10 +157,10 @@ function dashboard() {
   }
   async function loadUsers() {
     users.replaceChildren(...(await api("GET", "/admin/users")).map(u => el("div", {class: "row"}, el("div", {}, u.name, el("small", {}, (u.admin ? "Administrator" : u.allLibraries ? "All libraries" : `${u.libraries.length} libraries`) + (u.seen ? ", last seen " + new Date(u.seen).toLocaleString() : ", never signed in"))),
+      el("button", {class: "quiet", onclick: () => showCode(`/admin/users/${u.id}/invite`, "Sign in as " + u.name)}, "QR code"),
       el("button", {class: "quiet", onclick: () => editUser(u)}, "Edit"),
       el("button", {class: "quiet bad", onclick: () => confirmBox(`Remove ${u.name}?`, "Their playlists, likes and listening history are deleted.", "Remove user", async () => { await api("DELETE", "/admin/users/" + u.id); loadUsers(); })}, "Remove"))));
   }
-  let updating = "", lastUpdate = "";
   async function updates() {
     let u; try { u = await api("GET", "/admin/update") } catch (x) { if (updating) return; throw x }
     if (updating && !u.installing) { if (u.version !== updating) return location.reload(); updating = "" }
@@ -150,7 +173,8 @@ function dashboard() {
       u.failed && a?.version === u.failed && el("p", {class: "err"}, `Sonora ${u.failed} could not start on this computer, so the last version was put back. The server's log has the reason.`),
       u.installing && el("p", {}, a && u.received < a.size ? "Downloading" : "Installing. The server is back in a few seconds."), u.installing && el("progress", {max: a?.size || 1, value: u.received}),
       u.error && el("p", {class: "err", role: "alert"}, u.error),
-      u.configured && el("label", {class: "check"}, el("input", {type: "checkbox", checked: u.auto, onchange: e => api("PUT", "/admin/update", {auto: e.target.checked}).catch(x => alertText(x.message))}), "Install updates automatically when nobody is listening"),
+      u.configured && el("label", {class: "check"}, el("input", {type: "checkbox", checked: u.check, onchange: e => api("PUT", "/admin/update", {check: e.target.checked}).catch(x => alertText(x.message))}), "Look for new versions every day (asks GitHub)"),
+      u.configured && u.check && el("label", {class: "check"}, el("input", {type: "checkbox", checked: u.auto, onchange: e => api("PUT", "/admin/update", {auto: e.target.checked}).catch(x => alertText(x.message))}), "Install updates automatically when nobody is listening"),
       u.configured && el("div", {class: "end"}, act("Check now", "/admin/update/check", true))].filter(Boolean));
   }
   async function loadPods() {

@@ -24,6 +24,12 @@ Future<void> watchForUpdates() async {
   }
   if (!core.updatesConfigured()) return;
   while (true) {
+    // Not on the first screen of a new app, where the person is still signing in.
+    if (core.updateChecks() == null && store.servers.isNotEmpty) await _askToCheck();
+    if (core.updateChecks() != true) {
+      await Future<void>.delayed(const Duration(minutes: 1));
+      continue;
+    }
     final before = appUpdate.value?.version;
     try {
       appUpdate.value = await core.checkUpdate();
@@ -34,6 +40,20 @@ Future<void> watchForUpdates() async {
     }
     await Future<void>.delayed(const Duration(days: 1));
   }
+}
+
+Future<void> _askToCheck() async {
+  final context = rootNavigator.currentContext;
+  if (context == null) return;
+  final yes = await showDialog<bool>(
+    context: context,
+    builder: (c) => AlertDialog(
+      title: const Text('Look for new versions?'),
+      content: const Text('Sonora can ask GitHub once a day whether there is a new version. It sends nothing about you or your music. You can change this in Settings, under Updates.'),
+      actions: [TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('No')), FilledButton(onPressed: () => Navigator.pop(c, true), child: const Text('Yes'))],
+    ),
+  );
+  if (yes != null) await attempt(() => core.setUpdateChecks(on_: yes));
 }
 
 String megabytes(num bytes) => '${(bytes / 1e6).toStringAsFixed(bytes < 1e7 ? 1 : 0)} MB';
@@ -122,6 +142,16 @@ class _UpdatesPageState extends State<UpdatesPage> {
                 onCheck: ready ? _check : null,
                 onInstall: _install,
               ),
+              if (ready)
+                SwitchListTile(
+                  title: const Text('Look for new versions of this app'),
+                  subtitle: const Text('Asks GitHub once a day.', style: TextStyle(color: C.dim)),
+                  value: core.updateChecks() ?? false,
+                  onChanged: (v) async {
+                    await attempt(() => core.setUpdateChecks(on_: v));
+                    if (mounted) setState(() {});
+                  },
+                ),
               for (final s in store.servers) _ServerUpdate(s, key: ValueKey(s.id)),
             ],
           );

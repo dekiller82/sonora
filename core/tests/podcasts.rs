@@ -156,12 +156,17 @@ async fn admin(app: &Sonora, body: Value) {
     app.servers()[0].request("PUT".parse().unwrap(), "/admin/podcasts", Some(body)).await.unwrap();
 }
 
+async fn sign_in(app: &Arc<Sonora>, address: &str) -> anyhow::Result<()> {
+    let i = app.server_info(address).await?;
+    app.add_server(address, &i.pin, "eren", "correct horse").await
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn follow_listen_and_keep_up() {
     let (h, web) = (host("pod").await, Web::start().await);
     let ((phone, d1), (desktop, d2)) = (app("phone"), app("desktop"));
-    phone.add_server(&h.base, "eren", "correct horse").await.unwrap();
-    desktop.add_server(&h.base, "eren", "correct horse").await.unwrap();
+    sign_in(&phone, &h.base).await.unwrap();
+    sign_in(&desktop, &h.base).await.unwrap();
     until("both online", async || [&phone, &desktop].iter().all(|a| a.servers()[0].problem.read().unwrap().is_empty())).await;
     let url = format!("{}/feed.xml", web.base);
 
@@ -220,7 +225,7 @@ async fn follow_listen_and_keep_up() {
 async fn plays_while_arriving_and_fetches_once() {
     let (h, web) = (host("arrive").await, Web::start().await);
     let (a, dir) = app("phone");
-    a.add_server(&h.base, "eren", "correct horse").await.unwrap();
+    sign_in(&a, &h.base).await.unwrap();
     until("online", async || a.servers()[0].problem.read().unwrap().is_empty()).await;
     admin(&a, json!({"homeNetwork": true})).await;
     a.open_show(&format!("{}/feed.xml", web.base)).await.unwrap();

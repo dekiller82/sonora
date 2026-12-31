@@ -7,9 +7,9 @@ use crate::server::{self, Config, Play, Server};
 use crate::source::HttpSource;
 use crate::speakers::Home;
 use crate::{now_ms, random_id, write_atomic};
-use anyhow::{Context, Result, anyhow, bail};
+use anyhow::{Context, Result, anyhow, bail, ensure};
 use futures_util::{SinkExt, StreamExt};
-use reqwest::{Client, Method};
+use reqwest::Method;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sonora_media::Decoder;
@@ -59,6 +59,8 @@ struct Settings {
     output: Option<String>,
     sound: Sound,
     autoplay: bool,
+    /// Whether the app may look for new versions online. Unset until the person answers.
+    check_updates: Option<bool>,
     #[serde(flatten)]
     quality: Quality,
 }
@@ -73,7 +75,7 @@ pub struct Quality {
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { device_id: String::new(), output: None, sound: Sound::default(), autoplay: true, quality: Quality::default() }
+        Self { device_id: String::new(), output: None, sound: Sound::default(), autoplay: true, check_updates: None, quality: Quality::default() }
     }
 }
 
@@ -108,7 +110,6 @@ pub struct Sonora {
     pub(crate) dir: PathBuf,
     device_name: String,
     device_kind: String,
-    pub(crate) http: Client,
     settings: Arc<Mutex<Settings>>,
     links: RwLock<Vec<Link>>,
     merged: RwLock<Arc<Merged>>,
@@ -125,22 +126,11 @@ pub struct Sonora {
     small: Mutex<HashMap<String, u32>>,
 }
 
-/// Uses the certificate roots built into the app, which works the same on every system.
-#[allow(deprecated)] // the ring provider builds on every system we target
-fn http_client() -> Result<Client> {
-    let _ = rustls::crypto::ring::default_provider().install_default();
-    let roots = rustls::RootCertStore { roots: webpki_roots::TLS_SERVER_ROOTS.to_vec() };
-    let tls = rustls::ClientConfig::builder().with_root_certificates(roots).with_no_client_auth();
-    Ok(Client::builder()
-        .tls_backend_preconfigured(tls)
-        .connect_timeout(Duration::from_secs(8))
-        .read_timeout(Duration::from_secs(30))
-        .build()?)
-}
-
 impl Sonora {
     /// Opens the app's data in `dir`. Must run inside a Tokio runtime.
     pub fn open(dir: &Path, device_name: &str, device_kind: &str) -> Result<Arc<Self>> {
+        #[allow(deprecated)] // the ring provider builds on every system we target
+        let _ = rustls::crypto::ring::default_provider().install_default();
         for d in ["servers", "downloads", "cache"] {
             std::fs::create_dir_all(dir.join(d)).with_context(|| format!("create {}", dir.display()))?;
         }
@@ -169,7 +159,6 @@ impl Sonora {
             dir: dir.to_owned(),
             device_name: device_name.into(),
             device_kind: device_kind.into(),
-            http: http_client()?,
             settings: Arc::new(Mutex::new(settings)),
             links: Default::default(),
             merged: Default::default(),
@@ -201,7 +190,7 @@ impl Sonora {
         player.set_sound(app.settings.lock().unwrap().sound.clone());
         let _ = app.player.set(player);
         for c in configs {
-            app.connect(Arc::new(Server::new(c, app.http.clone(), &app.dir, None)));
+            app.connect(Arc::new(Server::new(c, &app.dir)?));
         }
         app.rebuild();
         app.restore_queue();
@@ -255,7 +244,7 @@ impl Sonora {
         self.links.read().unwrap().iter().map(|l| l.server.clone()).collect()
     }
 
-    pub(crate) fn server(&self, id: &str) -> Result<Arc<Server>> {
+    pub fn server(&self, id: &str) -> Result<Arc<Server>> {
         self.servers().into_iter().find(|s| s.config.id == id).ok_or_else(|| anyhow!("This server was removed."))
     }
 
@@ -265,13 +254,63 @@ impl Sonora {
     }
 
     pub async fn server_info(&self, address: &str) -> Result<server::Info> {
-        server::info(&self.http, &server::resolve(address).await?).await
+        server::look(address).await
     }
 
-    pub async fn add_server(self: &Arc<Self>, address: &str, username: &str, password: &str) -> Result<()> {
-        let (config, base) = server::sign_in(&self.http, address, username, password, &self.device_name).await?;
+    /// `pin` is the key from [`Self::server_info`], once the person agreed that it is the right one.
+    pub async fn add_server(self: &Arc<Self>, address: &str, pin: &str, username: &str, password: &str) -> Result<()> {
+        let config = server::sign_in(address, pin, username, password, &self.device_name).await?;
+        self.signed_in(config).await
+    }
+
+    /// Signs in with a QR code's link, without a password.
+    pub async fn join(self: &Arc<Self>, link: &str) -> Result<()> {
+        let config = server::join(link, &self.device_name).await?;
+        self.signed_in(config).await
+    }
+
+    /// Shows a code for a signed-in device to scan. Then [`Self::wait_for_approval`] signs this one in.
+    pub async fn ask_approval(&self, address: &str) -> Result<server::Waiting> {
+        server::Waiting::new(address, &self.device_name).await
+    }
+
+    /// Returns an error when nobody approved this device within five minutes.
+    pub async fn wait_for_approval(self: &Arc<Self>, w: &server::Waiting) -> Result<()> {
+        for _ in 0..150 {
+            if let Some(config) = w.ask().await? {
+                return self.signed_in(config).await;
+            }
+            tokio::time::sleep(Duration::from_secs(2)).await;
+        }
+        bail!("Nobody approved this device in time. Try again.")
+    }
+
+    /// The server that a new device wants to join, when this app is signed in there and the device saw the real one.
+    pub fn check_request(&self, link: &str) -> Result<(Arc<Server>, server::Request)> {
+        let r = server::read_request(link).ok_or_else(|| anyhow!("This is not a code of a new Sonora device."))?;
+        let s = self.server(&r.server).map_err(|_| anyhow!("The new device wants to join a server that you are not signed in to here."))?;
+        if s.config.pin.as_ref() != Some(&r.pin) {
+            bail!("Do not continue: the new device is connected to another server that pretends to be {}.", s.config.name);
+        }
+        Ok((s, r))
+    }
+
+    pub async fn approve(&self, link: &str) -> Result<()> {
+        let (s, r) = self.check_request(link)?;
+        s.request(Method::POST, "/me/approve", Some(json!({"request": r.request, "device": r.device}))).await?;
+        Ok(())
+    }
+
+    async fn signed_in(self: &Arc<Self>, config: Config) -> Result<()> {
+        // A server must not take the place of another one by using its id.
+        if let Ok(old) = self.server(&config.id)
+            && old.config.pin.is_some() && old.config.pin != config.pin
+        {
+            bail!("You already have this server, with another key. If you set it up again, remove it here first.");
+        }
         self.unlink(&config.id); // signing in again replaces the old entry
-        let s = Arc::new(Server::new(config, self.http.clone(), &self.dir, Some(base)));
+        let _ = std::fs::remove_file(self.dir.join("servers").join(&config.id).join("address.json"));
+        let s = Arc::new(Server::new(config, &self.dir)?);
         s.sync().await?;
         self.connect(s);
         self.save_servers()?;
@@ -549,6 +588,16 @@ impl Sonora {
         Ok(write_atomic(&self.dir.join("settings.json"), &serde_json::to_vec(&*s)?)?)
     }
 
+    pub fn check_updates(&self) -> Option<bool> {
+        self.settings.lock().unwrap().check_updates
+    }
+
+    pub fn set_check_updates(&self, on: bool) -> Result<()> {
+        let mut s = self.settings.lock().unwrap();
+        s.check_updates = Some(on);
+        Ok(write_atomic(&self.dir.join("settings.json"), &serde_json::to_vec(&*s)?)?)
+    }
+
     /// Adds similar songs when the last song of the queue starts.
     fn extend_queue(&self, s: &State) {
         let last = s.queue_len > 0 && s.index + 1 == s.queue_len && s.playing && !s.loading && s.repeat == Repeat::Off;
@@ -578,6 +627,7 @@ impl Sonora {
     // ---- Files ----
 
     pub(crate) async fn cached(&self, name: &str, server: &str, path: &str) -> Result<Vec<u8>> {
+        ensure!(server::is_file_name(name), "The server sent a name that cannot be used.");
         let file = self.dir.join("cache").join(name);
         if let Ok(b) = tokio::fs::read(&file).await {
             return Ok(b);
@@ -679,9 +729,9 @@ impl Sonora {
                 return Ok(d);
             }
             self.small.lock().unwrap().remove(&song.key);
-            let r = self.rt.block_on(async { anyhow::Ok((s.base().await?.to_owned(), self.file_size(c).await?)) }).and_then(|(base, size)| {
+            let r = self.rt.block_on(async { anyhow::Ok((s.base(), self.file_size(c).await?)) }).and_then(|(base, size)| {
                 let url = format!("{base}/api/v1/tracks/{}/stream", c.track.id);
-                let src = HttpSource::new(self.http.clone(), self.rt.clone(), url, s.config.token.clone(), size as u64, cancel.clone());
+                let src = HttpSource::new(s.http.clone(), self.rt.clone(), url, s.config.token.clone(), size as u64, cancel.clone());
                 Decoder::open(Box::new(src), &c.track.ext)
             });
             match r {
@@ -695,11 +745,11 @@ impl Sonora {
     fn open_small(&self, c: &Source, s: &Server, kbps: u32, cancel: Arc<std::sync::atomic::AtomicUsize>) -> Result<Decoder> {
         let (base, v): (String, Value) = self.rt.block_on(async {
             let made = s.request(Method::GET, &format!("/tracks/{}/small?kbps={kbps}", c.track.id), None).await?;
-            anyhow::Ok((s.base().await?.to_owned(), made.json().await?))
+            anyhow::Ok((s.base(), made.json().await?))
         })?;
         let size = v["size"].as_u64().ok_or_else(|| anyhow!("no size"))?;
         let url = format!("{base}/api/v1/tracks/{}/stream?kbps={kbps}", c.track.id);
-        Decoder::open(Box::new(HttpSource::new(self.http.clone(), self.rt.clone(), url, s.config.token.clone(), size, cancel)), "opus")
+        Decoder::open(Box::new(HttpSource::new(s.http.clone(), self.rt.clone(), url, s.config.token.clone(), size, cancel)), "opus")
     }
 
     pub fn is_downloaded(&self, song: &Song) -> bool {
@@ -921,6 +971,10 @@ async fn link_loop(app: Weak<Sonora>, s: Arc<Server>, devices: Arc<Mutex<Vec<Dev
         app.emit(Event::Devices);
         drop(app);
         tokio::time::sleep(wait).await;
+        if s.find_again().await {
+            wait = Duration::from_secs(1);
+            continue;
+        }
         wait = (wait * 2).min(Duration::from_secs(60));
     }
 }
@@ -944,12 +998,15 @@ async fn link(
     rx: &mut tokio::sync::mpsc::Receiver<Value>,
     wait: &mut Duration,
 ) -> Result<()> {
-    let url = format!("{}/api/v1/connect", s.base().await?).replacen("http", "ws", 1);
+    if s.config.pin.is_none() {
+        bail!(server::SIGN_IN);
+    }
+    let url = format!("{}/api/v1/connect", s.base()).replacen("https", "wss", 1);
     let mut req = url.into_client_request()?;
     req.headers_mut().insert("authorization", format!("Bearer {}", s.config.token).parse()?);
-    let (mut ws, _) = tokio_tungstenite::connect_async(req).await.map_err(|e| match e {
-        tungstenite::Error::Http(r) if r.status() == 401 => anyhow!("Please sign in to this server again."),
-        _ => anyhow!("The server cannot be reached."),
+    let (mut ws, _) = tokio_tungstenite::connect_async_tls_with_config(req, None, false, Some(tokio_tungstenite::Connector::Rustls(s.tls.clone()))).await.map_err(|e| match e {
+        tungstenite::Error::Http(r) if r.status() == 401 => anyhow!(server::SIGN_IN),
+        e => server::unreachable(e),
     })?;
     let me = {
         let app = app.upgrade().ok_or_else(|| anyhow!("closing"))?;

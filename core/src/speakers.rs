@@ -133,7 +133,7 @@ async fn song_art(app: &Sonora, item: &Item) -> Option<Cover> {
 async fn home_link(app: &Sonora, item: &Item) -> Option<String> {
     for c in &item.song.sources {
         let s = app.server(&c.server).ok()?;
-        let base = s.base().await.ok()?.to_owned();
+        let Some(base) = s.plain() else { continue };
         let host = reqwest::Url::parse(&base).ok()?.host_str()?.parse::<std::net::Ipv4Addr>().ok();
         if host.is_some_and(|h| h.is_private()) {
             let v: serde_json::Value = s.request(Method::POST, &format!("/tracks/{}/link", c.track.id), None).await.ok()?.json().await.ok()?;
@@ -153,10 +153,10 @@ impl Sonora {
         }
         let c = song.sources.iter().find(|c| self.server(&c.server).is_ok_and(|s| s.problem.read().unwrap().is_empty())).unwrap_or(&song.sources[0]);
         let s = self.server(&c.server)?;
-        let base = self.rt.block_on(s.base())?.to_owned();
+        let base = s.base();
         let url = format!("{base}/api/v1/tracks/{}/stream", c.track.id);
         let size = self.rt.block_on(self.file_size(c))? as u64;
-        Ok(Box::new(HttpSource::new(self.http.clone(), self.rt.clone(), url, s.config.token.clone(), size, Default::default())))
+        Ok(Box::new(HttpSource::new(s.http.clone(), self.rt.clone(), url, s.config.token.clone(), size, Default::default())))
     }
 
     /// Looks for speakers. The first call starts the search, which then goes on in the background.

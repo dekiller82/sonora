@@ -92,7 +92,7 @@ pub fn servers() -> Vec<ServerView> {
         .map(|s| ServerView {
             id: s.config.id.clone(),
             name: s.config.name.clone(),
-            address: s.config.address.clone(),
+            address: s.address(),
             username: s.config.username.clone(),
             problem: s.problem.read().unwrap().clone(),
             tracks: s.library.read().unwrap().tracks.len() as u32,
@@ -101,17 +101,112 @@ pub fn servers() -> Vec<ServerView> {
 }
 
 pub struct ServerInfo {
+    /// The key that the server showed. Pass it on to `add_server`.
+    pub pin: String,
+    /// The person has to compare this with the code on the server, unless it is empty.
+    pub code: String,
     pub name: String,
     pub setup_required: bool,
 }
 
 pub async fn server_info(address: String) -> Result<ServerInfo> {
     let i = run(async move { app().server_info(&address).await }).await?;
-    Ok(ServerInfo { name: i.name, setup_required: i.setup_required })
+    Ok(ServerInfo { pin: i.pin, code: i.code, name: i.name, setup_required: i.setup_required })
 }
 
-pub async fn add_server(address: String, username: String, password: String) -> Result<()> {
-    run(async move { app().add_server(&address, &username, &password).await }).await
+pub async fn add_server(address: String, pin: String, username: String, password: String) -> Result<()> {
+    run(async move { app().add_server(&address, &pin, &username, &password).await }).await
+}
+
+/// Signs in with the link of a QR code.
+pub async fn join_server(link: String) -> Result<()> {
+    run(async move { app().join(&link).await }).await
+}
+
+/// The address in a sign-in link, or nothing when it is something else.
+#[frb(sync)]
+pub fn link_address(link: String) -> Option<String> {
+    sonora_core::server::read_link(&link).map(|l| l.address)
+}
+
+/// A new device that wants to join, from the code it shows.
+pub struct DeviceRequest {
+    pub server: String,
+    pub device: String,
+}
+
+#[frb(sync)]
+pub fn read_request(link: String) -> Result<DeviceRequest> {
+    let (s, r) = app().check_request(&link)?;
+    Ok(DeviceRequest { server: s.config.name.clone(), device: r.device })
+}
+
+pub async fn approve_device(link: String) -> Result<()> {
+    run(async move { app().approve(&link).await }).await
+}
+
+/// The code that this device shows to be let in by another one.
+#[frb(opaque)]
+pub struct Approval(Arc<sonora_core::server::Waiting>);
+
+pub async fn ask_approval(address: String) -> Result<Approval> {
+    Ok(Approval(Arc::new(run(async move { app().ask_approval(&address).await }).await?)))
+}
+
+impl Approval {
+    #[frb(sync)]
+    pub fn qr(&self) -> Result<Vec<String>> {
+        sonora_core::server::qr(&self.0.link)
+    }
+
+    /// Ends when somebody approved this device, and it is signed in.
+    pub async fn wait(&self) -> Result<()> {
+        let w = self.0.clone();
+        run(async move { app().wait_for_approval(&w).await }).await
+    }
+}
+
+pub struct FoundServer {
+    pub id: String,
+    pub name: String,
+    pub address: String,
+}
+
+/// Looks for servers on the home network for two seconds.
+pub async fn find_servers() -> Result<Vec<FoundServer>> {
+    let found = run(sonora_core::discover::servers()).await?;
+    Ok(found.into_iter().map(|f| FoundServer { id: f.id, name: f.name, address: f.address }).collect())
+}
+
+pub struct Invitation {
+    pub link: String,
+    /// The QR code, a text of 0 and 1 for each row.
+    pub rows: Vec<String>,
+    pub seconds: i64,
+}
+
+/// Makes a code that signs in another device as the same person.
+/// The signed-in devices on a server, as JSON.
+pub async fn signed_in_devices(id: String) -> Result<String> {
+    run(async move { Ok(app().server(&id)?.request("GET".parse()?, "/me/devices", None).await?.text().await?) }).await
+}
+
+pub async fn remove_device(id: String, device: String) -> Result<()> {
+    run(async move {
+        app().server(&id)?.request("DELETE".parse()?, &format!("/me/devices/{device}"), None).await?;
+        Ok(())
+    })
+    .await
+}
+
+pub async fn invite(id: String) -> Result<Invitation> {
+    run(async move {
+        let s = app().servers().into_iter().find(|s| s.config.id == id).ok_or_else(|| anyhow!("This server was removed."))?;
+        let m: serde_json::Value = s.request("POST".parse()?, "/me/invite", None).await?.json().await?;
+        let rows = serde_json::from_value(m["rows"].clone())?;
+        Ok(Invitation { link: m["link"].as_str().unwrap_or_default().into(), rows, seconds: m["seconds"].as_i64().unwrap_or(0) })
+    })
+    .await
 }
 
 pub async fn remove_server(id: String) -> Result<()> {
@@ -681,6 +776,16 @@ pub fn app_version() -> String {
 #[frb(sync)]
 pub fn updates_configured() -> bool {
     sonora_core::update::configured()
+}
+
+/// Nothing until the person said whether the app may look for new versions online.
+#[frb(sync)]
+pub fn update_checks() -> Option<bool> {
+    app().check_updates()
+}
+
+pub fn set_update_checks(on: bool) -> Result<()> {
+    app().set_check_updates(on)
 }
 
 pub async fn check_update() -> Result<Option<UpdateView>> {
