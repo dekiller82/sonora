@@ -71,6 +71,10 @@ impl Song {
     pub fn track(&self) -> &Track {
         &self.sources[0].track
     }
+    /// Any copy may have them, because a .cue file can be on one server only.
+    pub fn chapters(&self) -> &[Chapter] {
+        self.sources.iter().map(|c| c.track.chapters.as_slice()).find(|c| !c.is_empty()).unwrap_or_default()
+    }
     pub fn album_key(&self) -> String {
         album_key(self.track())
     }
@@ -215,6 +219,14 @@ mod tests {
         let a = merge([src("a", "Static Bloom", 40000, false, 0), src("b", "static  bloom!", 40900, true, 24), src("c", "Static Bloom", 40000, true, 16)]);
         assert_eq!(a.len(), 1);
         assert_eq!(a[0].sources.iter().map(|s| s.server.as_str()).collect::<Vec<_>>(), ["b", "c", "a"]);
+    }
+
+    #[test]
+    fn a_tracklist_can_come_from_any_copy() {
+        let mut b = src("b", "Mix", 40000, false, 0);
+        b.track.chapters = vec![Chapter { start_ms: 0, title: "Opener".into() }];
+        let all = merge([src("a", "Mix", 40000, true, 16), b]);
+        assert_eq!((all[0].sources[0].server.as_str(), all[0].chapters().len()), ("a", 1));
     }
 
     #[test]

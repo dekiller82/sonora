@@ -1,4 +1,4 @@
-use crate::{App, db::next_rev, now_ms, random_hex};
+use crate::{App, cue, db::next_rev, now_ms, random_hex};
 use anyhow::{Context, Result, anyhow, bail};
 use lofty::config::ParseOptions;
 use lofty::file::{AudioFile, FileType, TaggedFileExt};
@@ -59,6 +59,21 @@ pub fn run(app: Arc<App>, rx: Receiver<Msg>) {
             _watcher = watch(&app, &roots);
             watched = roots;
         }
+        let mut news = None;
+        match cue::look_inside(&app, || {
+            news = news.take().or_else(|| rx.try_recv().ok());
+            news.is_some()
+        }) {
+            Ok(n) if n > 0 => app.hub.library_changed(),
+            Ok(_) => {}
+            Err(e) => report(&app, format!("cue sheets: {e:#}")),
+        }
+        if let Some(m) = news {
+            if matches!(m, Msg::Changed) {
+                settle(&rx);
+            }
+            continue;
+        }
         if !fill_waveforms(&app, &rx) {
             match rx.recv_timeout(Duration::from_secs(6 * 3600)) {
                 Ok(Msg::Changed) => settle(&rx),
@@ -100,7 +115,7 @@ fn report(app: &App, msg: String) {
     }
 }
 
-fn scan_all(app: &App) {
+pub fn scan_all(app: &App) {
     *app.scan_status.lock().unwrap() = Status { running: true, ..Default::default() };
     match libraries(app) {
         Ok(libs) => {
@@ -142,6 +157,7 @@ fn scan_library(app: &App, lib: &Library) -> Result<()> {
         }
     }
     let (mut seen, mut todo, mut complete) = (HashSet::new(), Vec::new(), true);
+    let mut sheets = Vec::new();
     let walk = walkdir::WalkDir::new(&lib.path).follow_links(true).into_iter();
     for entry in walk.filter_entry(|e| e.depth() == 0 || !e.file_name().to_string_lossy().starts_with('.')) {
         let entry = match entry {
@@ -153,7 +169,8 @@ fn scan_library(app: &App, lib: &Library) -> Result<()> {
             }
         };
         let ext = entry.path().extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
-        if !entry.file_type().is_file() || !sonora_media::EXTENSIONS.contains(&ext.as_str()) {
+        let sheet = ext == "cue";
+        if !entry.file_type().is_file() || !(sheet || sonora_media::EXTENSIONS.contains(&ext.as_str())) {
             continue;
         }
         let Some(rel) = entry.path().strip_prefix(&lib.path).ok().and_then(|p| p.to_str()) else {
@@ -167,6 +184,10 @@ fn scan_library(app: &App, lib: &Library) -> Result<()> {
         };
         let mtime = meta.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map_or(0, |d| d.as_millis() as i64);
         let size = meta.len() as i64;
+        if sheet {
+            sheets.push(cue::Found { rel, path: entry.into_path(), size, mtime });
+            continue;
+        }
         if !known.get(&rel).is_some_and(|k| !k.3 && k.1 == size && k.2 == mtime) {
             todo.push(Found { rel: rel.clone(), path: entry.into_path(), size, mtime });
         }
@@ -199,6 +220,10 @@ fn scan_library(app: &App, lib: &Library) -> Result<()> {
                 report(app, format!("{}: {e:#}", f.rel));
             }
         }
+    }
+    if complete {
+        let changed = cue::apply(app, lib, sheets, &mut app.cues.lock().unwrap_or_else(|e| e.into_inner())).context("cue sheets")?;
+        app.scan_status.lock().unwrap().updated += changed;
     }
     Ok(())
 }
@@ -275,8 +300,7 @@ fn index_file(app: &App, lib: &Library, f: &Found, folder_art: &mut HashMap<Path
         art = embedded.map(|b| save_art(app, b)).unwrap_or_default();
     }
 
-    let chapters: serde_json::Value =
-        sonora_media::chapters(&f.path).into_iter().map(|c| serde_json::json!({"startMs": c.start_ms, "title": c.title})).collect();
+    let chapters = cue::chapters(&f.path);
 
     let c = app.db.lock();
     let mut id: Option<String> =
@@ -316,7 +340,7 @@ fn index_file(app: &App, lib: &Library, f: &Found, folder_art: &mut HashMap<Path
             art,
             now_ms(),
             next_rev(&c)?,
-            chapters.to_string()
+            chapters
         ],
     )?;
     Ok(())

@@ -4,6 +4,7 @@ import '../src/rust/api/app.dart' as core;
 import '../src/rust/api/app.dart' show PlayerView, SongView;
 import '../state.dart';
 import '../theme.dart';
+import 'chapters.dart';
 import 'common.dart';
 import 'player.dart';
 
@@ -96,7 +97,7 @@ class SleepButton extends StatelessWidget {
   }
 }
 
-String _end(PlayerView p) => (p.song?.chapters ?? const []).isNotEmpty ? 'End of chapter' : ((p.song?.spoken ?? false) ? 'End of this part' : 'End of song');
+String _end(PlayerView p) => (p.song?.chapters ?? const []).isNotEmpty ? (p.song!.spoken ? 'End of chapter' : 'End of this track') : ((p.song?.spoken ?? false) ? 'End of this part' : 'End of song');
 
 void sleepMenu(BuildContext context, PlayerView p) => _choose(
   context,
@@ -158,7 +159,7 @@ class ChapterList extends StatelessWidget {
     valueListenable: store.player,
     builder: (_, p, _) {
       final here = p?.song?.key == song.key;
-      final now = here ? song.chapters.lastIndexWhere((c) => c.startMs <= p!.positionMs) : -1;
+      final now = here ? chapterAt(song.chapters, p!.positionMs) : -1;
       return Column(
         children: [
           for (final (i, c) in song.chapters.indexed)
@@ -183,6 +184,3 @@ class ChapterList extends StatelessWidget {
     },
   );
 }
-
-/// Name of the chapter that plays now.
-String chapterNow(PlayerView p) => p.song?.chapters.where((c) => c.startMs <= p.positionMs).lastOrNull?.title ?? '';

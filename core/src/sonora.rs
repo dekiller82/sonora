@@ -1046,7 +1046,7 @@ impl Sonora {
     /// Stops at the end of the chapter, or of the song when it has no chapters.
     pub fn sleep_at_end(&self) {
         let s = self.player().state().borrow().clone();
-        let next = s.current.as_ref().and_then(|i| i.song.track().chapters.iter().map(|c| c.start_ms).find(|c| *c > s.position_ms + 500));
+        let next = s.current.as_ref().and_then(|i| i.song.chapters().iter().map(|c| c.start_ms).find(|c| *c > s.position_ms + 500));
         self.player().set_sleep(Some(next.map_or(Sleep::EndOfTrack, Sleep::Position)));
     }
 

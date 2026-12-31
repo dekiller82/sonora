@@ -5,6 +5,7 @@ import '../src/rust/api/app.dart' show MixView, PlaylistInfo, SongView;
 import '../state.dart';
 import '../theme.dart';
 import '../widgets/artwork.dart';
+import '../widgets/chapters.dart';
 import '../widgets/common.dart';
 import '../widgets/spoken.dart';
 import 'artist.dart';
@@ -245,22 +246,20 @@ class _CollectionPageState extends State<CollectionPage> {
                             }),
                         ],
                       );
-                      if (s.spoken && s.chapters.isNotEmpty) {
-                        return Column(
-                          children: [
-                            if (songs.length > 1) row,
-                            ChapterList(s, onPlay: (ms) {
-                              store.playingFrom = title;
-                              core.play(keys: all.toList(), index: i, atMs: ms);
-                            }),
-                          ],
-                        );
+                      void playAt(int ms) {
+                        store.playingFrom = title;
+                        core.play(keys: all.toList(), index: i, atMs: ms);
                       }
+
+                      if (s.spoken && s.chapters.isNotEmpty) {
+                        return Column(children: [if (songs.length > 1) row, ChapterList(s, onPlay: playAt)]);
+                      }
+                      final whole = widget.album == null || s.chapters.isEmpty ? row : Column(children: [row, MixTracks(s, open: songs.length == 1, onPlay: playAt)]);
                       final disc = s.discNo < 1 ? 1 : s.discNo;
-                      if (widget.album == null || discs < 2 || (i > 0 && (songs[i - 1].discNo < 1 ? 1 : songs[i - 1].discNo) == disc)) return row;
+                      if (widget.album == null || discs < 2 || (i > 0 && (songs[i - 1].discNo < 1 ? 1 : songs[i - 1].discNo) == disc)) return whole;
                       return Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [Padding(padding: const EdgeInsets.fromLTRB(16, 16, 16, 8), child: Text('Disc $disc', style: const TextStyle(color: C.dim, fontWeight: FontWeight.w700))), row],
+                        children: [Padding(padding: const EdgeInsets.fromLTRB(16, 16, 16, 8), child: Text('Disc $disc', style: const TextStyle(color: C.dim, fontWeight: FontWeight.w700))), whole],
                       );
                     },
                   ),

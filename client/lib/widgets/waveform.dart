@@ -9,6 +9,7 @@ import '../src/rust/api/app.dart' as core;
 import '../src/rust/api/app.dart' show PlayerView;
 import '../state.dart';
 import '../theme.dart';
+import 'chapters.dart';
 import 'common.dart';
 
 final _waves = <String, Uint8List>{};
@@ -39,6 +40,9 @@ class _WaveformSeekBarState extends State<WaveformSeekBar> with SingleTickerProv
   double? _drag;
   double? _hover;
 
+  /// The place under the pointer or finger, for the name of the chapter there.
+  final _point = ValueNotifier<double?>(null);
+
   @override
   void initState() {
     super.initState();
@@ -52,11 +56,13 @@ class _WaveformSeekBarState extends State<WaveformSeekBar> with SingleTickerProv
     _timer?.cancel();
     _grow.dispose();
     _second.dispose();
+    _point.dispose();
     _lit.dispose();
     super.dispose();
   }
 
   PlayerView? get _player => store.player.value;
+  List<core.ChapterView> get _chapters => _player?.song?.chapters ?? const [];
   int get _duration => _player?.durationMs ?? 0;
 
   void _playerChanged() {
@@ -104,6 +110,30 @@ class _WaveformSeekBarState extends State<WaveformSeekBar> with SingleTickerProv
     core.seek(ms: (to.clamp(0.0, 1.0) * _duration).round());
   }
 
+  /// Where chapters begin, from 0 to 1. The start of the song needs no mark.
+  List<double> _marks() => _duration == 0 ? const [] : [for (final c in _chapters) if (c.startMs > 0 && c.startMs < _duration) c.startMs / _duration];
+
+  /// Tells which chapter a click would play.
+  Widget _chapterName() => IgnorePointer(
+    child: ValueListenableBuilder(
+      valueListenable: _point,
+      builder: (_, at, _) {
+        final chapters = _chapters;
+        final i = at == null ? -1 : chapterAt(chapters, (at * _duration).round());
+        if (i < 0) return const SizedBox.shrink();
+        return Align(
+          alignment: Alignment(at! * 2 - 1, 0),
+          child: Container(
+            constraints: const BoxConstraints(maxWidth: 360),
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+            decoration: BoxDecoration(color: C.raised, borderRadius: BorderRadius.circular(4), boxShadow: const [BoxShadow(color: Colors.black54, blurRadius: 8)]),
+            child: Text('${time((at * _duration).round())}  ${chapters[i].title}', maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 12, color: C.text)),
+          ),
+        );
+      },
+    ),
+  );
+
   void _step(int ms) => _seek((store.positionNow() + ms) / (_duration == 0 ? 1 : _duration));
 
   @override
@@ -127,9 +157,9 @@ class _WaveformSeekBarState extends State<WaveformSeekBar> with SingleTickerProv
           ),
           child: MouseRegion(
             cursor: SystemMouseCursors.click,
-            onHover: (e) => setState(() => _hover = at(e.localPosition)),
-            onExit: (_) => setState(() => _hover = null),
-            child: GestureDetector(
+            onHover: (e) => setState(() => _hover = _point.value = at(e.localPosition)),
+            onExit: (_) => setState(() => _hover = _point.value = null),
+            child: Stack(clipBehavior: Clip.none, children: [GestureDetector(
               behavior: HitTestBehavior.opaque,
               onTapUp: (d) => _seek(at(d.localPosition)),
               onHorizontalDragStart: (d) {
@@ -137,13 +167,13 @@ class _WaveformSeekBarState extends State<WaveformSeekBar> with SingleTickerProv
                 _update();
               },
               onHorizontalDragUpdate: (d) {
-                _drag = at(d.localPosition);
+                _drag = _point.value = at(d.localPosition);
                 _update();
               },
-              onHorizontalDragCancel: () => _drag = null,
+              onHorizontalDragCancel: () => _drag = _point.value = null,
               onHorizontalDragEnd: (_) {
                 final to = _drag;
-                _drag = null;
+                _drag = _point.value = null;
                 if (to != null) {
                   HapticFeedback.selectionClick();
                   _seek(to);
@@ -157,12 +187,13 @@ class _WaveformSeekBarState extends State<WaveformSeekBar> with SingleTickerProv
                     lit: _lit,
                     grow: CurvedAnimation(parent: _grow, curve: Motion.enter),
                     hover: _hover,
+                    marks: _marks(),
                     barWidth: widget.barWidth,
                     gap: widget.gap,
                   ),
                 ),
               ),
-            ),
+            ), Positioned(left: 0, right: 0, bottom: widget.height + 4, child: _chapterName())]),
           ),
         );
       },
@@ -173,6 +204,7 @@ class _WaveformSeekBarState extends State<WaveformSeekBar> with SingleTickerProv
       builder: (_, second, _) => Text(time(second * 1000), style: style, textAlign: TextAlign.right),
     );
     final total = Text(time(_duration), style: style);
+    final beside = _duration < 3600000 ? 44.0 : 54.0; // hours need more room
     return ExcludeSemantics(
       excluding: _key == null,
       child: widget.timesBelow
@@ -186,11 +218,11 @@ class _WaveformSeekBarState extends State<WaveformSeekBar> with SingleTickerProv
             )
           : Row(
               children: [
-                SizedBox(width: 44, child: now),
+                SizedBox(width: beside, child: now),
                 const SizedBox(width: 8),
                 Expanded(child: bar),
                 const SizedBox(width: 8),
-                SizedBox(width: 44, child: total),
+                SizedBox(width: beside, child: total),
               ],
             ),
     );
@@ -226,6 +258,7 @@ class WaveformPainter extends CustomPainter {
     required this.hover,
     required this.barWidth,
     required this.gap,
+    this.marks = const [],
   }) : super(repaint: Listenable.merge([lit, grow]));
   final Uint8List? wave;
   final ValueListenable<int> lit;
@@ -233,6 +266,9 @@ class WaveformPainter extends CustomPainter {
   final double? hover;
   final double barWidth;
   final double gap;
+
+  /// Places where a chapter begins, from 0 to 1.
+  final List<double> marks;
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -242,13 +278,18 @@ class WaveformPainter extends CustomPainter {
     final done = Path(), rest = Path(), between = Path();
     final h = hover == null ? null : hover! * size.width;
     final bars = waveBars(wave, n);
+    final starts = {for (final m in marks) (m * n).round()};
     for (var i = 0; i < n; i++) {
+      if (starts.contains(i)) continue; // its line is drawn below
       final tall = (barWidth + (size.height - barWidth) * bars[i] * grow.value).clamp(barWidth, size.height);
       final left = i * step;
       final rect = RRect.fromLTRBR(left, (size.height - tall) / 2, left + barWidth, (size.height + tall) / 2, Radius.circular(barWidth / 2));
       final mid = left + barWidth / 2;
       // Between the playhead and the pointer, bars show what a click would skip.
       (i < lit.value ? done : (h != null && mid <= h ? between : rest)).addRRect(rect);
+    }
+    for (final i in starts) {
+      canvas.drawRect(Rect.fromLTWH(i * step + barWidth / 2 - .5, 0, 1, size.height), Paint()..color = C.accent.withValues(alpha: i < lit.value ? 1 : .85));
     }
     canvas.drawPath(rest, Paint()..color = Colors.white.withValues(alpha: .3));
     canvas.drawPath(between, Paint()..color = Colors.white.withValues(alpha: .55));
@@ -257,5 +298,5 @@ class WaveformPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(WaveformPainter old) =>
-      old.wave != wave || old.hover != hover || old.barWidth != barWidth || old.gap != gap || old.lit != lit;
+      old.wave != wave || old.hover != hover || old.barWidth != barWidth || old.gap != gap || !listEquals(old.marks, marks) || old.lit != lit;
 }

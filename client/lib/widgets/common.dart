@@ -476,7 +476,7 @@ class _SongRowState extends State<SongRow> {
               ),
             if (!phone) ...[
               if (_over) LikeButton(s, size: 18) else LikeButton(s, size: 18, hideWhenOff: true),
-              SizedBox(width: 52, child: Text(time(s.durationMs), textAlign: TextAlign.right, style: dim.copyWith(fontFeatures: const [FontFeature.tabularFigures()]))),
+              SizedBox(width: 60, child: Text(time(s.durationMs), textAlign: TextAlign.right, style: dim.copyWith(fontFeatures: const [FontFeature.tabularFigures()]))),
             ],
             Builder(
               builder: (c) => Opacity(

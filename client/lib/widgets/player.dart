@@ -9,6 +9,7 @@ import '../src/rust/api/app.dart' show PlayerView, RepeatMode, SongView;
 import '../state.dart';
 import '../theme.dart';
 import 'artwork.dart';
+import 'chapters.dart';
 import 'common.dart';
 import 'lyrics.dart';
 import 'spoken.dart';
@@ -81,7 +82,7 @@ class PlayerBar extends StatelessWidget {
                         const SizedBox(width: 8),
                         GestureDetector(onTap: () => onPanel(SidePanelKind.playing), child: Cover(s.picture, size: 56)),
                         const SizedBox(width: 12),
-                        Flexible(child: _TitleArtist(s)),
+                        Flexible(child: s.chapters.isEmpty ? _TitleArtist(s) : Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [_TitleArtist(s), const SizedBox(height: 2), ChapterStrip(p)])),
                         LikeButton(s, size: 18),
                       ],
                     ),
@@ -238,7 +239,7 @@ class SidePanel extends StatelessWidget {
               Row(children: [Expanded(child: _TitleArtist(s, titleSize: 24, artistSize: 16)), LikeButton(s)]),
               const SizedBox(height: 16),
               SongFacts(s, p!),
-              if (s.chapters.isNotEmpty) ...[const SizedBox(height: 24), const Text('Chapters', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700)), const SizedBox(height: 8), ChapterList(s)],
+              if (s.chapters.isNotEmpty) ...[const SizedBox(height: 24), Text(s.spoken ? 'Chapters' : 'Tracklist', style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700)), const SizedBox(height: 8), ChapterList(s)],
             ],
           );
         },
@@ -659,7 +660,7 @@ class _FullPlayerState extends State<FullPlayer> {
                       child: Column(
                         children: [
                           Row(children: [Expanded(child: _TitleArtist(s, titleSize: 22, artistSize: 16)), LikeButton(s, size: 28)]),
-                          const SizedBox(height: 16),
+                          if (s.chapters.isEmpty) const SizedBox(height: 16) else ChapterStrip(p, large: true),
                           const WaveformSeekBar(height: 48, timesBelow: true),
                           const SizedBox(height: 8),
                           TransportButtons(p, large: true),

@@ -46,6 +46,7 @@ Lossless, gapless, and with the shape of every song in the seek bar.
 ### 📚 Library
 - Several servers at once, shown as one library, with filters
 - 🆕 Playlists with songs from different servers
+- 🆕 Tracklists for long mixes, from a `.cue` file next to the music or a cue sheet inside a FLAC
 - Playlists to share with others, or to make together
 - Search, genres, liked songs, sorting
 - Finds missing covers, artist pictures, years and lyrics. 🆕 It asks you first

@@ -332,7 +332,7 @@ pub(crate) fn view(s: &Song) -> SongView {
         downloaded: app().is_downloaded(s),
         available: app().is_available(s),
         spoken: s.sources[0].audiobook,
-        chapters: t.chapters.iter().map(|c| ChapterView { start_ms: c.start_ms as i32, title: c.title.clone() }).collect(),
+        chapters: s.chapters().iter().map(|c| ChapterView { start_ms: c.start_ms as i32, title: c.title.clone() }).collect(),
     }
 }
 

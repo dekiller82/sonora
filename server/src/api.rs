@@ -370,7 +370,8 @@ async fn library(State(app): S, u: User, Query(q): Query<Since>) -> Res {
         let tracks = c
             .prepare(&format!(
                 "SELECT id,library_id,title,artist,album,album_artist,track_no,disc_no,year,genre,duration_ms,codec,sample_rate,bit_depth,
-                 channels,bitrate,lossless,gain,album_gain,art,added,size,relpath,peak,chapters FROM tracks t WHERE rev>?2 AND missing=0 AND {VISIBLE}"
+                 channels,bitrate,lossless,gain,album_gain,art,added,size,relpath,peak,
+                 COALESCE((SELECT chapters FROM tracklists WHERE track_id=t.id),chapters) FROM tracks t WHERE rev>?2 AND missing=0 AND {VISIBLE}"
             ))?
             .query_map(params![u.id, since], track_json)?
             .collect::<rusqlite::Result<Vec<_>>>()?;

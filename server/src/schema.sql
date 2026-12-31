@@ -28,6 +28,9 @@ CREATE INDEX IF NOT EXISTS tracks_artist ON tracks(album_artist);
 DROP TABLE IF EXISTS waveforms;
 CREATE TABLE IF NOT EXISTS waves(
   track_id TEXT PRIMARY KEY REFERENCES tracks(id) ON DELETE CASCADE, mtime INTEGER NOT NULL, wave BLOB NOT NULL);
+-- Songs in a long recording, from a cue sheet next to it. They replace the chapters inside of the file.
+CREATE TABLE IF NOT EXISTS tracklists(
+  track_id TEXT PRIMARY KEY REFERENCES tracks(id) ON DELETE CASCADE, chapters TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS likes(
   user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   track_id TEXT NOT NULL REFERENCES tracks(id) ON DELETE CASCADE,
