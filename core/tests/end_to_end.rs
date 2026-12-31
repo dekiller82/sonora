@@ -373,6 +373,34 @@ async fn found_at_home_and_joined_by_code() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn likes_and_playlists_show_on_other_devices_at_once() {
+    let h = host("live", &[("a.flac", "Band/Album/01 First.flac")]).await;
+    let ((phone, d1), (desktop, d2)) = (app("phone"), app("desktop"));
+    sign_in(&phone, &h.base, "eren", "correct horse").await.unwrap();
+    sign_in(&desktop, &h.base, "eren", "correct horse").await.unwrap();
+    add_library(&phone, &h).await;
+    until("both devices", async || phone.devices().len() == 2 && [&phone, &desktop].iter().all(|a| a.songs(&Filter::default()).len() == 1)).await;
+    // The scan announces the song again once it is measured, and that would hide a missing message.
+    until("quiet", async || desktop.songs(&Filter::default())[0].track().album_gain.is_some()).await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let key = phone.songs(&Filter::default())[0].key.clone();
+    phone.set_liked(&key, true).await.unwrap();
+    until("the like", async || desktop.liked().contains(&key)).await;
+    phone.set_liked(&key, false).await.unwrap();
+    until("the like to go", async || desktop.liked().is_empty()).await;
+    phone.create_playlist("Mine", std::slice::from_ref(&key)).await.unwrap();
+    until("the playlist", async || desktop.playlists().first().is_some_and(|p| p.songs.len() == 1)).await;
+    let p = phone.playlists().remove(0);
+    phone.save_playlist(&p.server, &p.id, Some("Ours".into()), None, None).await.unwrap();
+    until("the new name", async || desktop.playlists()[0].name == "Ours").await;
+    phone.delete_playlist(&p.server, &p.id).await.unwrap();
+    until("the playlist to go", async || desktop.playlists().is_empty()).await;
+    for d in [d1, d2] {
+        let _ = std::fs::remove_dir_all(d);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn small_copies_save_mobile_data() {
     let h = host("small", &[("a.flac", "A/B/01 One.flac")]).await;
     let (app, _dir) = app("phone");

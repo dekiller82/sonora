@@ -519,7 +519,10 @@ async fn like(State(app): S, u: User, Path(id): Path<String>) -> Res<StatusCode>
         return Ok(StatusCode::NO_CONTENT);
     }
     can_see(&app, &u, &id)?;
-    app.db.lock().execute("INSERT OR IGNORE INTO likes VALUES(?,?,?)", params![u.id, id, now_ms()])?;
+    let n = app.db.lock().execute("INSERT OR IGNORE INTO likes VALUES(?,?,?)", params![u.id, id, now_ms()])?;
+    if n > 0 {
+        app.hub.user_changed(u.id);
+    }
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -528,7 +531,10 @@ async fn unlike(State(app): S, u: User, Path(id): Path<String>) -> Res<StatusCod
         podcasts::set_liked(&app, &u, &id, false)?;
         return Ok(StatusCode::NO_CONTENT);
     }
-    app.db.lock().execute("DELETE FROM likes WHERE user_id=? AND track_id=?", params![u.id, id])?;
+    let n = app.db.lock().execute("DELETE FROM likes WHERE user_id=? AND track_id=?", params![u.id, id])?;
+    if n > 0 {
+        app.hub.user_changed(u.id);
+    }
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -639,9 +645,7 @@ fn write_playlist(app: &App, u: &User, id: &str, b: PlaylistBody) -> Res<()> {
         }
     }
     tx.commit()?;
-    if shared {
-        app.hub.library_changed();
-    }
+    if shared { app.hub.library_changed() } else { app.hub.user_changed(u.id) }
     Ok(())
 }
 
@@ -661,10 +665,14 @@ async fn save_playlist(State(app): S, u: User, Path(id): Path<String>, Json(b): 
 }
 
 async fn delete_playlist(State(app): S, u: User, Path(id): Path<String>) -> Res<StatusCode> {
-    match app.db.lock().execute("DELETE FROM playlists WHERE id=? AND user_id=?", params![id, u.id])? {
-        0 => not_found(),
-        _ => Ok(StatusCode::NO_CONTENT),
+    let shared: Option<bool> =
+        app.db.lock().query_row("DELETE FROM playlists WHERE id=? AND user_id=? RETURNING public>0", params![id, u.id], |r| r.get(0)).optional()?;
+    match shared {
+        None => return not_found(),
+        Some(true) => app.hub.library_changed(),
+        Some(false) => app.hub.user_changed(u.id),
     }
+    Ok(StatusCode::NO_CONTENT)
 }
 
 #[derive(Deserialize)]
