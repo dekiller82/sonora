@@ -7,7 +7,7 @@ import 'package:sonora/theme.dart';
 
 SongView _song(String album, String artist, int added) => SongView(
   key: album, title: album, artist: artist, album: album, albumKey: album, albumArtist: artist, artistKey: artist, trackNo: 1, discNo: 1, year: 2020, genre: '', durationMs: 1000,
-  codec: 'flac', sampleRate: 44100, bitDepth: 16, bitrate: 900, lossless: true, art: '', servers: const ['s'], added: added, downloaded: false, spoken: false, chapters: const [],
+  codec: 'flac', sampleRate: 44100, bitDepth: 16, bitrate: 900, lossless: true, art: '', servers: const ['s'], added: added, downloaded: false, available: true, spoken: false, chapters: const [],
 );
 
 void main() {

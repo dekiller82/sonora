@@ -4,11 +4,12 @@
 //! Tags in the files always win, and the files are never changed.
 
 use crate::{App, db::next_rev, now_ms, scan};
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result};
 use reqwest::{Client, StatusCode, Url};
 use rusqlite::{OptionalExtension, params};
 use serde::Serialize;
 use serde_json::Value;
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -16,6 +17,19 @@ use tokio::time::Instant;
 
 const RETRY_AFTER_MS: i64 = 30 * 86_400_000;
 const MAX_DOWNLOAD: usize = 25 << 20;
+/// After this many failures in a row, a site gets no more requests until the next pass.
+const GIVE_UP_AFTER: u32 = 3;
+/// How often to ask a busy site. MusicBrainz can turn away four of five requests for hours, whoever asks.
+const TRIES: u32 = 15;
+/// Someone is waiting for lyrics.
+const TRIES_FOR_LYRICS: u32 = 3;
+/// How long to wait after the first, second and every later pass with failures.
+const RETRIES: [(u64, &str); 3] = [(900, "15 minutes"), (3600, "an hour"), (86_400, "a day")];
+
+const MUSICBRAINZ: &str = "MusicBrainz";
+const COVERS: &str = "The Cover Art Archive";
+const WIKIMEDIA: &str = "Wikimedia";
+const LRCLIB: &str = "LRCLIB";
 
 pub struct Sites {
     pub musicbrainz: String,
@@ -44,7 +58,29 @@ impl Default for Sites {
 pub struct Status {
     pub enabled: bool,
     pub left: usize,
+    /// One problem per line, in words for the administrator.
     pub error: String,
+}
+
+/// A request that failed. The rest of the lookup goes on without it.
+#[derive(Debug)]
+struct Failure {
+    site: &'static str,
+    /// Reads on from the name of the site.
+    reason: String,
+}
+
+impl std::fmt::Display for Failure {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        write!(f, "{} {}.", self.site, self.reason)
+    }
+}
+
+impl std::error::Error for Failure {}
+
+struct Trouble {
+    in_a_row: u32,
+    reason: String,
 }
 
 pub struct Lookup {
@@ -54,6 +90,8 @@ pub struct Lookup {
     pub wake: tokio::sync::Notify,
     last: tokio::sync::Mutex<Option<Instant>>,
     status: Mutex<Status>,
+    /// What went wrong, by site.
+    trouble: Mutex<BTreeMap<&'static str, Trouble>>,
 }
 
 impl Lookup {
@@ -61,29 +99,77 @@ impl Lookup {
     pub fn new(sites: Sites) -> Result<Self> {
         let _ = rustls::crypto::ring::default_provider().install_default();
         let http = Client::builder()
-            .user_agent(concat!("Sonora/", env!("CARGO_PKG_VERSION"), " (self-hosted music server)"))
+            // MusicBrainz and Wikimedia ask for an address where they can reach the makers, and may refuse requests without.
+            .user_agent(concat!("Sonora/", env!("CARGO_PKG_VERSION"), " ( https://github.com/dekiller82/sonora )"))
             .tls_backend_preconfigured(tls())
             .connect_timeout(Duration::from_secs(15))
             .timeout(Duration::from_secs(60))
             .build()?;
-        Ok(Self { http, sites, wake: Default::default(), last: Default::default(), status: Default::default() })
+        Ok(Self { http, sites, wake: Default::default(), last: Default::default(), status: Default::default(), trouble: Default::default() })
     }
 
     /// `None` means that the site does not have it. An error means that it is worth asking again later.
-    async fn get(&self, url: Url) -> Result<Option<Vec<u8>>> {
-        for wait in [2, 5, 0] {
-            let mut r = self.http.get(url.clone()).send().await?;
+    async fn get(&self, site: &'static str, url: Url) -> Result<Option<Vec<u8>>> {
+        self.check(site)?;
+        self.note(site, self.fetch(url, if site == LRCLIB { TRIES_FOR_LYRICS } else { TRIES }).await)
+    }
+
+    async fn json(&self, site: &'static str, url: Url) -> Result<Option<Value>> {
+        let Some(b) = self.get(site, url).await? else { return Ok(None) };
+        self.note(site, serde_json::from_slice(&b).map(Some).map_err(|_| "sent an answer that Sonora could not read".into()))
+    }
+
+    /// Fails when the site has been given up for this pass. Lyrics are asked for by listeners, so those always get a try.
+    fn check(&self, site: &'static str) -> Result<(), Failure> {
+        match self.trouble.lock().unwrap().get(site) {
+            Some(t) if t.in_a_row >= GIVE_UP_AFTER && site != LRCLIB => Err(Failure { site, reason: t.reason.clone() }),
+            _ => Ok(()),
+        }
+    }
+
+    /// Remembers how a request went, for the page and for `check`.
+    fn note<T>(&self, site: &'static str, r: Result<T, String>) -> Result<T> {
+        let mut trouble = self.trouble.lock().unwrap();
+        match r {
+            Ok(v) => {
+                if site == LRCLIB {
+                    trouble.remove(site);
+                } else if let Some(t) = trouble.get_mut(site) {
+                    t.in_a_row = 0;
+                }
+                Ok(v)
+            }
+            Err(reason) => {
+                let t = trouble.entry(site).or_insert(Trouble { in_a_row: 0, reason: String::new() });
+                t.in_a_row += 1;
+                t.reason.clone_from(&reason);
+                let f = Failure { site, reason };
+                tracing::warn!("lookup: {f}");
+                Err(f.into())
+            }
+        }
+    }
+
+    async fn fetch(&self, url: Url, tries: u32) -> Result<Option<Vec<u8>>, String> {
+        let mut n = 0;
+        loop {
+            n += 1;
+            let mut r = self.http.get(url.clone()).send().await.map_err(in_words)?;
             match r.status() {
                 StatusCode::NOT_FOUND | StatusCode::BAD_REQUEST => return Ok(None),
-                StatusCode::SERVICE_UNAVAILABLE | StatusCode::TOO_MANY_REQUESTS if wait > 0 => {
-                    tokio::time::sleep(Duration::from_secs(wait)).await;
+                StatusCode::SERVICE_UNAVAILABLE | StatusCode::TOO_MANY_REQUESTS if n < tries => {
+                    let asked = r.headers().get("retry-after").and_then(|v| v.to_str().ok()?.parse().ok()).unwrap_or(0);
+                    let own = self.sites.pause * if n < 6 { 2 } else { 5 };
+                    tokio::time::sleep(own.max(Duration::from_secs(asked.min(30)))).await;
                     continue;
                 }
-                s if !s.is_success() => bail!("{} answered {s}", url.host_str().unwrap_or("the site")),
+                s @ (StatusCode::SERVICE_UNAVAILABLE | StatusCode::TOO_MANY_REQUESTS) => return Err(format!("is overloaded or limits requests (error {})", s.as_u16())),
+                s @ (StatusCode::FORBIDDEN | StatusCode::UNAUTHORIZED) => return Err(format!("refused the request (error {})", s.as_u16())),
+                s if !s.is_success() => return Err(format!("answered with error {}", s.as_u16())),
                 _ => {}
             }
             let mut body = Vec::new();
-            while let Some(part) = r.chunk().await? {
+            while let Some(part) = r.chunk().await.map_err(in_words)? {
                 body.extend_from_slice(&part);
                 if body.len() > MAX_DOWNLOAD {
                     return Ok(None);
@@ -91,20 +177,16 @@ impl Lookup {
             }
             return Ok(Some(body));
         }
-        unreachable!("the last try always returns")
-    }
-
-    async fn json(&self, url: Url) -> Result<Option<Value>> {
-        self.get(url).await?.map(|b| serde_json::from_slice(&b).context("unreadable answer")).transpose()
     }
 
     async fn musicbrainz(&self, path: &str, query: &[(&str, &str)]) -> Result<Option<Value>> {
         let mut last = self.last.lock().await;
+        self.check(MUSICBRAINZ)?;
         if let Some(t) = *last {
             tokio::time::sleep_until(t + self.sites.pause).await;
         }
         let url = Url::parse_with_params(&format!("{}/{path}", self.sites.musicbrainz), query.iter().chain(&[("fmt", "json")]))?;
-        let r = self.json(url).await;
+        let r = self.json(MUSICBRAINZ, url).await;
         *last = Some(Instant::now());
         r
     }
@@ -122,11 +204,33 @@ impl Lookup {
         if !q.starts_with('Q') || !q[1..].bytes().all(|b| b.is_ascii_digit()) {
             return Ok(None);
         }
-        let Some(e) = self.json(Url::parse(&format!("{}/{q}.json", self.sites.wikidata))?).await? else { return Ok(None) };
+        let Some(e) = self.json(WIKIMEDIA, Url::parse(&format!("{}/{q}.json", self.sites.wikidata))?).await? else { return Ok(None) };
         let Some(file) = e["entities"][q]["claims"]["P18"][0]["mainsnak"]["datavalue"]["value"].as_str() else { return Ok(None) };
         let mut url = Url::parse_with_params(&self.sites.commons, [("width", "960")])?;
         url.path_segments_mut().ok().context("address")?.push(file);
-        self.get(url).await
+        self.get(WIKIMEDIA, url).await
+    }
+}
+
+/// Says why a request failed. Reads on from the name of the site.
+fn in_words(e: reqwest::Error) -> String {
+    let (mut all, mut cause) = (String::new(), std::error::Error::source(&e));
+    let mut last = e.to_string();
+    while let Some(c) = cause {
+        last = c.to_string();
+        all = format!("{all}{last}; ");
+        cause = c.source();
+    }
+    if all.contains("certificate") {
+        format!("could not be trusted, because its certificate did not pass the check. A virus scanner or network filter that reads secure traffic can cause this ({last})")
+    } else if all.contains("dns error") {
+        format!("was not found on the network. Check the internet connection, and any ad or DNS blocker ({last})")
+    } else if e.is_timeout() {
+        "did not answer in time".into()
+    } else if e.is_connect() {
+        format!("could not be reached ({last})")
+    } else {
+        format!("broke off the connection ({last})")
     }
 }
 
@@ -206,36 +310,53 @@ pub fn enabled(app: &App) -> bool {
 }
 
 pub fn status(app: &App) -> Status {
-    Status { enabled: enabled(app), ..app.lookup.status.lock().unwrap().clone() }
+    let mut s = app.lookup.status.lock().unwrap().clone();
+    let sites = app.lookup.trouble.lock().unwrap();
+    let lines = sites.iter().map(|(site, t)| format!("{site} {}.", t.reason));
+    s.error = lines.chain((!s.error.is_empty()).then(|| s.error.clone())).collect::<Vec<_>>().join("\n");
+    Status { enabled: enabled(app), ..s }
 }
 
 /// Runs for as long as the server does.
 pub async fn run(app: Arc<App>) {
+    let mut failed = 0;
     loop {
         let mut wait = Duration::from_secs(86_400);
         if enabled(&app) {
-            let error = match pass(&app).await {
-                Ok(()) => String::new(),
-                Err(e) => {
-                    tracing::warn!("lookup paused: {e:#}");
-                    wait = Duration::from_secs(900);
-                    "The music databases could not be reached. Trying again in 15 minutes.".into()
-                }
-            };
+            let stopped = pass(&app).await.err().map(|e| {
+                tracing::warn!("lookup stopped: {e:#}");
+                format!("The lookup stopped because of a problem on this server: {e:#}.\n")
+            });
+            let mut error = String::new();
+            if stopped.is_some() || app.lookup.trouble.lock().unwrap().keys().any(|s| *s != LRCLIB) {
+                let (secs, text) = RETRIES[failed.min(RETRIES.len() - 1)];
+                wait = Duration::from_secs(secs);
+                error = format!("{}Trying again in {text}.", stopped.unwrap_or_default());
+                failed += 1;
+            } else {
+                failed = 0;
+            }
             *app.lookup.status.lock().unwrap() = Status { error, ..Default::default() };
         }
         tokio::select! { _ = app.lookup.wake.notified() => {}, _ = tokio::time::sleep(wait) => {} }
     }
 }
 
+/// Passes over a failed request, which `Lookup::note` has kept for the page. Other errors end the lookup.
+fn skip_failure<T: Default>(r: Result<T>) -> Result<T> {
+    r.or_else(|e| if e.is::<Failure>() { Ok(T::default()) } else { Err(e) })
+}
+
 pub async fn pass(app: &Arc<App>) -> Result<()> {
+    app.lookup.trouble.lock().unwrap().retain(|site, _| *site == LRCLIB);
+    app.lookup.status.lock().unwrap().error.clear();
     apply(app)?;
     let albums: Vec<(String, String)> = {
         let c = app.db.lock();
         c.prepare(
             "SELECT DISTINCT t.album_artist,t.album FROM tracks t JOIN libraries l ON l.id=t.library_id
              WHERE l.kind='music' AND t.missing=0 AND t.album<>'' AND t.album_artist<>'Unknown artist' AND (t.art='' OR t.year=0 OR t.genre='')
-             AND NOT EXISTS(SELECT 1 FROM lookups k WHERE k.kind='album' AND k.artist=t.album_artist AND k.album=t.album AND (k.mbid<>'' OR k.at>?))",
+             AND NOT EXISTS(SELECT 1 FROM lookups k WHERE k.kind='album' AND k.artist=t.album_artist AND k.album=t.album AND k.at<>0 AND (k.mbid<>'' OR k.at>?))",
         )?
         .query_map([now_ms() - RETRY_AFTER_MS], |r| Ok((r.get(0)?, r.get(1)?)))?
         .collect::<rusqlite::Result<_>>()?
@@ -259,7 +380,7 @@ pub async fn pass(app: &Arc<App>) -> Result<()> {
         if !enabled(app) {
             return Ok(());
         }
-        look_up_album(app, artist, album).await?;
+        skip_failure(look_up_album(app, artist, album).await)?;
         left -= 1;
         // Show results as they come, but do not make apps refresh every second.
         if shown.elapsed() > Duration::from_secs(20) {
@@ -274,7 +395,7 @@ pub async fn pass(app: &Arc<App>) -> Result<()> {
         if !enabled(app) {
             break;
         }
-        pictures += look_up_artist(app, artist, album).await? as usize;
+        pictures += skip_failure(look_up_artist(app, artist, album).await)? as usize;
         left -= 1;
         if pictures > 0 && shown.elapsed() > Duration::from_secs(20) {
             announce(app)?;
@@ -292,15 +413,18 @@ fn announce(app: &App) -> Result<()> {
 
 async fn look_up_album(app: &Arc<App>, artist: &str, album: &str) -> Result<String> {
     let found = app.lookup.find_album(artist, album).await?;
-    let mut art = String::new();
+    let (mut art, mut at) = (String::new(), now_ms());
     if let Some(a) = &found {
         let url = Url::parse(&format!("{}/release-group/{}/front-1200", app.lookup.sites.covers, a.mbid))?;
-        art = app.lookup.get(url).await?.map(|b| scan::save_art(app, &b)).unwrap_or_default();
+        match app.lookup.get(COVERS, url).await {
+            Ok(b) => art = b.map(|b| scan::save_art(app, &b)).unwrap_or_default(),
+            Err(_) => at = 0, // keeps the year and genre, and asks for the cover again in the next pass
+        }
     }
     let a = found.unwrap_or(Album { mbid: String::new(), artist_mbid: String::new(), year: 0, genre: String::new() });
     app.db.lock().execute(
         "INSERT OR REPLACE INTO lookups VALUES('album',?,?,?,?,?,?,?,?)",
-        params![artist, album, a.mbid, a.artist_mbid, art, a.year, a.genre, now_ms()],
+        params![artist, album, a.mbid, a.artist_mbid, art, a.year, a.genre, at],
     )?;
     Ok(a.artist_mbid)
 }
@@ -384,7 +508,7 @@ pub async fn lyrics(app: &Arc<App>, id: &str) -> Result<String> {
         &format!("{}/get", app.lookup.sites.lyrics),
         [("track_name", &title), ("artist_name", &artist), ("album_name", &album), ("duration", &secs)],
     )?;
-    let found = app.lookup.json(url).await?.unwrap_or_default();
+    let found = app.lookup.json(LRCLIB, url).await?.unwrap_or_default();
     let text = ["syncedLyrics", "plainLyrics"].iter().filter_map(|k| found[k].as_str()).find(|t| !t.trim().is_empty()).unwrap_or_default().to_owned();
     app.db.lock().execute("INSERT OR REPLACE INTO lyrics VALUES(?,?,?,?)", params![id, mtime, text, now_ms()])?;
     Ok(text)
@@ -452,23 +576,27 @@ mod tests {
         Sites { musicbrainz: at("mb"), covers: at("caa"), wikidata: at("wd"), commons: at("commons"), lyrics: at("lrc"), pause: Duration::from_millis(1) }
     }
 
-    #[tokio::test]
-    async fn gaps_are_filled_and_tags_are_kept() {
+    async fn app_with(sites: Sites, tracks: &[(&str, &str, &str, &str)]) -> (std::path::PathBuf, Arc<App>) {
         let dir = std::env::temp_dir().join(format!("sonora-lookup-{}", crate::random_hex(6)));
         std::fs::create_dir_all(dir.join("art")).unwrap();
-        let (app, _rx) = App::new(dir.clone(), 0, fake_sites().await).unwrap();
-        {
-            let c = app.db.lock();
-            c.execute("INSERT INTO libraries VALUES(1,'Music',?,'music')", [dir.to_string_lossy()]).unwrap();
-            for (id, title, album, genre) in [("t1", "Wire", "Copper", ""), ("t2", "Static", "Copper", "Folk"), ("t3", "Other", "Unheard", "")] {
-                c.execute(
-                    "INSERT INTO tracks VALUES(?1,1,?1,1,1,?2,'Mira Voss',?3,'Mira Voss',1,1,0,?4,40000,'flac',44100,16,2,0,1,NULL,NULL,NULL,'[]','',0,0,1)",
-                    params![id, title, album, genre],
-                )
-                .unwrap();
-            }
+        let (app, _rx) = App::new(dir.clone(), 0, sites).unwrap();
+        let c = app.db.lock();
+        c.execute("INSERT INTO libraries VALUES(1,'Music',?,'music')", [dir.to_string_lossy()]).unwrap();
+        for (id, title, album, genre) in tracks {
+            c.execute(
+                "INSERT INTO tracks VALUES(?1,1,?1,1,1,?2,'Mira Voss',?3,'Mira Voss',1,1,0,?4,40000,'flac',44100,16,2,0,1,NULL,NULL,NULL,'[]','',0,0,1)",
+                params![id, title, album, genre],
+            )
+            .unwrap();
         }
+        drop(c);
         app.db.set_setting("lookup", "1").unwrap();
+        (dir, app)
+    }
+
+    #[tokio::test]
+    async fn gaps_are_filled_and_tags_are_kept() {
+        let (dir, app) = app_with(fake_sites().await, &[("t1", "Wire", "Copper", ""), ("t2", "Static", "Copper", "Folk"), ("t3", "Other", "Unheard", "")]).await;
         pass(&app).await.unwrap();
         let row = |id: &str| app.db.lock().query_row("SELECT art,year,genre FROM tracks WHERE id=?", [id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?, r.get::<_, String>(2)?))).unwrap();
         let (t1, t2) = (row("t1"), row("t2"));
@@ -479,6 +607,55 @@ mod tests {
         assert!(!face.is_empty() && face != t1.0);
         assert_eq!(lyrics(&app, "t1").await.unwrap(), "[00:01.00]la");
         assert_eq!(lyrics(&app, "t2").await.unwrap(), "");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_busy_site_is_asked_again() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static ASKED: AtomicUsize = AtomicUsize::new(0);
+        // Turns away nine of ten requests.
+        let r = Router::new().route("/x", get(|| async { if ASKED.fetch_add(1, Ordering::Relaxed) % 10 == 9 { Ok("ok") } else { Err(Code::SERVICE_UNAVAILABLE) } }));
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = Url::parse(&format!("http://{}/x", l.local_addr().unwrap())).unwrap();
+        tokio::spawn(async move { axum::serve(l, r).await });
+        let lookup = Lookup::new(Sites { pause: Duration::from_millis(1), ..Default::default() }).unwrap();
+        assert_eq!(lookup.get(MUSICBRAINZ, url.clone()).await.unwrap().unwrap(), b"ok");
+        assert_eq!(lookup.get(LRCLIB, url).await.unwrap_err().to_string(), "LRCLIB is overloaded or limits requests (error 503).");
+    }
+
+    #[tokio::test]
+    async fn one_broken_site_does_not_stop_the_rest() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static ASKED: AtomicUsize = AtomicUsize::new(0);
+        let broken = Router::new().route("/release-group/{id}/{size}", get(|| async { ASKED.fetch_add(1, Ordering::Relaxed); Code::FORBIDDEN }));
+        let any = Router::new().route("/release-group", get(|Query(q): Query<HashMap<String, String>>| async move {
+            let title = q["query"].split('"').nth(1).unwrap().to_owned();
+            Json(json!({"release-groups": [group(&title, &title, "Mira Voss", "Album")]}))
+        }));
+        let mut sites = fake_sites().await;
+        for (r, site) in [(broken, &mut sites.covers), (any, &mut sites.musicbrainz)] {
+            let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            *site = format!("http://{}", l.local_addr().unwrap());
+            tokio::spawn(async move { axum::serve(l, r).await });
+        }
+        let lyrics_site = std::mem::replace(&mut sites.lyrics, "http://127.0.0.1:1".into());
+        let good_covers = fake_sites().await.covers;
+        let (dir, mut app) = app_with(sites, &[("t1", "Wire", "A", ""), ("t2", "Wire", "B", ""), ("t3", "Wire", "C", ""), ("t4", "Wire", "D", ""), ("t5", "Wire", "rg", "")]).await;
+        pass(&app).await.unwrap();
+        // Every album got its year, and the broken site was left alone after three tries.
+        let count = |app: &App, what: &str| app.db.lock().query_row(&format!("SELECT COUNT(*) FROM tracks WHERE {what}"), [], |r| r.get::<_, i64>(0)).unwrap();
+        assert_eq!((count(&app, "year=1999"), count(&app, "art<>''"), ASKED.load(Ordering::Relaxed)), (5, 0, 3));
+        assert_eq!(status(&app).error, "The Cover Art Archive refused the request (error 403).");
+        assert!(lyrics(&app, "t1").await.is_err());
+        assert!(status(&app).error.starts_with("LRCLIB could not be reached ("), "{}", status(&app).error);
+        // The next pass asks for the missing covers again.
+        let lookup = &mut Arc::get_mut(&mut app).unwrap().lookup;
+        (lookup.sites.covers, lookup.sites.lyrics) = (good_covers, lyrics_site);
+        pass(&app).await.unwrap();
+        assert_eq!(count(&app, "art<>''"), 1);
+        assert_eq!(lyrics(&app, "t1").await.unwrap(), "[00:01.00]la");
+        assert_eq!(status(&app).error, "");
         std::fs::remove_dir_all(dir).unwrap();
     }
 }
