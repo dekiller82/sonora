@@ -19,6 +19,10 @@ if system == "windows":
     def enter():
         pyautogui.press("enter")
 
+    def tab():
+        pyautogui.press("tab")
+        time.sleep(0.5)
+
     def picture(path):
         pyautogui.screenshot(path)
 
@@ -46,7 +50,7 @@ else:
     def nodes():
         adb("shell", "uiautomator", "dump", "/sdcard/ui.xml")
         for n in xml.fromstring(adb("exec-out", "cat", "/sdcard/ui.xml")).iter("node"):
-            label = " ".join((n.get("content-desc") or n.get("text") or "").split())
+            label = "FIELD" if n.get("class") == "android.widget.EditText" else " ".join((n.get("content-desc") or n.get("text") or "").split())
             if label:
                 yield label, [int(v) for v in re.findall(r"\d+", n.get("bounds"))]
 
@@ -78,26 +82,43 @@ def look(name, wait=2.0):
 
 print("screen", size)
 look("start", 12)
-write(address)
-enter()
-look("server", 4)
+if system == "windows":
+    tab()  # to the server found on this network, or else to the address
+    write(address)
+    enter()
+    look("server", 4)
+    tab()  # to "Use a password instead"
+    enter()
+    time.sleep(2)
+    tab()
+else:
+    press("FIELD")
+    write(address)
+    enter()
+    look("server", 4)
+    press("Use a password instead")
+    time.sleep(2)
+    press("FIELD")
 write("tester")
-enter()
+tab() if system == "windows" else enter()
 write("correct horse")
+look("password", 1)
 enter()
 look("home", 8)
 
 if system == "windows":
-    tap(495, 447)
-    look("playing", 6)
-    tap(250, 295)
+    tap(150, 332)
     look("album", 3)
+    tap(386, 398)
+    look("playing", 6)
 else:
     print([n for n, _ in nodes()])
     press("Ünder (Glass)", last=True)
     look("album", 3)
     print([n for n, _ in nodes()])
     press("Download")
+    press("No")  # looking for new versions, which the app asks after a while
+    time.sleep(1)
     press("Play")
     look("playing", 6)
     print(state())

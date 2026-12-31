@@ -174,9 +174,9 @@ Sonora is in active development and not ready for deployment. Current state:
 
 | | |
 | --- | --- |
-| ✅ **Used for real** | Server and app on Windows. The direct connection between two homes, with FLAC (earlier test builds, not 0.2.0 itself) |
+| ✅ **Used for real** | Server and app on Windows. The direct connection between two homes, with FLAC. The Android app over mobile data (all with test builds) |
 | 🧪 **Tried in tests or simulators** | Server and app on Linux. Android in an emulator. Cast, Sonos, DLNA and AirPlay against stand-ins for speakers |
-| ❔ **Not tried yet** | 0.2.0 on real devices, real speakers, Android Auto, the macOS app, the direct connection on a phone network, updating on Android and macOS |
+| ❔ **Not tried yet** | Real speakers, Android Auto, the macOS app, updating on Android and macOS |
 
 If you try one of these, [tell us how it went](https://github.com/dekiller82/sonora/issues).
 
