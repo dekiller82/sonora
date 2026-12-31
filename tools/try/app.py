@@ -117,6 +117,8 @@ else:
     look("album", 3)
     print([n for n, _ in nodes()])
     press("Download")
+    press("No")  # looking for new versions, which the app asks after a while
+    time.sleep(1)
     press("Play")
     look("playing", 6)
     print(state())
