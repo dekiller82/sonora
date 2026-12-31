@@ -427,11 +427,13 @@ async fn small_size(State(app): S, u: User, Path(id): Path<String>, Query(q): Qu
 
 async fn waveform(State(app): S, u: User, Path(id): Path<String>) -> Res<Response> {
     can_see(&app, &u, &id)?;
+    // Apps replace waveforms that came without this version.
+    let head = [(header::CONTENT_TYPE.as_str(), "application/octet-stream"), ("x-waveform", "2")];
     if podcasts::is_episode(&id) {
-        return Ok(([(header::CONTENT_TYPE, "application/octet-stream")], podcasts::waveform(&app, &id).await?).into_response());
+        return Ok((head, podcasts::waveform(&app, &id).await?).into_response());
     }
     match tokio::task::spawn_blocking(move || scan::waveform(&app, &id)).await? {
-        Ok(p) => Ok(([(header::CONTENT_TYPE, "application/octet-stream")], p).into_response()),
+        Ok(p) => Ok((head, p).into_response()),
         Err(e) => {
             tracing::warn!("waveform: {e:#}");
             Err(ApiError(StatusCode::UNPROCESSABLE_ENTITY, "This file could not be read.".into()))

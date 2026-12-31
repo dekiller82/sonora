@@ -24,8 +24,10 @@ CREATE TABLE IF NOT EXISTS tracks(
 CREATE INDEX IF NOT EXISTS tracks_rev ON tracks(rev);
 CREATE INDEX IF NOT EXISTS tracks_moved ON tracks(library_id, size, mtime) WHERE missing=1;
 CREATE INDEX IF NOT EXISTS tracks_artist ON tracks(album_artist);
-CREATE TABLE IF NOT EXISTS waveforms(
-  track_id TEXT PRIMARY KEY REFERENCES tracks(id) ON DELETE CASCADE, mtime INTEGER NOT NULL, peaks BLOB NOT NULL);
+-- An older way of measuring made almost every song a solid block.
+DROP TABLE IF EXISTS waveforms;
+CREATE TABLE IF NOT EXISTS waves(
+  track_id TEXT PRIMARY KEY REFERENCES tracks(id) ON DELETE CASCADE, mtime INTEGER NOT NULL, wave BLOB NOT NULL);
 CREATE TABLE IF NOT EXISTS likes(
   user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   track_id TEXT NOT NULL REFERENCES tracks(id) ON DELETE CASCADE,

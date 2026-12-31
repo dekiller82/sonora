@@ -466,7 +466,7 @@ impl Sonora {
     pub(crate) async fn episode_waveform(&self, c: &Source) -> Result<Vec<u8>> {
         let mut tries = 0;
         loop {
-            match self.cached(&format!("{}.wave", c.track.id), &c.server, &format!("/tracks/{}/waveform", c.track.id)).await {
+            match self.wave(&c.track.id, c).await {
                 Err(e) if tries < 20 && e.to_string().contains("still arriving") => {
                     tries += 1;
                     tokio::time::sleep(Duration::from_secs(2)).await;

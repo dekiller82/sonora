@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
@@ -196,6 +197,27 @@ class _WaveformSeekBarState extends State<WaveformSeekBar> with SingleTickerProv
   }
 }
 
+/// The average level behind each bar, from 0 to 1, with the tallest bar at full height.
+List<double> waveBars(Uint8List? wave, int n) {
+  final bars = List.filled(n, 0.0);
+  if (wave == null || wave.isEmpty) return bars;
+  var top = 0.0;
+  for (var i = 0; i < n; i++) {
+    final from = i * wave.length ~/ n, to = max(from + 1, (i + 1) * wave.length ~/ n);
+    var sum = 0;
+    for (var k = from; k < to; k++) {
+      sum += wave[k];
+    }
+    top = max(top, bars[i] = sum / (to - from));
+  }
+  if (top > 0) {
+    for (var i = 0; i < n; i++) {
+      bars[i] /= top;
+    }
+  }
+  return bars;
+}
+
 class WaveformPainter extends CustomPainter {
   WaveformPainter({
     required this.wave,
@@ -219,16 +241,9 @@ class WaveformPainter extends CustomPainter {
     if (n < 1) return;
     final done = Path(), rest = Path(), between = Path();
     final h = hover == null ? null : hover! * size.width;
+    final bars = waveBars(wave, n);
     for (var i = 0; i < n; i++) {
-      var peak = 0;
-      final w = wave;
-      if (w != null && w.isNotEmpty) {
-        final from = i * w.length ~/ n, to = ((i + 1) * w.length ~/ n).clamp(from + 1, w.length);
-        for (var k = from; k < to; k++) {
-          if (w[k] > peak) peak = w[k];
-        }
-      }
-      final tall = (barWidth + (size.height - barWidth) * peak / 255 * grow.value).clamp(barWidth, size.height);
+      final tall = (barWidth + (size.height - barWidth) * bars[i] * grow.value).clamp(barWidth, size.height);
       final left = i * step;
       final rect = RRect.fromLTRBR(left, (size.height - tall) / 2, left + barWidth, (size.height + tall) / 2, Radius.circular(barWidth / 2));
       final mid = left + barWidth / 2;
