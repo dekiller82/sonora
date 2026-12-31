@@ -4,7 +4,7 @@
 use crate::discover;
 use crate::server::{self, resolve};
 use anyhow::{Result, anyhow, bail, ensure};
-use sonora_away::{Door, Peer, quinn};
+use sonora_away::{Door, Peer, Spot, quinn};
 use sonora_trust::Pin;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, RwLock};
@@ -30,6 +30,8 @@ struct Inner {
     address: RwLock<String>,
     /// The server's address on the owner's Tailscale network, if they chose that.
     other: RwLock<Option<String>>,
+    /// Where the server said it can be reached from elsewhere.
+    spot: RwLock<Option<Spot>>,
     state: Mutex<State>,
     /// What it is doing now to reach the server, for people. Empty when it does nothing.
     progress: Arc<RwLock<String>>,
@@ -68,6 +70,7 @@ impl Way {
             allowed: allowed.into(),
             address: RwLock::new(address),
             other: Default::default(),
+            spot: Default::default(),
             state: Default::default(),
             progress: Default::default(),
             problem: Default::default(),
@@ -96,6 +99,10 @@ impl Way {
 
     pub fn set_other(&self, address: Option<String>) {
         *self.inner.other.write().unwrap() = address;
+    }
+
+    pub fn set_spot(&self, spot: Option<Spot>) {
+        *self.inner.spot.write().unwrap() = spot;
     }
 
     pub fn allow(&self, on: bool) {
@@ -214,9 +221,10 @@ impl Inner {
             }
             // Also cleared when this is given up halfway.
             let doing = Doing(&self.progress);
+            let known = self.spot.read().unwrap().clone();
             let away = async {
                 match self.door.filter(|_| self.allowed.load(Relaxed)) {
-                    Some(d) => connect(&d, self.pin, |step| *doing.0.write().unwrap() = step.into()).await,
+                    Some(d) => connect(&d, self.pin, known, |step| *doing.0.write().unwrap() = step.into()).await,
                     None => Err(at_home),
                 }
             };
@@ -269,11 +277,11 @@ impl Drop for Doing<'_> {
     }
 }
 
-async fn connect(door: &Door, pin: Pin, step: impl Fn(&str)) -> Result<quinn::Connection> {
+async fn connect(door: &Door, pin: Pin, known: Option<Spot>, step: impl Fn(&str) + Sync) -> Result<quinn::Connection> {
     // Only builds for development can use another network.
     let start: Vec<String> = std::env::var("SONORA_DHT").ok().filter(|_| cfg!(debug_assertions)).into_iter().collect();
     let peer = Peer::new(None, &start)?;
-    let (c, steps) = peer.connect(door, pin, step).await?;
+    let (c, steps) = peer.connect(door, pin, known, step).await?;
     tracing::info!("connected from elsewhere in {:?}", steps.connected);
     Ok(c) // this device leaves the public network here, because only the search needed it
 }

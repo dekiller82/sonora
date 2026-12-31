@@ -8,7 +8,7 @@ use reqwest::{Client, Method, Response};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use sonora_away::Door;
+use sonora_away::{Door, Spot};
 use sonora_trust::{Pin, Seen};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -74,6 +74,9 @@ pub struct UserData {
     /// Another address of the server, on its owner's Tailscale network.
     #[serde(default)]
     pub other: Option<String>,
+    /// Where the server is as seen from elsewhere. Kept in a file of its own.
+    #[serde(default, skip_serializing)]
+    pub spot: Option<Spot>,
     pub progress: Vec<Progress>,
 }
 
@@ -380,6 +383,7 @@ impl Server {
                 let address = load::<Option<String>>(&dir.join("address.json")).unwrap_or_else(|| config.address.clone());
                 let w = Way::new(address, Some(config.id.clone()), http.clone(), pin, Door::parse(&config.door), away && user.away)?;
                 w.set_other(user.other.clone().filter(|a| is_address(a)));
+                w.set_spot(load(&dir.join("spot.json")));
                 Some(w)
             }
             None => None,
@@ -486,9 +490,32 @@ impl Server {
         self.save("user.json", &u);
         if let Some(w) = &self.way {
             w.set_other(u.other.clone().filter(|a| is_address(a)));
+            if let Some(spot) = &u.spot {
+                self.keep_spot(w, spot).await;
+            }
         }
         *self.user.write().unwrap() = u;
         Ok(())
+    }
+
+    /// Remembers where the server is and says so, and then the server needs no note for this device.
+    async fn keep_spot(&self, w: &Way, spot: &Spot) {
+        let file = self.dir.join("spot.json");
+        if load::<Option<Spot>>(&file).as_ref() != Some(spot) {
+            // The server relies on this, so it must survive a power cut.
+            let kept = serde_json::to_vec(spot).map_err(anyhow::Error::from).and_then(|b| {
+                write_atomic(&file, &b)?;
+                Ok(std::fs::OpenOptions::new().write(true).open(&file)?.sync_all()?)
+            });
+            if let Err(e) = kept {
+                return tracing::warn!("cannot save where the server is: {e:#}");
+            }
+        }
+        w.set_spot(Some(spot.clone()));
+        // Without this, the server simply goes on leaving notes.
+        if let Err(e) = self.request(Method::POST, "/me/spot", Some(json!({"id": spot.id()}))).await {
+            tracing::debug!("cannot tell the server what is kept: {e:#}");
+        }
     }
 
     /// Plays are kept on the device until the server has them.
@@ -514,7 +541,7 @@ impl Server {
     /// Plays that the server does not have yet stay, for when the person signs in again.
     pub fn clear(&self) -> bool {
         let mut any = false;
-        for f in ["library.json", "user.json", "heard.json", "podcasts.json"] {
+        for f in ["library.json", "user.json", "heard.json", "podcasts.json", "spot.json"] {
             any |= std::fs::remove_file(self.dir.join(f)).is_ok();
         }
         any |= !self.library.read().unwrap().tracks.is_empty();

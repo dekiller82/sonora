@@ -37,7 +37,7 @@ fn port() -> u16 {
 async fn until(what: &str, mut ok: impl AsyncFnMut() -> bool) {
     let t = Instant::now();
     while !ok().await {
-        assert!(t.elapsed() < Duration::from_secs(45), "timed out waiting for {what}");
+        assert!(t.elapsed() < Duration::from_secs(60), "timed out waiting for {what}");
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
 }
@@ -99,6 +99,18 @@ async fn run() {
     let got = phone.servers()[0].request("GET".parse().unwrap(), &format!("/tracks/{track}/stream"), None).await.unwrap().bytes().await.unwrap();
     assert!(got == std::fs::read(&song).unwrap());
     assert!(phone.servers()[0].is_away() && phone.servers()[0].plain().is_none());
+
+    // The app keeps where the server is, so that it needs no note the next time.
+    let kept = dir.join("phone/servers").join(&phone.servers()[0].config.id).join("spot.json");
+    let read = || serde_json::from_slice::<Value>(&std::fs::read(&kept).unwrap_or_default()).unwrap_or_default()["at"].clone();
+    until("the address to keep", async || read().is_array()).await;
+    let before = read();
+
+    // The server starts again and has another port then, so what the app keeps is wrong.
+    server.0.kill().unwrap();
+    server.0.wait().unwrap();
+    server.0 = start(&dir, port());
+    until("the way back after a restart", async || read() != before && ask(&phone, "GET", "/me", None).await.is_ok()).await;
 
     // From elsewhere a password does nothing, and neither does a token on another device's connection.
     let s = phone.servers()[0].clone();

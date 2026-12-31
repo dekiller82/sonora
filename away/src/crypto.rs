@@ -12,7 +12,7 @@ use std::time::Duration;
 
 const ALPN: &[u8] = b"sonora/1";
 
-fn sha(parts: &[&[u8]]) -> [u8; 32] {
+pub(crate) fn sha(parts: &[&[u8]]) -> [u8; 32] {
     let mut c = digest::Context::new(&digest::SHA256);
     parts.iter().for_each(|p| c.update(p));
     c.finish().as_ref().try_into().expect("32 bytes")
