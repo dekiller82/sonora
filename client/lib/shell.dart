@@ -1,6 +1,8 @@
+import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'layout.dart';
 import 'pages/browse.dart';
 import 'pages/servers.dart';
 import 'pages/stats.dart';
@@ -146,11 +148,27 @@ class _ShellState extends State<Shell> with SingleTickerProviderStateMixin {
           child: Padding(
             padding: const EdgeInsets.symmetric(horizontal: Sizes.gap),
             child: Row(
-              spacing: Sizes.gap,
               children: [
-                if (width >= 900) SizedBox(width: Sizes.sidePanel, child: panel(const LibraryView(compact: true))),
+                if (width >= 900)
+                  ListenableBuilder(
+                    listenable: layout,
+                    builder: (_, _) {
+                      final right = _panel != null && width >= Sizes.rightPanelWidth;
+                      final room = (width - 420 - (right ? Sizes.sidePanel : 0)).clamp(PanelLayout.least, PanelLayout.most);
+                      final now = layout.collapsed ? PanelLayout.rail : layout.library.clamp(PanelLayout.least, room);
+                      return Row(
+                        children: [
+                          SizedBox(width: now, child: panel(LibraryView(compact: true, rail: layout.collapsed))),
+                          ResizeHandle(width: now, onStart: layout.startDrag, onDrag: (w) => layout.drag(w, room), onEnd: layout.save),
+                        ],
+                      );
+                    },
+                  ),
                 Expanded(child: panel(nav)),
-                if (_panel != null && width >= Sizes.rightPanelWidth) SizedBox(width: Sizes.sidePanel, child: panel(SidePanel(_panel!))),
+                if (_panel != null && width >= Sizes.rightPanelWidth) ...[
+                  const SizedBox(width: Sizes.gap),
+                  SizedBox(width: Sizes.sidePanel, child: panel(SidePanel(_panel!))),
+                ],
               ],
             ),
           ),
@@ -227,5 +245,61 @@ class _ShellState extends State<Shell> with SingleTickerProviderStateMixin {
       );
     },
     child: nav,
+  );
+}
+
+/// The gap beside a panel. Dragging it changes the width of the panel at its left.
+class ResizeHandle extends StatefulWidget {
+  const ResizeHandle({super.key, required this.width, required this.onStart, required this.onDrag, required this.onEnd});
+  final double width;
+  final VoidCallback onStart;
+  final ValueChanged<double> onDrag;
+  final VoidCallback onEnd;
+  @override
+  State<ResizeHandle> createState() => _ResizeHandleState();
+}
+
+class _ResizeHandleState extends State<ResizeHandle> {
+  bool _over = false, _held = false;
+
+  /// From the pointer to the width, so that the edge stays under the pointer.
+  double _offset = 0;
+
+  void _end() {
+    setState(() => _held = false);
+    widget.onEnd();
+  }
+
+  @override
+  Widget build(BuildContext context) => MouseRegion(
+    cursor: SystemMouseCursors.resizeColumn,
+    onEnter: (_) => setState(() => _over = true),
+    onExit: (_) => setState(() => _over = false),
+    child: GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      dragStartBehavior: DragStartBehavior.down,
+      onHorizontalDragStart: (d) {
+        widget.onStart();
+        _offset = widget.width - d.globalPosition.dx;
+        setState(() => _held = true);
+      },
+      onHorizontalDragUpdate: (d) => widget.onDrag(d.globalPosition.dx + _offset),
+      onHorizontalDragEnd: (_) => _end(),
+      onHorizontalDragCancel: () {
+        if (_held) _end();
+      },
+      child: SizedBox(
+        width: Sizes.gap,
+        height: double.infinity,
+        child: Center(
+          child: AnimatedOpacity(
+            opacity: _over || _held ? 1 : 0,
+            duration: Motion.hover,
+            curve: Curves.easeOut,
+            child: Container(width: 1, margin: const EdgeInsets.symmetric(vertical: 8), color: _held ? C.text : C.faint),
+          ),
+        ),
+      ),
+    ),
   );
 }

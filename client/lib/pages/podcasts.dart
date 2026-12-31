@@ -13,6 +13,7 @@ import '../state.dart';
 import '../theme.dart';
 import '../widgets/artwork.dart';
 import '../widgets/common.dart';
+import '../widgets/sideways.dart';
 import '../widgets/sort.dart';
 import 'browse.dart';
 import 'collection.dart';
@@ -686,7 +687,8 @@ class _ShowPageState extends State<ShowPage> {
         Row(
           children: [
             Expanded(
-              child: SingleChildScrollView(
+              child: Sideways(builder: (c) => SingleChildScrollView(
+                controller: c,
                 scrollDirection: Axis.horizontal,
                 padding: EdgeInsets.only(left: phone ? 16 : 24, right: 8),
                 child: Row(
@@ -696,7 +698,7 @@ class _ShowPageState extends State<ShowPage> {
                       FilterPill(name, on: _only == o, onTap: () => setState(() => _only = o)),
                   ],
                 ),
-              ),
+              )),
             ),
             IconButton(
               tooltip: 'Search in this podcast',

@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
 
+import '../layout.dart';
 import '../src/rust/api/app.dart' as core;
 import '../src/rust/api/app.dart' show Picture, SongView;
 import '../src/rust/api/podcasts.dart' show EpisodeList;
@@ -10,6 +11,7 @@ import '../state.dart';
 import '../theme.dart';
 import '../widgets/artwork.dart';
 import '../widgets/common.dart';
+import '../widgets/sideways.dart';
 import '../widgets/sort.dart';
 import 'artist.dart';
 import 'collection.dart';
@@ -24,7 +26,8 @@ class FilterRow extends StatelessWidget {
   @override
   Widget build(BuildContext context) => ListenableBuilder(
     listenable: store,
-    builder: (_, _) => SingleChildScrollView(
+    builder: (_, _) => Sideways(builder: (c) => SingleChildScrollView(
+      controller: c,
       scrollDirection: Axis.horizontal,
       padding: padding,
       child: Row(
@@ -45,7 +48,7 @@ class FilterRow extends StatelessWidget {
               ),
         ],
       ),
-    ),
+    )),
   );
 }
 
@@ -80,13 +83,14 @@ class Shelf extends StatelessWidget {
         ShelfTitle(title, onAll: all == null ? null : () => openPage(GridPage(title, all!))),
         SizedBox(
           height: phone ? 200 : 248,
-          child: ListView.separated(
+          child: Sideways(chips: false, builder: (c) => ListView.separated(
+            controller: c,
             scrollDirection: Axis.horizontal,
             padding: EdgeInsets.symmetric(horizontal: phone ? 16 : 12),
             itemCount: cards.length,
             separatorBuilder: (_, _) => SizedBox(width: phone ? 16 : 0),
             itemBuilder: (_, i) => SizedBox(width: phone ? 152 : 196, child: cards[i]),
-          ),
+          )),
         ),
       ],
     );
@@ -441,8 +445,11 @@ List<SortOption<LibrarySort>> _librarySorts(LibraryKind? kind) => [
 
 /// The library list: the left panel on desktop and a tab on phones.
 class LibraryView extends StatefulWidget {
-  const LibraryView({super.key, this.compact = false});
+  const LibraryView({super.key, this.compact = false, this.rail = false});
   final bool compact;
+
+  /// Shows only the covers.
+  final bool rail;
   @override
   State<LibraryView> createState() => _LibraryViewState();
 }
@@ -506,6 +513,18 @@ class _LibraryViewState extends State<LibraryView> {
             if (k == LibraryKind.podcasts) () => _row(null, 'Find podcasts', 'Search or paste a feed address', () => openPage(const PodcastsPage()), Icons.add_rounded),
             if (k == LibraryKind.songs) for (final (i, s) in songs.indexed) () => widget.compact ? _row(s.picture, s.title, s.artist, () => store.playSongs(songs, index: i, from: 'Library'), Icons.music_note_rounded) : SongRow(song: s, onPlay: () => store.playSongs(songs, index: i, from: 'Library')),
           ];
+          final list = Expanded(
+            // A new order starts at the top.
+            child: ListView.builder(key: ValueKey((k, sort, backward)), padding: EdgeInsets.symmetric(horizontal: widget.rail ? 4 : (widget.compact ? 8 : 0)), itemExtent: 64, itemCount: rows.length, itemBuilder: (_, i) => rows[i]()),
+          );
+          if (widget.rail) {
+            return Column(
+              children: [
+                Padding(padding: const EdgeInsets.symmetric(vertical: 12), child: IconButton(tooltip: 'Expand Your Library', onPressed: layout.toggle, icon: const Icon(Icons.library_music_outlined))),
+                list,
+              ],
+            );
+          }
           return Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
@@ -514,6 +533,7 @@ class _LibraryViewState extends State<LibraryView> {
                 child: Row(
                   children: [
                     Expanded(child: Text('Your Library', style: TextStyle(fontSize: widget.compact ? 16 : 24, fontWeight: FontWeight.w700))),
+                    if (widget.compact) IconButton(tooltip: 'Collapse Your Library', onPressed: layout.toggle, icon: const Icon(Icons.keyboard_double_arrow_left_rounded, size: 20)),
                     IconButton(
                       tooltip: 'New playlist',
                       onPressed: () async {
@@ -525,7 +545,8 @@ class _LibraryViewState extends State<LibraryView> {
                   ],
                 ),
               ),
-              SingleChildScrollView(
+              Sideways(builder: (c) => SingleChildScrollView(
+                controller: c,
                 scrollDirection: Axis.horizontal,
                 padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
                 child: Row(
@@ -535,14 +556,13 @@ class _LibraryViewState extends State<LibraryView> {
                       FilterPill(name, on: k == kind, onTap: () => setState(() => _kind = k == kind ? null : kind)),
                   ],
                 ),
-              ),
+              )),
               if (!widget.compact) const FilterRow(padding: EdgeInsets.symmetric(horizontal: 16)),
               Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 8),
                 child: SortButton(options: sorts, value: sort, backward: backward, onChanged: (s, b) => _librarySort.value = (s, b)),
               ),
-              // A new order starts at the top.
-              Expanded(child: ListView.builder(key: ValueKey((k, sort, backward)), padding: EdgeInsets.symmetric(horizontal: widget.compact ? 8 : 0), itemExtent: 64, itemCount: rows.length, itemBuilder: (_, i) => rows[i]())),
+              list,
             ],
           );
         },
@@ -550,7 +570,12 @@ class _LibraryViewState extends State<LibraryView> {
     ),
   );
 
-  Widget _row(Picture? cover, String title, String subtitle, VoidCallback open, IconData icon, {bool round = false}) => InkWell(
+  Widget _row(Picture? cover, String title, String subtitle, VoidCallback open, IconData icon, {bool round = false}) => widget.rail
+      ? Tooltip(
+          message: '$title\n$subtitle',
+          child: InkWell(borderRadius: BorderRadius.circular(6), onTap: open, child: Center(child: Cover(cover, size: 48, round: round, icon: icon))),
+        )
+      : InkWell(
     borderRadius: BorderRadius.circular(6),
     onTap: open,
     child: Padding(
