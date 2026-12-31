@@ -494,8 +494,9 @@ pub fn download(keys: Vec<String>) {
     app().download(&keys);
 }
 
-pub fn remove_downloads(keys: Vec<String>) {
-    app().remove_downloads(&keys);
+/// Returns how many of these songs stay, because a playlist needs them that stays downloaded.
+pub fn remove_downloads(keys: Vec<String>) -> u32 {
+    app().remove_downloads(&keys) as u32
 }
 
 #[frb(sync)]

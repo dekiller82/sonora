@@ -191,7 +191,8 @@ String? songKey({required String trackId}) =>
 Future<void> download({required List<String> keys}) =>
     RustLib.instance.api.crateApiAppDownload(keys: keys);
 
-Future<void> removeDownloads({required List<String> keys}) =>
+/// Returns how many of these songs stay, because a playlist needs them that stays downloaded.
+Future<int> removeDownloads({required List<String> keys}) =>
     RustLib.instance.api.crateApiAppRemoveDownloads(keys: keys);
 
 List<String> downloading() => RustLib.instance.api.crateApiAppDownloading();

@@ -2,6 +2,7 @@
 
 pub mod cache;
 pub mod discover;
+pub mod downloads;
 pub mod dsp;
 pub mod library;
 pub mod mixes;

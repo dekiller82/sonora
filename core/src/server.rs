@@ -477,6 +477,16 @@ impl Server {
         r.send().await.map_err(unreachable)
     }
 
+    /// Asks for a file, or for the rest of it after `from` bytes.
+    pub async fn request_from(&self, path: &str, from: u64) -> Result<Response> {
+        ensure!(self.config.pin.is_some(), SIGN_IN);
+        let mut r = self.http.get(format!("{}/api/v1{path}", self.base())).bearer_auth(&self.config.token);
+        if from > 0 {
+            r = r.header("range", format!("bytes={from}-"));
+        }
+        checked(r.send().await.map_err(unreachable)?).await
+    }
+
     fn save<T: Serialize>(&self, name: &str, value: &T) {
         if let Err(e) = serde_json::to_vec(value).map_err(anyhow::Error::from).and_then(|b| Ok(write_atomic(&self.dir.join(name), &b)?)) {
             tracing::warn!("cannot save {name}: {e}");
