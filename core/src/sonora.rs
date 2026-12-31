@@ -433,6 +433,7 @@ impl Sonora {
 
     /// Tries the servers that are gone again now, for example when the app comes to the front.
     pub fn reconnect(&self) {
+        self.servers().iter().for_each(|s| s.check());
         self.retry.send_modify(|n| *n += 1);
     }
 
@@ -1194,7 +1195,7 @@ async fn link_loop(app: Weak<Sonora>, s: Arc<Server>, devices: Arc<Mutex<Vec<Dev
                 continue;
             }
         }
-        wait = (wait * 2).min(Duration::from_secs(60));
+        wait = (wait * 2).min(Duration::from_secs(30));
     }
 }
 
@@ -1225,6 +1226,7 @@ async fn link(
     if s.config.pin.is_none() {
         bail!(server::SIGN_IN);
     }
+    s.reach().await?;
     let url = format!("{}/api/v1/connect", s.base()).replacen("https", "wss", 1);
     let mut req = url.into_client_request()?;
     req.headers_mut().insert("authorization", format!("Bearer {}", s.config.token).parse()?);

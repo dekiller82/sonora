@@ -4,7 +4,7 @@ use crate::api::hash_token;
 use crate::door::{Guest, Io, Peer};
 use crate::{App, network, now_ms, random_hex};
 use rusqlite::{Connection, OptionalExtension, params};
-use sonora_away::{Door, Guests, Host, Spot, quinn};
+use sonora_away::{Door, Guests, Host, Last, Spot, quinn};
 use std::collections::HashMap;
 use std::io;
 use std::pin::Pin;
@@ -142,8 +142,22 @@ impl Host for Notes<'_> {
         }
     }
 
+    fn keep(&mut self, last: Last) {
+        let kept = serde_json::to_string(&last).map_err(anyhow::Error::from).and_then(|l| self.app.db.set_setting("away_last", &l));
+        if let Err(e) = kept {
+            tracing::warn!("cannot keep where this server is: {e:#}");
+        }
+    }
+
     fn forgot(&mut self, door: Door) {
         self.app.away.know.lock().unwrap().remove(&door);
+    }
+}
+
+/// Ends the connections from elsewhere before the server stops, so that the apps start looking for it at once.
+pub fn close(app: &App) {
+    for (_, c) in app.away.links.lock().unwrap().drain(..) {
+        c.close(0u8.into(), b"the server stops");
     }
 }
 
@@ -174,7 +188,8 @@ pub async fn run(app: Arc<App>, tls: TlsAcceptor, to: mpsc::Sender<(Io, Peer)>) 
 async fn open(app: &Arc<App>, tls: &TlsAcceptor, to: &mpsc::Sender<(Io, Peer)>) -> anyhow::Error {
     // Only builds for development can use another network, so nobody can lead a real server astray.
     let start: Vec<String> = std::env::var("SONORA_DHT").ok().filter(|_| cfg!(debug_assertions)).into_iter().collect();
-    let peer = match sonora_away::Peer::new(Some(&app.identity), &start) {
+    let last = app.db.setting("away_last").and_then(|l| serde_json::from_str(&l).ok());
+    let peer = match sonora_away::Peer::new(Some(&app.identity), &start, last) {
         Ok(p) => p,
         Err(e) => return e,
     };

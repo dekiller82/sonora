@@ -1,6 +1,6 @@
 //! Finds a server with and without notes, over a public network that only exists on this computer.
 
-use sonora_away::{Door, Guests, Host, Peer, Spot};
+use sonora_away::{Door, Guests, Host, Last, Peer, Spot};
 use sonora_trust::{Identity, Pin};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -29,6 +29,7 @@ impl Host for Home {
     fn status(&mut self, _: bool, here: Option<&Spot>) {
         self.seen.lock().unwrap().here = here.cloned();
     }
+    fn keep(&mut self, _: Last) {}
     fn forgot(&mut self, door: Door) {
         let mut s = self.seen.lock().unwrap();
         s.know.remove(&door);
@@ -53,7 +54,7 @@ impl Net {
         let (id, door) = (Identity::new().unwrap(), Door(rand::random()));
         let (knock, seen) = (Arc::new(Mutex::new(Door(rand::random()))), Arc::new(Mutex::new(Seen::default())));
         let net = Self { start: start.clone(), _nodes: nodes, door, pin: id.pin(), knock: knock.clone(), seen: seen.clone() };
-        let server = Peer::new(Some(&id), &start).unwrap();
+        let server = Peer::new(Some(&id), &start, None).unwrap();
         let visits = server.endpoint.clone();
         tokio::spawn(async move {
             while let Some(c) = visits.accept().await {
@@ -76,7 +77,7 @@ impl Net {
     }
 
     async fn connect(&self, known: Option<Spot>, secs: u64) -> Option<anyhow::Result<()>> {
-        let app = Peer::new(None, &self.start).unwrap();
+        let app = Peer::new(None, &self.start, None).unwrap();
         let c = app.connect(&self.door, self.pin, known, |_| {});
         tokio::time::timeout(Duration::from_secs(secs), c).await.ok().map(|r| r.map(drop))
     }

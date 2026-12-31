@@ -15,6 +15,10 @@ The server and the app find each other through the public network that BitTorren
 Each leaves a short encrypted note there with its address. Then both send to each other at the same moment, so that
 both routers let the answers in, and a QUIC connection runs directly between them. No Sonora server or relay sits in the middle.
 
+An app that was connected before dials the last known address at once, and leaves its note directly with the computers that
+the server asks. It searches the network for a new address only when that does not work within three seconds. The server
+keeps its port and those computers when it starts again, so that the last known address usually stays right.
+
 **What others can see.** Computers on that network can see your internet address, and your provider can see that you use
 it. It may look like torrent activity. They cannot read the notes, your music or your sign-in: all of that is encrypted, and
 the app checks the server's key.
@@ -24,9 +28,9 @@ the app checks the server's key.
 - It announces its address only for devices that do not know it: new devices, invitations and recovery codes, and
   everyone after the server restarted or its internet address changed. Each device then remembers the address and says
   so, at home or elsewhere, and the announcement for that device stops.
-- With nothing to announce, it only asks the same 16 computers every three seconds whether an app wants to connect. This
+- With nothing to announce, it only asks the same 16 computers every two seconds whether an app wants to connect. This
   cannot stop: without an open port, the server has to send something to an app first. When some of them disappear, it asks
-  the others for replacements. It searches the whole network only at the start, after an outage, and every six hours.
+  the others for replacements. It searches the whole network only at its first start, after an outage, and every six hours.
 - An open recovery code keeps its announcement going. So does a device with an app from before this change, or one that
   was not used for a week, in case it lost what it remembered.
 
@@ -34,7 +38,7 @@ the app checks the server's key.
 get in. Signing a device out also ends its connection.
 
 **What has been tried.** Two homes, over the real network, with FLAC files playing at once. Normal routers and a phone
-network were also tried with simulated networks. Real phone networks have not been tried yet.
+network were also tried with simulated networks. One phone was tried on mobile data.
 
 **Limits.**
 - It fails when the router at home uses a new outside port for every destination. The app then says so.

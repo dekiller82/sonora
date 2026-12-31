@@ -20,7 +20,8 @@ pub struct Socket {
 }
 
 impl Socket {
-    pub fn bind() -> io::Result<Arc<Self>> {
+    /// Takes `port` when it is free, and another one otherwise.
+    pub fn bind(port: u16) -> io::Result<Arc<Self>> {
         use socket2::{Domain, Protocol, Type};
         let open = |domain, any: SocketAddr| {
             let s = socket2::Socket::new(domain, Type::DGRAM, Some(Protocol::UDP))?;
@@ -32,7 +33,8 @@ impl Socket {
             io::Result::Ok(UdpSocket::from(s))
         };
         // An IPv6 socket carries IPv4 too. Some systems have no IPv6 at all.
-        let raw = open(Domain::IPV6, (Ipv6Addr::UNSPECIFIED, 0).into()).or_else(|_| open(Domain::IPV4, (Ipv4Addr::UNSPECIFIED, 0).into()))?;
+        let either = |port| open(Domain::IPV6, (Ipv6Addr::UNSPECIFIED, port).into()).or_else(|_| open(Domain::IPV4, (Ipv4Addr::UNSPECIFIED, port).into()));
+        let raw = either(port).or_else(|_| either(0))?;
         Self::over(raw)
     }
 

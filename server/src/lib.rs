@@ -210,5 +210,7 @@ async fn serve(args: Options, stop_asked: impl Future<Output = ()>, ready: impl 
     // Apps keep a live link open, so waiting for every connection to end could take forever.
     let _ = tokio::time::timeout(std::time::Duration::from_secs(3), &mut server).await;
     server.abort();
+    away::close(&app);
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await; // until that is sent
     Ok(app.updates.next())
 }

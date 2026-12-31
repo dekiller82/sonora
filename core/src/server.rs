@@ -460,6 +460,21 @@ impl Server {
         }
     }
 
+    /// Waits until there is a way to the server, however long finding it takes.
+    pub async fn reach(&self) -> Result<()> {
+        match &self.way {
+            Some(w) => w.reach().await,
+            None => Ok(()),
+        }
+    }
+
+    /// Finds out whether a connection from elsewhere still works, and ends it otherwise.
+    pub fn check(&self) {
+        if let Some(w) = &self.way {
+            w.check();
+        }
+    }
+
     /// What it is doing while it connects.
     pub fn explain_connecting(&self) -> Option<String> {
         self.way.as_ref().and_then(Way::problem)

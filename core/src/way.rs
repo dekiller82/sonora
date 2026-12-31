@@ -115,6 +115,26 @@ impl Way {
         self.inner.network.send_modify(|n| *n += 1);
     }
 
+    /// Ends a connection from elsewhere that does not answer any more, for example after this device slept. The way is
+    /// free for a new one then, long before the old one is given up.
+    pub fn check(&self) {
+        let me = self.inner.clone();
+        tokio::spawn(async move {
+            let Some(t) = me.state.lock().await.tunnel.clone() else { return };
+            let before = t.stats().udp_rx.datagrams;
+            // The server has to acknowledge even a stream that ends at once.
+            let _ = tokio::time::timeout(Duration::from_secs(1), async { t.open_bi().await?.0.finish().map_err(anyhow::Error::from) }).await;
+            let end = Instant::now() + Duration::from_secs(3);
+            while t.stats().udp_rx.datagrams == before {
+                if Instant::now() > end {
+                    tracing::info!("the connection from elsewhere is dead");
+                    return t.close(0u8.into(), b"no answer");
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        });
+    }
+
     /// What it is doing, or else why the last try from elsewhere failed.
     pub fn problem(&self) -> Option<String> {
         let now = self.inner.progress.read().unwrap().clone();
@@ -127,7 +147,13 @@ impl Way {
 
     /// Waits until there is a way to the server, however long that takes, and says why when there is none.
     pub async fn reach(&self) -> Result<()> {
-        self.inner.enter().await.map(drop)
+        let mut network = self.inner.network.subscribe();
+        loop {
+            tokio::select! {
+                r = self.inner.enter() => return r.map(drop),
+                _ = network.changed() => {} // what it was doing makes no sense on another network
+            }
+        }
     }
 
     pub fn is_away(&self) -> bool {
@@ -199,21 +225,24 @@ impl Inner {
         if s.tunnel.as_ref().is_some_and(|t| t.close_reason().is_some()) {
             s.tunnel = None;
         }
-        let mut at_home = anyhow!(server::UNREACHABLE);
         // While connected from elsewhere, look now and then whether this device came home.
-        if s.tunnel.is_none() || !fresh(s.home_tried, 60) {
-            if fresh(s.home_seen, 30) && let Ok(c) = self.dial().await {
-                return Ok(To::Home(c));
-            }
+        let look = s.tunnel.is_none() || !fresh(s.home_tried, 60);
+        if look && fresh(s.home_seen, 30) && let Ok(c) = self.dial().await {
+            return Ok(To::Home(c));
+        }
+        let address = self.address.read().unwrap().clone();
+        let home = self.is_home(&address);
+        tokio::pin!(home);
+        // On a home network this takes a moment, and elsewhere often until the time is up. So do not wait for that.
+        let mut at_home = None;
+        if look {
             s.home_tried = Some(Instant::now());
-            let address = self.address.read().unwrap().clone();
-            match self.is_home(&address).await {
-                Ok(()) => {
-                    (s.home_seen, s.tunnel, s.failed) = (Some(Instant::now()), None, None);
-                    return Ok(To::Home(self.dial().await?));
-                }
-                Err(e) => (s.home_seen, at_home) = (None, e),
+            at_home = tokio::time::timeout(Duration::from_millis(700), &mut home).await.ok();
+            if let Some(Ok(())) = at_home {
+                (s.home_seen, s.tunnel, s.failed) = (Some(Instant::now()), None, None);
+                return Ok(To::Home(self.dial().await?));
             }
+            s.home_seen = None;
         }
         if s.tunnel.is_none() {
             if let Some((at, why)) = &s.failed && at.elapsed() < Duration::from_secs(5) {
@@ -224,8 +253,8 @@ impl Inner {
             let known = self.spot.read().unwrap().clone();
             let away = async {
                 match self.door.filter(|_| self.allowed.load(Relaxed)) {
-                    Some(d) => connect(&d, self.pin, known, |step| *doing.0.write().unwrap() = step.into()).await,
-                    None => Err(at_home),
+                    Some(d) => connect(&d, self.pin, known, |step| *doing.0.write().unwrap() = step.into()).await.map(Some),
+                    None => Ok(None),
                 }
             };
             let search = self.search();
@@ -234,17 +263,21 @@ impl Inner {
             let (mut searched, mut failed) = (false, None);
             let found = loop {
                 tokio::select! {
+                    r = &mut home, if at_home.is_none() => {
+                        if r.is_ok() { break Ok(None) }
+                        at_home = Some(r);
+                    }
                     home = &mut search, if !searched => {
                         searched = true;
                         if home { break Ok(None) }
                     }
                     r = &mut away, if failed.is_none() => match r {
-                        Ok(c) => break Ok(Some(c)),
-                        Err(e) => failed = Some(e),
+                        Ok(Some(c)) => break Ok(Some(c)),
+                        r => failed = Some(r.err()),
                     },
                 }
-                if searched && let Some(e) = failed.take() {
-                    break Err(e);
+                if searched && let Some(Err(h)) = &at_home && let Some(e) = &mut failed {
+                    break Err(e.take().unwrap_or_else(|| anyhow!("{h:#}")));
                 }
             };
             match found {
@@ -280,7 +313,7 @@ impl Drop for Doing<'_> {
 async fn connect(door: &Door, pin: Pin, known: Option<Spot>, step: impl Fn(&str) + Sync) -> Result<quinn::Connection> {
     // Only builds for development can use another network.
     let start: Vec<String> = std::env::var("SONORA_DHT").ok().filter(|_| cfg!(debug_assertions)).into_iter().collect();
-    let peer = Peer::new(None, &start)?;
+    let peer = Peer::new(None, &start, None)?;
     let (c, steps) = peer.connect(door, pin, known, step).await?;
     tracing::info!("connected from elsewhere in {:?}", steps.connected);
     Ok(c) // this device leaves the public network here, because only the search needed it
@@ -295,7 +328,7 @@ pub async fn watch_network(changed: impl Fn()) {
     };
     let mut last = here();
     loop {
-        tokio::time::sleep(Duration::from_secs(5)).await;
+        tokio::time::sleep(Duration::from_secs(2)).await;
         let now = here();
         if now != last {
             last = now;

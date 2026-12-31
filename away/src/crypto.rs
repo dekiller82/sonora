@@ -4,7 +4,7 @@
 
 use anyhow::{Result, anyhow};
 use mainline::{Id, MutableItem, SigningKey};
-use quinn::{ClientConfig, ServerConfig, TransportConfig};
+use quinn::{ClientConfig, EndpointConfig, ServerConfig, TransportConfig};
 use ring::{aead, digest, rand::SecureRandom};
 use sonora_trust::{Identity, Pin};
 use std::sync::Arc;
@@ -95,6 +95,15 @@ pub(crate) fn server_config(me: &Identity) -> Result<ServerConfig> {
     let mut c = ServerConfig::with_crypto(Arc::new(quic(quinn::crypto::rustls::QuicServerConfig::try_from(tls))?));
     c.transport_config(transport());
     Ok(c)
+}
+
+/// A server that started again does not know its connections any more. This lets it say so, and then the app connects
+/// again at once instead of waiting for answers.
+pub(crate) fn same_after_restart(me: &Identity) -> EndpointConfig {
+    let mut c = EndpointConfig::new(Arc::new(ring::hmac::Key::new(ring::hmac::HMAC_SHA256, &me.secret("stateless reset"))));
+    let ids = u64::from_be_bytes(me.secret("connection ids")[..8].try_into().expect("8 bytes"));
+    c.cid_generator(move || Box::new(quinn_proto::HashedConnectionIdGenerator::from_key(ids)));
+    c
 }
 
 pub(crate) fn client_config(pin: Pin) -> Result<ClientConfig> {
