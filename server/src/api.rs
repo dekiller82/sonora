@@ -457,8 +457,8 @@ async fn small_size(State(app): S, u: User, Path(id): Path<String>, Query(q): Qu
 
 async fn waveform(State(app): S, u: User, Path(id): Path<String>) -> Res<Response> {
     can_see(&app, &u, &id)?;
-    // Apps replace waveforms that came without this version.
-    let head = [(header::CONTENT_TYPE.as_str(), "application/octet-stream"), ("x-waveform", "2")];
+    // Apps replace waveforms of an earlier version.
+    let head = [(header::CONTENT_TYPE.as_str(), "application/octet-stream".to_owned()), ("x-waveform", scan::WAVE_VERSION.to_string())];
     if podcasts::is_episode(&id) {
         return Ok((head, podcasts::waveform(&app, &id).await?).into_response());
     }
