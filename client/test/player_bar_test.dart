@@ -35,4 +35,18 @@ void main() {
     expect(wave.top - t.getRect(find.byType(PlayButton)).bottom, greaterThanOrEqualTo(8));
     expect(wave.bottom, lessThanOrEqualTo(Sizes.playerBar - 6));
   }, semanticsEnabled: false, variant: TargetPlatformVariant.only(TargetPlatform.windows));
+
+  testWidgets('the player bar fits in every desktop window', (t) async {
+    t.view.devicePixelRatio = 1;
+    addTearDown(t.view.reset);
+    addTearDown(() => store.player.value = null);
+    store.player.value = _player;
+    for (var width = Sizes.phoneWidth; width <= 1920; width += 20) {
+      t.view.physicalSize = Size(width, 200);
+      await t.pumpWidget(MaterialApp(theme: sonoraTheme(), home: Scaffold(body: PlayerBar(panel: null, onPanel: (_) {}))));
+      await t.pumpAndSettle();
+      expect(t.takeException(), isNull, reason: '$width');
+      expect(t.getRect(find.byType(Slider)).right, lessThan(width - 15), reason: '$width');
+    }
+  }, semanticsEnabled: false, variant: TargetPlatformVariant.only(TargetPlatform.windows));
 }
