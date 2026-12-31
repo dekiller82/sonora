@@ -27,7 +27,7 @@ fn song(file: &str) -> Arc<Song> {
     let track = Track {
         id: file.into(), library: 1, title: file.into(), artist: "x".into(), album: "x".into(), album_artist: "x".into(), track_no: 1,
         disc_no: 1, year: 0, genre: String::new(), duration_ms: 1000, codec: String::new(), sample_rate: 44100, bit_depth: 16, channels: 2,
-        bitrate: 0, lossless: true, gain: None, album_gain: None, art: String::new(), added: 0, size: 0, ext: String::new(), peak: None, chapters: vec![],
+        bitrate: 0, lossless: true, gain: None, album_gain: None, art: String::new(), added: 0, size: 0, ext: String::new(), peak: None, chapters: vec![], bpm: None, musical_key: String::new(),
     };
     Arc::new(Song { key: file.into(), sources: vec![Source { server: "s".into(), track, audiobook: false }] })
 }

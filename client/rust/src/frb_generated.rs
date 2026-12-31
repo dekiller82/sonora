@@ -40,7 +40,7 @@ flutter_rust_bridge::frb_generated_boilerplate!(
     default_rust_auto_opaque = RustAutoOpaqueMoi,
 );
 pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_VERSION: &str = "2.13.0";
-pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = -1131669677;
+pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = -370032972;
 
 // Section: executor
 
@@ -3269,6 +3269,40 @@ fn wire__crate__api__app__stats_impl(
         },
     )
 }
+fn wire__crate__api__app__tempo_mix_impl(
+    port_: flutter_rust_bridge::for_generated::MessagePort,
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_normal::<flutter_rust_bridge::for_generated::SseCodec, _, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "tempo_mix",
+            port: Some(port_),
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_key = <String>::sse_decode(&mut deserializer);
+            let api_count = <u32>::sse_decode(&mut deserializer);
+            deserializer.end();
+            move |context| {
+                transform_result_sse::<_, ()>((move || {
+                    let output_ok = Ok::<_, ()>(crate::api::app::tempo_mix(api_key, api_count))?;
+                    std::result::Result::Ok(output_ok)
+                })())
+            }
+        },
+    )
+}
 fn wire__crate__api__app__transfer_impl(
     port_: flutter_rust_bridge::for_generated::MessagePort,
     ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
@@ -3752,6 +3786,7 @@ impl SseDecode for crate::api::app::LibraryFilter {
         let mut var_genre = <Option<String>>::sse_decode(deserializer);
         let mut var_audiobooks = <bool>::sse_decode(deserializer);
         let mut var_unavailable = <bool>::sse_decode(deserializer);
+        let mut var_tempo = <Option<crate::api::app::TempoRange>>::sse_decode(deserializer);
         return crate::api::app::LibraryFilter {
             text: var_text,
             servers: var_servers,
@@ -3760,6 +3795,7 @@ impl SseDecode for crate::api::app::LibraryFilter {
             genre: var_genre,
             audiobooks: var_audiobooks,
             unavailable: var_unavailable,
+            tempo: var_tempo,
         };
     }
 }
@@ -4069,6 +4105,17 @@ impl SseDecode for Option<crate::api::app::SongView> {
     }
 }
 
+impl SseDecode for Option<crate::api::app::TempoRange> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        if (<bool>::sse_decode(deserializer)) {
+            return Some(<crate::api::app::TempoRange>::sse_decode(deserializer));
+        } else {
+            return None;
+        }
+    }
+}
+
 impl SseDecode for Option<u32> {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
@@ -4368,6 +4415,8 @@ impl SseDecode for crate::api::app::SongView {
         let mut var_available = <bool>::sse_decode(deserializer);
         let mut var_spoken = <bool>::sse_decode(deserializer);
         let mut var_chapters = <Vec<crate::api::app::ChapterView>>::sse_decode(deserializer);
+        let mut var_bpm = <Option<f64>>::sse_decode(deserializer);
+        let mut var_musicalKey = <Option<String>>::sse_decode(deserializer);
         return crate::api::app::SongView {
             key: var_key,
             title: var_title,
@@ -4393,6 +4442,8 @@ impl SseDecode for crate::api::app::SongView {
             available: var_available,
             spoken: var_spoken,
             chapters: var_chapters,
+            bpm: var_bpm,
+            musical_key: var_musicalKey,
         };
     }
 }
@@ -4443,6 +4494,28 @@ impl SseDecode for crate::api::app::StreamQuality {
         return crate::api::app::StreamQuality {
             home: var_home,
             mobile: var_mobile,
+        };
+    }
+}
+
+impl SseDecode for crate::api::app::TempoRange {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut var_from = <Option<i32>>::sse_decode(deserializer);
+        let mut var_to = <Option<i32>>::sse_decode(deserializer);
+        let mut var_halfDouble = <bool>::sse_decode(deserializer);
+        let mut var_noBpm = <bool>::sse_decode(deserializer);
+        let mut var_keys = <Vec<String>>::sse_decode(deserializer);
+        let mut var_nearKeys = <bool>::sse_decode(deserializer);
+        let mut var_noKey = <bool>::sse_decode(deserializer);
+        return crate::api::app::TempoRange {
+            from: var_from,
+            to: var_to,
+            half_double: var_halfDouble,
+            no_bpm: var_noBpm,
+            keys: var_keys,
+            near_keys: var_nearKeys,
+            no_key: var_noKey,
         };
     }
 }
@@ -4556,9 +4629,10 @@ fn pde_ffi_dispatcher_primary_impl(
         89 => wire__crate__api__app__songs_impl(port, ptr, rust_vec_len, data_len),
         92 => wire__crate__api__app__sound_devices_impl(port, ptr, rust_vec_len, data_len),
         94 => wire__crate__api__app__stats_impl(port, ptr, rust_vec_len, data_len),
-        95 => wire__crate__api__app__transfer_impl(port, ptr, rust_vec_len, data_len),
-        99 => wire__crate__api__app__use_speaker_impl(port, ptr, rust_vec_len, data_len),
-        100 => wire__crate__api__app__waveform_impl(port, ptr, rust_vec_len, data_len),
+        95 => wire__crate__api__app__tempo_mix_impl(port, ptr, rust_vec_len, data_len),
+        96 => wire__crate__api__app__transfer_impl(port, ptr, rust_vec_len, data_len),
+        100 => wire__crate__api__app__use_speaker_impl(port, ptr, rust_vec_len, data_len),
+        101 => wire__crate__api__app__waveform_impl(port, ptr, rust_vec_len, data_len),
         _ => unreachable!(),
     }
 }
@@ -4607,9 +4681,9 @@ fn pde_ffi_dispatcher_sync_impl(
         90 => wire__crate__api__app__sound_impl(ptr, rust_vec_len, data_len),
         91 => wire__crate__api__app__sound_device_impl(ptr, rust_vec_len, data_len),
         93 => wire__crate__api__app__speakers_impl(ptr, rust_vec_len, data_len),
-        96 => wire__crate__api__app__update_checks_impl(ptr, rust_vec_len, data_len),
-        97 => wire__crate__api__app__update_received_impl(ptr, rust_vec_len, data_len),
-        98 => wire__crate__api__app__updates_configured_impl(ptr, rust_vec_len, data_len),
+        97 => wire__crate__api__app__update_checks_impl(ptr, rust_vec_len, data_len),
+        98 => wire__crate__api__app__update_received_impl(ptr, rust_vec_len, data_len),
+        99 => wire__crate__api__app__updates_configured_impl(ptr, rust_vec_len, data_len),
         _ => unreachable!(),
     }
 }
@@ -4839,6 +4913,7 @@ impl flutter_rust_bridge::IntoDart for crate::api::app::LibraryFilter {
             self.genre.into_into_dart().into_dart(),
             self.audiobooks.into_into_dart().into_dart(),
             self.unavailable.into_into_dart().into_dart(),
+            self.tempo.into_into_dart().into_dart(),
         ]
         .into_dart()
     }
@@ -5106,6 +5181,8 @@ impl flutter_rust_bridge::IntoDart for crate::api::app::SongView {
             self.available.into_into_dart().into_dart(),
             self.spoken.into_into_dart().into_dart(),
             self.chapters.into_into_dart().into_dart(),
+            self.bpm.into_into_dart().into_dart(),
+            self.musical_key.into_into_dart().into_dart(),
         ]
         .into_dart()
     }
@@ -5175,6 +5252,29 @@ impl flutter_rust_bridge::IntoIntoDart<crate::api::app::StreamQuality>
     for crate::api::app::StreamQuality
 {
     fn into_into_dart(self) -> crate::api::app::StreamQuality {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for crate::api::app::TempoRange {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        [
+            self.from.into_into_dart().into_dart(),
+            self.to.into_into_dart().into_dart(),
+            self.half_double.into_into_dart().into_dart(),
+            self.no_bpm.into_into_dart().into_dart(),
+            self.keys.into_into_dart().into_dart(),
+            self.near_keys.into_into_dart().into_dart(),
+            self.no_key.into_into_dart().into_dart(),
+        ]
+        .into_dart()
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive for crate::api::app::TempoRange {}
+impl flutter_rust_bridge::IntoIntoDart<crate::api::app::TempoRange>
+    for crate::api::app::TempoRange
+{
+    fn into_into_dart(self) -> crate::api::app::TempoRange {
         self
     }
 }
@@ -5434,6 +5534,7 @@ impl SseEncode for crate::api::app::LibraryFilter {
         <Option<String>>::sse_encode(self.genre, serializer);
         <bool>::sse_encode(self.audiobooks, serializer);
         <bool>::sse_encode(self.unavailable, serializer);
+        <Option<crate::api::app::TempoRange>>::sse_encode(self.tempo, serializer);
     }
 }
 
@@ -5687,6 +5788,16 @@ impl SseEncode for Option<crate::api::app::SongView> {
     }
 }
 
+impl SseEncode for Option<crate::api::app::TempoRange> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <bool>::sse_encode(self.is_some(), serializer);
+        if let Some(value) = self {
+            <crate::api::app::TempoRange>::sse_encode(value, serializer);
+        }
+    }
+}
+
 impl SseEncode for Option<u32> {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
@@ -5905,6 +6016,8 @@ impl SseEncode for crate::api::app::SongView {
         <bool>::sse_encode(self.available, serializer);
         <bool>::sse_encode(self.spoken, serializer);
         <Vec<crate::api::app::ChapterView>>::sse_encode(self.chapters, serializer);
+        <Option<f64>>::sse_encode(self.bpm, serializer);
+        <Option<String>>::sse_encode(self.musical_key, serializer);
     }
 }
 
@@ -5936,6 +6049,19 @@ impl SseEncode for crate::api::app::StreamQuality {
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
         <i32>::sse_encode(self.home, serializer);
         <i32>::sse_encode(self.mobile, serializer);
+    }
+}
+
+impl SseEncode for crate::api::app::TempoRange {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <Option<i32>>::sse_encode(self.from, serializer);
+        <Option<i32>>::sse_encode(self.to, serializer);
+        <bool>::sse_encode(self.half_double, serializer);
+        <bool>::sse_encode(self.no_bpm, serializer);
+        <Vec<String>>::sse_encode(self.keys, serializer);
+        <bool>::sse_encode(self.near_keys, serializer);
+        <bool>::sse_encode(self.no_key, serializer);
     }
 }
 

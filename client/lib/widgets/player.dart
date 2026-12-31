@@ -12,6 +12,7 @@ import 'artwork.dart';
 import 'common.dart';
 import 'lyrics.dart';
 import 'spoken.dart';
+import 'tempo.dart';
 import 'waveform.dart';
 
 void togglePlay() => core.setPlaying(on_: !(store.player.value?.playing ?? false));
@@ -265,6 +266,8 @@ class SongFacts extends StatelessWidget {
           (isEpisode(s) ? 'Podcast' : (s.spoken ? 'Book' : 'Album'), s.album),
           if (s.year > 0) ('Year', '${s.year}'),
           if (s.genre.isNotEmpty) ('Genre', s.genre),
+          if (s.bpm != null) ('BPM', '${s.bpm!.round()}'),
+          if (s.musicalKey case final k?) ('Key', '$k (${keyName(k)})'),
           ('Quality', signalPath(p)),
           (s.servers.length > 1 ? 'Servers' : 'Server', s.servers.map(store.serverName).join(', ')),
         ])

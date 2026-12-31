@@ -70,7 +70,7 @@ class RustLib extends BaseEntrypoint<RustLibApi, RustLibApiImpl, RustLibWire> {
   String get codegenVersion => '2.13.0';
 
   @override
-  int get rustContentHash => -1131669677;
+  int get rustContentHash => -370032972;
 
   static const kDefaultExternalLibraryLoaderConfig =
       ExternalLibraryLoaderConfig(
@@ -329,6 +329,11 @@ abstract class RustLibApi extends BaseApi {
   Future<List<String>> crateApiAppStats({
     required PlatformInt64 from,
     required PlatformInt64 offsetMinutes,
+  });
+
+  Future<List<String>> crateApiAppTempoMix({
+    required String key,
+    required int count,
   });
 
   Future<void> crateApiAppTransfer({required String device});
@@ -2918,6 +2923,38 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   );
 
   @override
+  Future<List<String>> crateApiAppTempoMix({
+    required String key,
+    required int count,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_String(key, serializer);
+          sse_encode_u_32(count, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 95,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_list_String,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiAppTempoMixConstMeta,
+        argValues: [key, count],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiAppTempoMixConstMeta =>
+      const TaskConstMeta(debugName: "tempo_mix", argNames: ["key", "count"]);
+
+  @override
   Future<void> crateApiAppTransfer({required String device}) {
     return handler.executeNormal(
       NormalTask(
@@ -2927,7 +2964,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 95,
+            funcId: 96,
             port: port_,
           );
         },
@@ -2951,7 +2988,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       SyncTask(
         callFfi: () {
           final serializer = SseSerializer(generalizedFrbRustBinding);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 96)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 97)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_opt_box_autoadd_bool,
@@ -2973,7 +3010,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       SyncTask(
         callFfi: () {
           final serializer = SseSerializer(generalizedFrbRustBinding);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 97)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 98)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_i_64,
@@ -2995,7 +3032,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       SyncTask(
         callFfi: () {
           final serializer = SseSerializer(generalizedFrbRustBinding);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 98)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 99)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_bool,
@@ -3022,7 +3059,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 99,
+            funcId: 100,
             port: port_,
           );
         },
@@ -3052,7 +3089,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 100,
+            funcId: 101,
             port: port_,
           );
         },
@@ -3218,6 +3255,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  TempoRange dco_decode_box_autoadd_tempo_range(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return dco_decode_tempo_range(raw);
+  }
+
+  @protected
   int dco_decode_box_autoadd_u_32(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return raw as int;
@@ -3367,8 +3410,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   LibraryFilter dco_decode_library_filter(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 7)
-      throw Exception('unexpected arr length: expect 7 but see ${arr.length}');
+    if (arr.length != 8)
+      throw Exception('unexpected arr length: expect 8 but see ${arr.length}');
     return LibraryFilter(
       text: dco_decode_String(arr[0]),
       servers: dco_decode_list_String(arr[1]),
@@ -3377,6 +3420,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       genre: dco_decode_opt_String(arr[4]),
       audiobooks: dco_decode_bool(arr[5]),
       unavailable: dco_decode_bool(arr[6]),
+      tempo: dco_decode_opt_box_autoadd_tempo_range(arr[7]),
     );
   }
 
@@ -3542,6 +3586,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   SongView? dco_decode_opt_box_autoadd_song_view(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return raw == null ? null : dco_decode_box_autoadd_song_view(raw);
+  }
+
+  @protected
+  TempoRange? dco_decode_opt_box_autoadd_tempo_range(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return raw == null ? null : dco_decode_box_autoadd_tempo_range(raw);
   }
 
   @protected
@@ -3750,8 +3800,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   SongView dco_decode_song_view(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 24)
-      throw Exception('unexpected arr length: expect 24 but see ${arr.length}');
+    if (arr.length != 26)
+      throw Exception('unexpected arr length: expect 26 but see ${arr.length}');
     return SongView(
       key: dco_decode_String(arr[0]),
       title: dco_decode_String(arr[1]),
@@ -3777,6 +3827,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       available: dco_decode_bool(arr[21]),
       spoken: dco_decode_bool(arr[22]),
       chapters: dco_decode_list_chapter_view(arr[23]),
+      bpm: dco_decode_opt_box_autoadd_f_64(arr[24]),
+      musicalKey: dco_decode_opt_String(arr[25]),
     );
   }
 
@@ -3820,6 +3872,23 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     return StreamQuality(
       home: dco_decode_i_32(arr[0]),
       mobile: dco_decode_i_32(arr[1]),
+    );
+  }
+
+  @protected
+  TempoRange dco_decode_tempo_range(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 7)
+      throw Exception('unexpected arr length: expect 7 but see ${arr.length}');
+    return TempoRange(
+      from: dco_decode_opt_box_autoadd_i_32(arr[0]),
+      to: dco_decode_opt_box_autoadd_i_32(arr[1]),
+      halfDouble: dco_decode_bool(arr[2]),
+      noBpm: dco_decode_bool(arr[3]),
+      keys: dco_decode_list_String(arr[4]),
+      nearKeys: dco_decode_bool(arr[5]),
+      noKey: dco_decode_bool(arr[6]),
     );
   }
 
@@ -4022,6 +4091,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  TempoRange sse_decode_box_autoadd_tempo_range(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    return (sse_decode_tempo_range(deserializer));
+  }
+
+  @protected
   int sse_decode_box_autoadd_u_32(SseDeserializer deserializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     return (sse_decode_u_32(deserializer));
@@ -4177,6 +4252,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_genre = sse_decode_opt_String(deserializer);
     var var_audiobooks = sse_decode_bool(deserializer);
     var var_unavailable = sse_decode_bool(deserializer);
+    var var_tempo = sse_decode_opt_box_autoadd_tempo_range(deserializer);
     return LibraryFilter(
       text: var_text,
       servers: var_servers,
@@ -4185,6 +4261,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       genre: var_genre,
       audiobooks: var_audiobooks,
       unavailable: var_unavailable,
+      tempo: var_tempo,
     );
   }
 
@@ -4480,6 +4557,19 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  TempoRange? sse_decode_opt_box_autoadd_tempo_range(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    if (sse_decode_bool(deserializer)) {
+      return (sse_decode_box_autoadd_tempo_range(deserializer));
+    } else {
+      return null;
+    }
+  }
+
+  @protected
   int? sse_decode_opt_box_autoadd_u_32(SseDeserializer deserializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
 
@@ -4760,6 +4850,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_available = sse_decode_bool(deserializer);
     var var_spoken = sse_decode_bool(deserializer);
     var var_chapters = sse_decode_list_chapter_view(deserializer);
+    var var_bpm = sse_decode_opt_box_autoadd_f_64(deserializer);
+    var var_musicalKey = sse_decode_opt_String(deserializer);
     return SongView(
       key: var_key,
       title: var_title,
@@ -4785,6 +4877,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       available: var_available,
       spoken: var_spoken,
       chapters: var_chapters,
+      bpm: var_bpm,
+      musicalKey: var_musicalKey,
     );
   }
 
@@ -4830,6 +4924,27 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_home = sse_decode_i_32(deserializer);
     var var_mobile = sse_decode_i_32(deserializer);
     return StreamQuality(home: var_home, mobile: var_mobile);
+  }
+
+  @protected
+  TempoRange sse_decode_tempo_range(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_from = sse_decode_opt_box_autoadd_i_32(deserializer);
+    var var_to = sse_decode_opt_box_autoadd_i_32(deserializer);
+    var var_halfDouble = sse_decode_bool(deserializer);
+    var var_noBpm = sse_decode_bool(deserializer);
+    var var_keys = sse_decode_list_String(deserializer);
+    var var_nearKeys = sse_decode_bool(deserializer);
+    var var_noKey = sse_decode_bool(deserializer);
+    return TempoRange(
+      from: var_from,
+      to: var_to,
+      halfDouble: var_halfDouble,
+      noBpm: var_noBpm,
+      keys: var_keys,
+      nearKeys: var_nearKeys,
+      noKey: var_noKey,
+    );
   }
 
   @protected
@@ -5078,6 +5193,15 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  void sse_encode_box_autoadd_tempo_range(
+    TempoRange self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_tempo_range(self, serializer);
+  }
+
+  @protected
   void sse_encode_box_autoadd_u_32(int self, SseSerializer serializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     sse_encode_u_32(self, serializer);
@@ -5201,6 +5325,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_opt_String(self.genre, serializer);
     sse_encode_bool(self.audiobooks, serializer);
     sse_encode_bool(self.unavailable, serializer);
+    sse_encode_opt_box_autoadd_tempo_range(self.tempo, serializer);
   }
 
   @protected
@@ -5482,6 +5607,19 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  void sse_encode_opt_box_autoadd_tempo_range(
+    TempoRange? self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    sse_encode_bool(self != null, serializer);
+    if (self != null) {
+      sse_encode_box_autoadd_tempo_range(self, serializer);
+    }
+  }
+
+  @protected
   void sse_encode_opt_box_autoadd_u_32(int? self, SseSerializer serializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
 
@@ -5692,6 +5830,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_bool(self.available, serializer);
     sse_encode_bool(self.spoken, serializer);
     sse_encode_list_chapter_view(self.chapters, serializer);
+    sse_encode_opt_box_autoadd_f_64(self.bpm, serializer);
+    sse_encode_opt_String(self.musicalKey, serializer);
   }
 
   @protected
@@ -5720,6 +5860,18 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     // Codec=Sse (Serialization based), see doc to use other codecs
     sse_encode_i_32(self.home, serializer);
     sse_encode_i_32(self.mobile, serializer);
+  }
+
+  @protected
+  void sse_encode_tempo_range(TempoRange self, SseSerializer serializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_opt_box_autoadd_i_32(self.from, serializer);
+    sse_encode_opt_box_autoadd_i_32(self.to, serializer);
+    sse_encode_bool(self.halfDouble, serializer);
+    sse_encode_bool(self.noBpm, serializer);
+    sse_encode_list_String(self.keys, serializer);
+    sse_encode_bool(self.nearKeys, serializer);
+    sse_encode_bool(self.noKey, serializer);
   }
 
   @protected

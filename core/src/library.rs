@@ -1,5 +1,6 @@
 //! One library made from the libraries of every server.
 
+use crate::tempo;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -35,6 +36,12 @@ pub struct Track {
     pub peak: Option<f64>,
     #[serde(default)]
     pub chapters: Vec<Chapter>,
+    /// Beats per minute as the tag has it. [`Song::bpm`] gives the real tempo.
+    #[serde(default)]
+    pub bpm: Option<f64>,
+    /// In the Camelot notation, such as `8A`, or empty.
+    #[serde(default)]
+    pub musical_key: String,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -74,9 +81,16 @@ impl Song {
     pub fn album_key(&self) -> String {
         album_key(self.track())
     }
+    /// Any copy may have the tag.
+    pub fn bpm(&self) -> Option<f64> {
+        self.sources.iter().find_map(|c| tempo::bpm(&c.track))
+    }
+    pub fn musical_key(&self) -> &str {
+        self.sources.iter().map(|c| &*c.track.musical_key).find(|k| !k.is_empty()).unwrap_or_default()
+    }
 }
 
-fn norm(s: &str) -> String {
+pub(crate) fn norm(s: &str) -> String {
     let s: String = s.to_lowercase().chars().map(|c| if c.is_alphanumeric() { c } else { ' ' }).collect();
     s.split_whitespace().collect::<Vec<_>>().join(" ")
 }
@@ -135,6 +149,46 @@ pub struct Filter {
     pub audiobooks: bool,
     /// Also gives songs that cannot be played now, for playlists that show them greyed out.
     pub unavailable: bool,
+    pub tempo: Option<TempoFilter>,
+}
+
+/// Every part that is set must fit.
+#[derive(Clone, Debug, Default)]
+pub struct TempoFilter {
+    /// Lowest and highest beats per minute.
+    pub bpm: Option<(f64, f64)>,
+    /// Songs at half or double that tempo fit too.
+    pub half_double: bool,
+    /// Only songs without a tempo.
+    pub no_bpm: bool,
+    /// Camelot keys. Empty means all.
+    pub keys: Vec<String>,
+    /// Keys that mix well with those fit too.
+    pub near_keys: bool,
+    /// Only songs without a key.
+    pub no_key: bool,
+}
+
+impl TempoFilter {
+    fn fits(&self, s: &Song) -> bool {
+        let (bpm, key) = (s.bpm(), s.musical_key());
+        let tempo = match self.bpm {
+            _ if self.no_bpm => bpm.is_none(),
+            // Shown as whole numbers, so 173.98 is within 174 to 176. Nobody counts slower than 60 or faster than 200,
+            // so "170 and up" does not find everything from 85.
+            Some((from, to)) => bpm.is_some_and(|b| {
+                let within = |b: f64| (from..=to).contains(&b.round());
+                within(b) || self.half_double && (b <= 100.0 && within(b * 2.0) || b >= 120.0 && within(b / 2.0))
+            }),
+            None => true,
+        };
+        tempo
+            && match &*self.keys {
+                _ if self.no_key => key.is_empty(),
+                [] => true,
+                keys => keys.iter().any(|k| k == key || self.near_keys && tempo::fits(k, key)),
+            }
+    }
 }
 
 /// Whether a copy can be played now. `away` has the servers that cannot be reached.
@@ -179,7 +233,8 @@ pub fn filter(songs: &[Song], f: &Filter, liked: &HashSet<String>, downloaded: &
                     return None;
                 }
             }
-            Some(Song { key: s.key.clone(), sources })
+            let song = Song { key: s.key.clone(), sources };
+            f.tempo.as_ref().is_none_or(|t| t.fits(&song)).then_some(song)
         })
         .collect()
 }
@@ -204,7 +259,7 @@ mod tests {
             track: Track {
                 id: format!("{server}-{title}-{ms}"), library: 1, title: title.into(), artist: "Mira Voss".into(), album: "Copper".into(),
                 album_artist: "Mira Voss".into(), track_no: 1, disc_no: 0, year: 2024, genre: "Electronic".into(), duration_ms: ms,
-                codec: "flac".into(), sample_rate: 44100, bit_depth: bits, channels: 2, bitrate: 0, lossless, gain: None, album_gain: None, peak: None, chapters: vec![],
+                codec: "flac".into(), sample_rate: 44100, bit_depth: bits, channels: 2, bitrate: 0, lossless, gain: None, album_gain: None, peak: None, chapters: vec![], bpm: None, musical_key: String::new(),
                 art: String::new(), added: 0, size: 0, ext: "flac".into(),
             },
         }
@@ -234,6 +289,27 @@ mod tests {
         assert!(filter(&all, &f, &none.0, &none.1, &none.0).is_empty());
         assert_eq!(filter(&all, &Filter { text: "voss wir".into(), ..Default::default() }, &none.0, &none.1, &none.0).len(), 1);
         assert!(filter(&all, &Filter { text: "voss zzz".into(), ..Default::default() }, &none.0, &none.1, &none.0).is_empty());
+    }
+
+    #[test]
+    fn tempo_and_key_filters() {
+        let all = merge([("Slow", Some(87.0), "8A"), ("Fast", Some(173.98), "9A"), ("House", Some(124.0), "3B"), ("Bare", None, "")].map(|(title, bpm, key)| {
+            let mut s = src("a", title, 40000, true, 16);
+            (s.track.bpm, s.track.musical_key) = (bpm, key.into());
+            s
+        }));
+        let none = HashSet::new();
+        let get = |t: TempoFilter| filter(&all, &Filter { tempo: Some(t), ..Default::default() }, &none, &HashSet::new(), &none).iter().map(|s| s.track().title.clone()).collect::<Vec<_>>();
+        let range = TempoFilter { bpm: Some((174.0, 176.0)), ..Default::default() };
+        assert_eq!(get(range.clone()), ["Fast"]);
+        assert_eq!(get(TempoFilter { half_double: true, ..range.clone() }), ["Fast", "Slow"]);
+        assert_eq!(get(TempoFilter { bpm: Some((170.0, f64::MAX)), half_double: true, ..Default::default() }), ["Fast", "Slow"], "not twice 124");
+        let key = TempoFilter { keys: vec!["8A".into()], ..Default::default() };
+        assert_eq!(get(key.clone()), ["Slow"]);
+        assert_eq!(get(TempoFilter { near_keys: true, ..key }), ["Fast", "Slow"]);
+        assert_eq!(get(TempoFilter { no_bpm: true, ..Default::default() }), ["Bare"]);
+        assert_eq!(get(TempoFilter { no_key: true, ..range }), Vec::<String>::new());
+        assert_eq!(get(TempoFilter::default()).len(), 4);
     }
 
     #[test]

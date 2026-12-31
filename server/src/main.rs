@@ -10,6 +10,7 @@ mod network;
 mod podcasts;
 mod scan;
 mod small;
+mod tempo;
 mod update;
 
 use anyhow::{Context, Result};

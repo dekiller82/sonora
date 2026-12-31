@@ -98,6 +98,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   StreamQuality dco_decode_box_autoadd_stream_quality(dynamic raw);
 
   @protected
+  TempoRange dco_decode_box_autoadd_tempo_range(dynamic raw);
+
+  @protected
   int dco_decode_box_autoadd_u_32(dynamic raw);
 
   @protected
@@ -218,6 +221,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   SongView? dco_decode_opt_box_autoadd_song_view(dynamic raw);
 
   @protected
+  TempoRange? dco_decode_opt_box_autoadd_tempo_range(dynamic raw);
+
+  @protected
   int? dco_decode_opt_box_autoadd_u_32(dynamic raw);
 
   @protected
@@ -276,6 +282,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   StreamQuality dco_decode_stream_quality(dynamic raw);
+
+  @protected
+  TempoRange dco_decode_tempo_range(dynamic raw);
 
   @protected
   int dco_decode_u_32(dynamic raw);
@@ -376,6 +385,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   StreamQuality sse_decode_box_autoadd_stream_quality(
     SseDeserializer deserializer,
   );
+
+  @protected
+  TempoRange sse_decode_box_autoadd_tempo_range(SseDeserializer deserializer);
 
   @protected
   int sse_decode_box_autoadd_u_32(SseDeserializer deserializer);
@@ -506,6 +518,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   SongView? sse_decode_opt_box_autoadd_song_view(SseDeserializer deserializer);
 
   @protected
+  TempoRange? sse_decode_opt_box_autoadd_tempo_range(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   int? sse_decode_opt_box_autoadd_u_32(SseDeserializer deserializer);
 
   @protected
@@ -572,6 +589,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   StreamQuality sse_decode_stream_quality(SseDeserializer deserializer);
+
+  @protected
+  TempoRange sse_decode_tempo_range(SseDeserializer deserializer);
 
   @protected
   int sse_decode_u_32(SseDeserializer deserializer);
@@ -690,6 +710,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_box_autoadd_stream_quality(
     StreamQuality self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_tempo_range(
+    TempoRange self,
     SseSerializer serializer,
   );
 
@@ -865,6 +891,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_opt_box_autoadd_tempo_range(
+    TempoRange? self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_opt_box_autoadd_u_32(int? self, SseSerializer serializer);
 
   @protected
@@ -935,6 +967,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_stream_quality(StreamQuality self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_tempo_range(TempoRange self, SseSerializer serializer);
 
   @protected
   void sse_encode_u_32(int self, SseSerializer serializer);

@@ -10,6 +10,7 @@ pub mod podcasts;
 
 pub mod source;
 pub mod speakers;
+pub mod tempo;
 pub mod update;
 mod way;
 

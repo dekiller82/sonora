@@ -3,7 +3,7 @@
 use crate::frb_generated::StreamSink;
 use anyhow::{Result, anyhow};
 use flutter_rust_bridge::frb;
-use sonora_core::library::{Filter, Song, album_key, artist_key};
+use sonora_core::library::{Filter, TempoFilter, Song, album_key, artist_key};
 use sonora_core::dsp::BANDS;
 use sonora_core::player::{Repeat, Sleep, Sound};
 use sonora_core::speakers::{Kind, Need};
@@ -293,6 +293,10 @@ pub struct SongView {
     /// Audiobooks and podcasts, which have speed, chapters and a saved position.
     pub spoken: bool,
     pub chapters: Vec<ChapterView>,
+    /// Beats per minute. Drum and bass that is tagged at half its tempo has the real one here.
+    pub bpm: Option<f64>,
+    /// In the Camelot notation, such as `8A`.
+    pub musical_key: Option<String>,
 }
 
 pub struct ChapterView {
@@ -333,6 +337,8 @@ pub(crate) fn view(s: &Song) -> SongView {
         available: app().is_available(s),
         spoken: s.sources[0].audiobook,
         chapters: t.chapters.iter().map(|c| ChapterView { start_ms: c.start_ms as i32, title: c.title.clone() }).collect(),
+        bpm: s.bpm(),
+        musical_key: Some(s.musical_key().to_owned()).filter(|k| !k.is_empty()),
     }
 }
 
@@ -345,6 +351,24 @@ pub struct LibraryFilter {
     pub audiobooks: bool,
     /// Also gives songs that cannot be played now.
     pub unavailable: bool,
+    pub tempo: Option<TempoRange>,
+}
+
+/// Every part that is set must fit.
+pub struct TempoRange {
+    /// Lowest and highest beats per minute.
+    pub from: Option<i32>,
+    pub to: Option<i32>,
+    /// Songs at half or double that tempo fit too.
+    pub half_double: bool,
+    /// Only songs without a tempo.
+    pub no_bpm: bool,
+    /// Camelot keys. Empty means all.
+    pub keys: Vec<String>,
+    /// Keys that mix well with those fit too.
+    pub near_keys: bool,
+    /// Only songs without a key.
+    pub no_key: bool,
 }
 
 pub fn songs(filter: LibraryFilter) -> Vec<SongView> {
@@ -357,6 +381,14 @@ pub fn songs(filter: LibraryFilter) -> Vec<SongView> {
         genre: filter.genre,
         audiobooks: filter.audiobooks,
         unavailable: filter.unavailable,
+        tempo: filter.tempo.map(|t| TempoFilter {
+            bpm: (t.from.is_some() || t.to.is_some()).then(|| (t.from.map_or(0.0, f64::from), t.to.map_or(f64::MAX, f64::from))),
+            half_double: t.half_double,
+            no_bpm: t.no_bpm,
+            keys: t.keys,
+            near_keys: t.near_keys,
+            no_key: t.no_key,
+        }),
     };
     app().songs(&f).iter().map(view).collect()
 }
@@ -442,6 +474,11 @@ pub async fn mixes() -> Result<Vec<MixView>> {
 /// Keys of songs like the given ones, new each time.
 pub fn similar(keys: Vec<String>, count: u32) -> Vec<String> {
     app().similar(&keys, count as usize)
+}
+
+/// Keys of songs at the tempo of this one and in keys that fit, starting with itself. New each time.
+pub fn tempo_mix(key: String, count: u32) -> Vec<String> {
+    app().tempo_mix(&key, count as usize)
 }
 
 #[frb(sync)]
