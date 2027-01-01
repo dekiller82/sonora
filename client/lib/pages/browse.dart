@@ -437,7 +437,7 @@ class SearchField extends StatelessWidget {
   );
 }
 
-enum LibraryKind { playlists, albums, artists, podcasts, songs }
+enum LibraryKind { playlists, albums, artists, podcasts, audiobooks, songs }
 
 enum LibrarySort { recent, name, creator, bpm, key }
 
@@ -447,7 +447,7 @@ final _librarySort = ValueNotifier((LibrarySort.recent, false));
 List<SortOption<LibrarySort>> _librarySorts(LibraryKind? kind) => [
   SortOption.date(LibrarySort.recent, switch (kind) { LibraryKind.playlists => 'Recently changed', LibraryKind.podcasts => 'Latest episode', _ => 'Recently added' }),
   const SortOption.text(LibrarySort.name, 'Alphabetical'),
-  if (kind != LibraryKind.artists) SortOption.text(LibrarySort.creator, kind == LibraryKind.albums || kind == LibraryKind.songs ? 'Artist' : 'Creator'),
+  if (kind != LibraryKind.artists) SortOption.text(LibrarySort.creator, switch (kind) { LibraryKind.albums || LibraryKind.songs => 'Artist', LibraryKind.audiobooks => 'Author', _ => 'Creator' }),
   if (kind == LibraryKind.songs && store.hasTempo) ...const [SortOption(LibrarySort.bpm, 'BPM', 'Slowest first', 'Fastest first'), SortOption(LibrarySort.key, 'Key', '1A to 12B', '12B to 1A')],
 ];
 
@@ -502,6 +502,9 @@ class _LibraryViewState extends State<LibraryView> {
           final albums = [
             for (final a in store.albums) (a.title, a.artist, a.added, () => _row(a.cover.picture, a.title, '${store.audiobooks ? 'Audiobook' : 'Album'} • ${a.artist}', () => openAlbum(a.key), Icons.album_rounded)),
           ];
+          final books = [
+            for (final a in store.books) (a.title, a.artist, a.added, () => _row(a.cover.picture, a.title, 'Audiobook • ${a.artist}', () => openAlbum(a.key), Icons.menu_book_rounded)),
+          ];
           final artists = [
             for (final a in store.artists)
               (a.name, a.name, a.albums.fold(0, (m, x) => x.added > m ? x.added : m), () => _row(a.picture ?? a.albums.first.cover.picture, a.name, 'Artist', () => openPage(ArtistPage(a.key)), Icons.person_rounded, round: true)),
@@ -515,6 +518,7 @@ class _LibraryViewState extends State<LibraryView> {
             LibraryKind.albums => [albums],
             LibraryKind.artists => [artists],
             LibraryKind.podcasts => [shows],
+            LibraryKind.audiobooks => [books],
             LibraryKind.songs => const <Never>[],
             null => sort == LibrarySort.recent ? [playlists, albums, shows] : [[...playlists, ...albums, ...shows]],
           };
@@ -524,6 +528,8 @@ class _LibraryViewState extends State<LibraryView> {
             if (k == LibraryKind.podcasts || (k == null && podcasts.saved.isNotEmpty))
               () => _row(null, 'Your Episodes', count(podcasts.saved.length, 'saved episode'), () => openPage(const EpisodeListPage(EpisodeList.saved)), Icons.bookmark_rounded),
             for (final g in groups) for (final r in sorted(g, (r) => r.$1, (r) => r.$2, (r) => r.$3)) r.$4,
+            if (k == LibraryKind.audiobooks && books.isEmpty && !widget.rail)
+              () => Center(child: Text(store.booksFiltered ? 'Nothing matches these filters.' : 'There are no audiobooks on your servers yet.', textAlign: TextAlign.center, style: const TextStyle(color: C.dim))),
             if (k == LibraryKind.podcasts) () => _row(null, 'Find podcasts', 'Search or paste a feed address', () => openPage(const PodcastsPage()), Icons.add_rounded),
             if (k == LibraryKind.songs) for (final (i, s) in songs.indexed) () => widget.compact ? _row(s.picture, s.title, showTempo ? tempoAndArtist(s) : s.artist, () => store.playSongs(songs, index: i, from: 'Library'), Icons.music_note_rounded) : SongRow(song: s, showTempo: showTempo, onPlay: () => store.playSongs(songs, index: i, from: 'Library')),
           ];
@@ -566,8 +572,9 @@ class _LibraryViewState extends State<LibraryView> {
                 child: Row(
                   spacing: 8,
                   children: [
-                    for (final (kind, name) in const [(LibraryKind.playlists, 'Playlists'), (LibraryKind.albums, 'Albums'), (LibraryKind.artists, 'Artists'), (LibraryKind.podcasts, 'Podcasts'), (LibraryKind.songs, 'Songs')])
-                      FilterPill(name, on: k == kind, onTap: () => setState(() => _kind = k == kind ? null : kind)),
+                    for (final (kind, name) in const [(LibraryKind.playlists, 'Playlists'), (LibraryKind.albums, 'Albums'), (LibraryKind.artists, 'Artists'), (LibraryKind.podcasts, 'Podcasts'), (LibraryKind.audiobooks, 'Audiobooks'), (LibraryKind.songs, 'Songs')])
+                      // On phones the filters below have one already.
+                      if (widget.compact || kind != LibraryKind.audiobooks) FilterPill(name, on: k == kind, onTap: () => setState(() => _kind = k == kind ? null : kind)),
                   ],
                 ),
               )),

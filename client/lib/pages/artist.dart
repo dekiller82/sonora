@@ -27,7 +27,7 @@ class _ArtistPageState extends State<ArtistPage> {
   Widget build(BuildContext context) => widget.artist.startsWith('show-') ? ShowPage(widget.artist) : ListenableBuilder(
     listenable: store,
     builder: (context, _) {
-      final a = store.artists.where((a) => a.key == widget.artist).firstOrNull;
+      final a = store.artists.followedBy(store.authors).where((a) => a.key == widget.artist).firstOrNull;
       final songs = [for (final x in a?.albums ?? const <Album>[]) ...x.songs];
       final name = a?.name ?? 'Artist';
       final phone = isPhone(context), side = phone ? 16.0 : 24.0;

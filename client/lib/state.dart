@@ -43,6 +43,10 @@ class Store extends ChangeNotifier {
   List<SongView> songs = [];
   List<Album> albums = [];
   List<Artist> artists = [];
+
+  /// Audiobooks and their authors, also while the rest shows music.
+  List<Album> books = [];
+  List<Artist> authors = [];
   List<PlaylistInfo> playlists = [];
   List<MixView> mixes = [];
   DateTime _mixed = DateTime(0);
@@ -147,14 +151,14 @@ class Store extends ChangeNotifier {
     }
   }
 
-  LibraryFilter filter({String text = ''}) => LibraryFilter(
+  LibraryFilter filter({String text = '', bool? books}) => LibraryFilter(
     text: text,
     servers: onServers.toList(),
     losslessOnly: losslessOnly,
     downloadedOnly: downloadedOnly,
-    audiobooks: audiobooks,
+    audiobooks: books ?? audiobooks,
     unavailable: false,
-    tempo: !_byTempo
+    tempo: !tempo.on || (books ?? audiobooks)
         ? null
         : TempoRange(
             from: tempo.from <= TempoFilter.lowest ? null : tempo.from,
@@ -170,7 +174,8 @@ class Store extends ChangeNotifier {
   /// Audiobooks have no tempo.
   bool get _byTempo => tempo.on && !audiobooks;
 
-  bool get filtered => onServers.isNotEmpty || losslessOnly || downloadedOnly || _byTempo;
+  bool get filtered => booksFiltered || _byTempo;
+  bool get booksFiltered => onServers.isNotEmpty || losslessOnly || downloadedOnly;
 
   void setFilter(VoidCallback change) {
     change();
@@ -183,14 +188,25 @@ class Store extends ChangeNotifier {
     // Rows from a playlist or the queue may be hidden by the filter, so keep every song by key.
     final all = await core.songs(filter: _everything(false));
     final list = !filtered && !audiobooks ? [for (final s in all) if (s.available) s] : await core.songs(filter: filter());
-    final books = await core.songs(filter: _everything(true));
+    final allBooks = await core.songs(filter: _everything(true));
+    final bookFiles = audiobooks ? list : (booksFiltered ? await core.songs(filter: filter(books: true)) : [for (final s in allBooks) if (s.available) s]);
     final pictures = await core.artistPictures();
     if (load != _load) return; // a newer reload is running
     songs = list;
     hasTempo = all.any((s) => s.bpm != null || s.musicalKey != null);
-    byKey = {for (final s in all.followedBy(books)) s.key: s};
+    byKey = {for (final s in all.followedBy(allBooks)) s.key: s};
     downloading = core.downloading().toSet();
     downloadsWait = keep.downloadsWait();
+    albums = _albums(songs);
+    artists = _artists(albums, pictures);
+    books = audiobooks ? albums : _albums(bookFiles);
+    authors = audiobooks ? artists : _artists(books, pictures);
+    albumByKey = {for (final a in books.followedBy(albums)) a.key: a};
+    await _reloadUserData();
+    unawaited(_mix());
+  }
+
+  static List<Album> _albums(List<SongView> songs) {
     final groups = <String, List<SongView>>{};
     for (final s in songs) {
       (groups[s.albumKey] ??= []).add(s);
@@ -200,17 +216,15 @@ class Store extends ChangeNotifier {
       return d != 0 ? d : a.trackNo.compareTo(b.trackNo);
     }
 
-    albums = [for (final g in groups.entries) Album(g.key, g.value..sort(order))];
-    albums.sort((a, b) => a.title.toLowerCase().compareTo(b.title.toLowerCase()));
-    albumByKey = {for (final a in albums) a.key: a};
+    return [for (final g in groups.entries) Album(g.key, g.value..sort(order))]..sort((a, b) => a.title.toLowerCase().compareTo(b.title.toLowerCase()));
+  }
+
+  static List<Artist> _artists(List<Album> albums, Map<String, Picture> pictures) {
     final byArtist = <String, List<Album>>{};
     for (final a in albums) {
       (byArtist[a.first.artistKey] ??= []).add(a);
     }
-    artists = [for (final g in byArtist.entries) Artist(g.key, g.value.first.artist, g.value..sort((a, b) => b.year.compareTo(a.year)), pictures[g.key])];
-    artists.sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
-    await _reloadUserData();
-    unawaited(_mix());
+    return [for (final g in byArtist.entries) Artist(g.key, g.value.first.artist, g.value..sort((a, b) => b.year.compareTo(a.year)), pictures[g.key])]..sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
   }
 
   /// Mixes follow what was played, so they are made again now and then.
