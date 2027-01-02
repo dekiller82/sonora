@@ -133,7 +133,7 @@ void main() {
       await t.pumpAndSettle();
       await t.pump(const Duration(milliseconds: 300));
       expect(find.text('2 songs now'), findsOneWidget);
-      await t.enterText(find.widgetWithText(TextField, 'Name'), 'Old jazz');
+      await t.enterText(find.byType(TextField).first, 'Old jazz');
       await t.tap(find.text('Liked').last);
       await t.tap(find.text('Any genre'));
       await t.pumpAndSettle();

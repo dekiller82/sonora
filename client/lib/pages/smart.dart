@@ -158,7 +158,7 @@ class _SmartEditorState extends State<SmartEditor> {
     padding: const EdgeInsets.symmetric(vertical: 6),
     child: Row(
       children: [
-        SizedBox(width: 104, child: Text(label, style: const TextStyle(fontWeight: FontWeight.w600))),
+        SizedBox(width: 88, child: Text(label, style: const TextStyle(fontWeight: FontWeight.w600))),
         Expanded(child: child),
       ],
     ),
@@ -171,32 +171,49 @@ class _SmartEditorState extends State<SmartEditor> {
         controller: c,
         keyboardType: TextInputType.number,
         inputFormatters: [FilteringTextInputFormatter.digitsOnly, LengthLimitingTextInputFormatter(digits)],
-        decoration: InputDecoration(hintText: hint, hintStyle: const TextStyle(color: C.dim), fillColor: C.artwork, isDense: true),
+        decoration: InputDecoration(hintText: hint, hintStyle: const TextStyle(color: C.dim), fillColor: C.artwork, contentPadding: const EdgeInsets.symmetric(horizontal: 8, vertical: 12), isDense: true),
       ),
     ),
   );
 
-  Widget _choose<T>(T value, Map<T, String> options, ValueChanged<T> set) => DropdownButtonHideUnderline(
-    child: DropdownButton<T>(
-      isExpanded: true,
-      value: value,
-      dropdownColor: C.menu,
-      items: [for (final o in options.entries) DropdownMenuItem(value: o.key, child: Text(o.value, overflow: TextOverflow.ellipsis))],
-      onChanged: (v) => set(v as T),
+  /// As wide as the chosen text, with the arrow right behind it, like [SortButton].
+  Widget _choose<T>(T value, Map<T, String> options, ValueChanged<T> set) => LayoutBuilder(
+    builder: (context, box) => Align(
+      alignment: Alignment.centerLeft,
+      widthFactor: 1,
+      heightFactor: 1,
+      child: DropdownButtonHideUnderline(
+        child: DropdownButton<T>(
+          value: value,
+          padding: const EdgeInsets.symmetric(horizontal: 12),
+          borderRadius: BorderRadius.circular(8),
+          menuWidth: 220,
+          dropdownColor: C.menu,
+          icon: const Icon(Icons.expand_more_rounded, size: 20, color: C.text),
+          items: [for (final o in options.entries) DropdownMenuItem(value: o.key, child: Text(o.value, overflow: TextOverflow.ellipsis))],
+          selectedItemBuilder: (_) => [
+            for (final o in options.entries)
+              o.key == value
+                  ? ConstrainedBox(
+                      constraints: BoxConstraints(maxWidth: box.maxWidth - 44),
+                      child: Align(alignment: Alignment.centerLeft, widthFactor: 1, child: Text(o.value, maxLines: 1, overflow: TextOverflow.ellipsis)),
+                    )
+                  : const SizedBox.shrink(),
+          ],
+          onChanged: (v) => set(v as T),
+        ),
+      ),
     ),
   );
 
-  Widget _age(SmartAge? a, String within, String longer, ValueChanged<SmartAge?> set) => Row(
-    children: [
-      Expanded(
-        flex: 3,
-        child: _choose<bool?>(a?.longer, {null: 'Any time', false: within, true: longer}, (v) => _set(() => set(v == null ? null : SmartAge(days: a?.days ?? 90, longer: v)))),
-      ),
-      if (a != null) ...[
-        const SizedBox(width: 12),
-        Expanded(flex: 2, child: _choose(a.days, {..._periods, a.days: _period(a.days)}, (d) => _set(() => set(SmartAge(days: d, longer: a.longer))))),
+  Widget _age(SmartAge? a, String within, String longer, ValueChanged<SmartAge?> set) => Align(
+    alignment: Alignment.centerLeft,
+    child: Wrap(
+      children: [
+        _choose<bool?>(a?.longer, {null: 'Any time', false: within, true: longer}, (v) => _set(() => set(v == null ? null : SmartAge(days: a?.days ?? 90, longer: v)))),
+        if (a != null) _choose(a.days, {..._periods, a.days: _period(a.days)}, (d) => _set(() => set(SmartAge(days: d, longer: a.longer)))),
       ],
-    ],
+    ),
   );
 
   @override
@@ -214,8 +231,13 @@ class _SmartEditorState extends State<SmartEditor> {
           child: SingleChildScrollView(
             child: Column(
               children: [
-                TextField(controller: _name, autofocus: widget.of == null, decoration: const InputDecoration(labelText: 'Name', fillColor: C.artwork)),
-                const SizedBox(height: 8),
+                _row(
+                  'Name',
+                  Semantics(
+                    label: 'Name',
+                    child: TextField(controller: _name, autofocus: widget.of == null, decoration: const InputDecoration(fillColor: C.artwork, contentPadding: EdgeInsets.symmetric(horizontal: 8, vertical: 12), isDense: true)),
+                  ),
+                ),
                 if (widget.of == null && _servers.length > 1) _row('Kept on', _choose(_server, {for (final s in _servers) s: store.serverName(s)}, (s) => setState(() => _server = s))),
                 _row(
                   'Liked',
