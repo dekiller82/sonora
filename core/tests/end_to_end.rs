@@ -680,3 +680,171 @@ async fn guessing_passwords_does_not_keep_others_out() {
     }
     assert!(change("correct horse").await.unwrap_err().to_string().contains("Too many"));
 }
+
+/// A long silent song, because the ones in tests/audio end too soon for this.
+fn silence(path: &Path, seconds: u32) {
+    let (rate, bytes) = (8000u32, 8000 * 2 * seconds);
+    let mut f = b"RIFF".to_vec();
+    f.extend((36 + bytes).to_le_bytes());
+    f.extend(b"WAVEfmt ");
+    f.extend([16u32.to_le_bytes(), 0x0001_0001u32.to_le_bytes(), rate.to_le_bytes(), (rate * 2).to_le_bytes(), 0x0010_0002u32.to_le_bytes()].concat());
+    f.extend(b"data");
+    f.extend(bytes.to_le_bytes());
+    f.resize(44 + bytes as usize, 0);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, f).unwrap();
+}
+
+/// Three people on one server, where one of them may not see every library.
+#[tokio::test(flavor = "multi_thread")]
+async fn people_listen_together() {
+    let h = host("together", &[]).await;
+    silence(&h.music.join("Band/Album/01 First.wav"), 60);
+    silence(&h.music.join("Band/Album/02 Second.wav"), 50);
+    let secret = h.dir.join("secret");
+    silence(&secret.join("Band/Hidden/01 Secret.wav"), 40);
+    let ((eren, d1), (sam, d2), (kim, d3)) = (app("desktop"), app("phone"), app("tablet"));
+    sign_in(&eren, &h.base, "eren", "correct horse").await.unwrap();
+    add_library(&eren, &h).await;
+    let admin = async |method: &str, path: &str, body| eren.servers()[0].request(method.parse().unwrap(), path, body).await.unwrap();
+    admin("POST", "/admin/libraries", Some(json!({"name": "Secret", "kind": "music", "path": secret}))).await;
+    let libs: serde_json::Value = admin("GET", "/admin/libraries", None).await.json().await.unwrap();
+    let open = libs.as_array().unwrap().iter().find(|l| l["name"] == "Music").unwrap()["id"].clone();
+    admin("POST", "/admin/users", Some(json!({"name": "sam", "password": "correct horse", "allLibraries": false, "libraries": [open]}))).await;
+    admin("POST", "/admin/users", Some(json!({"name": "kim", "password": "correct horse", "allLibraries": true}))).await;
+    sign_in(&sam, &h.base, "sam", "correct horse").await.unwrap();
+    sign_in(&kim, &h.base, "kim", "correct horse").await.unwrap();
+    let key = |a: &Sonora, title: &str| a.songs(&Filter::default()).iter().find(|s| s.track().title == title).map(|s| s.key.clone());
+    until("the songs", async || key(&eren, "Secret").is_some() && key(&kim, "Secret").is_some() && key(&sam, "Second").is_some()).await;
+    assert!(key(&sam, "Secret").is_none());
+    for a in [&eren, &sam, &kim] {
+        a.player().set_volume(0.0);
+    }
+    let server = eren.servers()[0].config.id.clone();
+    let title = |a: &Sonora| a.player().state().borrow().current.as_ref().map(|i| i.song.track().title.clone());
+    let playing = |a: &Sonora| a.player().state().borrow().playing;
+    let position = |a: &Sonora| a.player().state().borrow().position_ms;
+    let note = async |a: &Sonora, part: &str| until(part, async || a.take_notes().iter().any(|n| n.contains(part))).await;
+
+    // Nothing works until an administrator turns it on.
+    assert!(eren.together_servers().is_empty() && eren.start_together(&server).is_err());
+    admin("PUT", "/admin/settings", Some(json!({"together": true}))).await;
+    until("the switch", async || [&eren, &sam, &kim].iter().all(|a| a.together_servers().len() == 1)).await;
+
+    // Sam's own music, which has to come back afterwards.
+    let own = [key(&sam, "Second").unwrap(), key(&sam, "First").unwrap()];
+    sam.play(&own, 1, Some(7000));
+    until("sam's music", async || title(&sam).as_deref() == Some("First") && position(&sam) > 7000).await;
+
+    let songs: Vec<_> = ["First", "Second", "Secret"].iter().map(|t| key(&eren, t).unwrap()).collect();
+    eren.start(&songs, 0, Some(20_000));
+    eren.start_together(&server).unwrap();
+    until("the session", async || eren.together().is_some()).await;
+    eren.invite_person("nobody").unwrap();
+    note(&eren, "cannot be invited").await;
+    eren.invite_person("SAM").unwrap();
+    until("the invitation", async || sam.invitations().len() == 1).await;
+    assert_eq!(sam.invitations()[0].from, "eren");
+    assert_eq!(eren.together().unwrap().people.iter().map(|p| (p.name.as_str(), p.joined)).collect::<Vec<_>>(), [("sam", false)]);
+    // Nothing happens before an answer, and others learn nothing.
+    assert!(sam.together().is_none() && position(&sam) < 20_000);
+    assert!(kim.invitations().is_empty() && kim.together().is_none());
+
+    sam.accept(&sam.invitations()[0]).unwrap();
+    let together = async |a: &Sonora, what: &str| {
+        let mut steady = 0;
+        until(what, async || {
+            let ok = title(a) == title(&eren) && playing(a) == playing(&eren) && (position(a) - position(&eren)).abs() < 1000;
+            steady = if ok { steady + 1 } else { 0 };
+            steady > 30
+        }).await;
+    };
+    together(&sam, "sam to hear the same").await;
+    assert!(sam.invitations().is_empty() && eren.together().unwrap().people[0].joined && !sam.together().unwrap().hosting);
+
+    // Every change of the host arrives.
+    eren.press(json!({"action": "seek", "positionMs": 5000}));
+    together(&sam, "the jump").await;
+    assert!(position(&sam) < 15_000);
+    eren.press(json!({"action": "pause"}));
+    together(&sam, "the pause").await;
+    eren.press(json!({"action": "next"}));
+    eren.press(json!({"action": "resume"}));
+    until("the next song", async || title(&eren).as_deref() == Some("Second")).await;
+    together(&sam, "the next song at sam's").await;
+
+    // A guest decides nothing but the own sound.
+    sam.press(json!({"action": "next"}));
+    note(&sam, "eren chooses the music").await;
+    sam.start(&own, 0, None);
+    note(&sam, "eren chooses the music").await;
+    assert!(sam.start_together(&server).is_err() && sam.invite_person("kim").is_ok());
+    note(&sam, "Only the host").await;
+    sam.press(json!({"action": "volume", "volume": 0.1}));
+    sam.press(json!({"action": "pause"}));
+    until("sam's silence", async || !playing(&sam) && sam.together().unwrap().held).await;
+    tokio::time::sleep(Duration::from_millis(700)).await;
+    assert!(playing(&eren) && !playing(&sam) && eren.player().state().borrow().volume == 0.0);
+    sam.press(json!({"action": "resume"}));
+    together(&sam, "sam again").await;
+
+    // Messages past the app reach nobody else either. Only the host's connection counts.
+    sam.servers()[0].request("PUT".parse().unwrap(), "/admin/settings", Some(json!({"together": false}))).await.unwrap_err();
+
+    // Kim does not want to be invited, and then does.
+    kim.welcome_invitations(&server, false).await.unwrap();
+    eren.invite_person("kim").unwrap();
+    note(&eren, "cannot be invited").await;
+    kim.welcome_invitations(&server, true).await.unwrap();
+    eren.invite_person("kim").unwrap();
+    until("kim's invitation", async || kim.invitations().len() == 1).await;
+    kim.decline(&kim.invitations()[0]).unwrap();
+    note(&eren, "kim declined").await;
+    assert!(kim.invitations().is_empty() && eren.together().unwrap().people.len() == 1);
+
+    // Sam has no access to this one, learns nothing about it, and hears the next.
+    eren.press(json!({"action": "next"}));
+    until("the hidden song", async || sam.together().unwrap().waiting.contains("do not have access") && title(&sam).is_none()).await;
+    assert!(!sam.together().unwrap().waiting.contains("Secret"));
+    eren.press(json!({"action": "previous"}));
+    eren.press(json!({"action": "previous"}));
+    together(&sam, "a song for both").await;
+
+    // Leaving brings back what sam had, paused.
+    sam.stop_together();
+    until("sam's own queue", async || sam.player().queue().iter().map(|i| i.song.key.clone()).collect::<Vec<_>>() == own && title(&sam).as_deref() == Some("First") && !playing(&sam)).await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert!(!playing(&sam) && (7000..20_000).contains(&position(&sam)) && playing(&eren), "{:?} {:?}", sam.player().state().borrow().clone(), eren.player().state().borrow().clone());
+    until("eren to see it", async || eren.together().unwrap().people.is_empty()).await;
+
+    // A short drop ends nothing. A host who stays away does.
+    eren.invite_person("sam").unwrap();
+    until("another invitation", async || sam.invitations().len() == 1).await;
+    // It is for sam only.
+    kim.accept(&sam.invitations()[0]).unwrap();
+    note(&kim, "").await;
+    assert!(kim.together().is_none() && kim.player().queue().is_empty());
+    sam.accept(&sam.invitations()[0]).unwrap();
+    together(&sam, "sam once more").await;
+
+    // An administrator turns it off, and that ends every session at once.
+    eren.servers()[0].request("PUT".parse().unwrap(), "/admin/settings", Some(json!({"together": false}))).await.unwrap();
+    until("the end for both", async || sam.together().is_none() && eren.together().is_none() && sam.together_servers().is_empty()).await;
+    assert!(playing(&eren) && !playing(&sam));
+    eren.servers()[0].request("PUT".parse().unwrap(), "/admin/settings", Some(json!({"together": true}))).await.unwrap();
+    until("the switch again", async || [&eren, &sam].iter().all(|a| a.together_servers().len() == 1)).await;
+    eren.start_together(&server).unwrap();
+    until("a new session", async || eren.together().is_some()).await;
+    eren.invite_person("sam").unwrap();
+    until("the last invitation", async || sam.invitations().len() == 1).await;
+    sam.accept(&sam.invitations()[0]).unwrap();
+    together(&sam, "sam in the new session").await;
+    drop(eren);
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    assert!(sam.together().is_some());
+    note(&sam, "eren lost the connection").await;
+    until("sam's own queue again", async || sam.together().is_none() && !playing(&sam) && sam.player().queue().len() == 2).await;
+    for d in [d1, d2, d3] {
+        let _ = std::fs::remove_dir_all(d);
+    }
+}

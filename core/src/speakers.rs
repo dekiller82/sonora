@@ -3,7 +3,7 @@
 use crate::player::{Item, Remote, RemoteEvent, RemoteState, RemoteStatus};
 use crate::source::HttpSource;
 use crate::{Event, Sonora};
-use anyhow::{Result, anyhow};
+use anyhow::{Result, anyhow, ensure};
 use reqwest::Method;
 use sonora_media::source::MediaSource;
 use sonora_speakers::{Audio, Cover, Event as Happened, Media, OpenMedia, Session, Speaker, Speakers, Status};
@@ -203,6 +203,7 @@ impl Sonora {
 
     /// Moves playback to a speaker.
     pub async fn use_speaker(self: &Arc<Self>, id: &str, password: Option<&str>) -> Result<()> {
+        ensure!(self.together().is_none(), "Listening together works only on the device itself. Stop it first.");
         let home = self.home.found.get().ok_or_else(|| anyhow!("This speaker is no longer on the network."))?;
         let (session, events) = home.connect(id, password).await?;
         let number = rand::random();

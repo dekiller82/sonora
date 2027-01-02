@@ -1,4 +1,4 @@
-use crate::{App, away, backup, db::next_rev, door, hub::Device, lookup, now_ms, invite, network, podcasts, random_hex, scan, small, update};
+use crate::{App, away, backup, db::next_rev, door, hub::Device, lookup, now_ms, invite, network, podcasts, random_hex, scan, small, together, update};
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{ConnectInfo, DefaultBodyLimit, FromRequestParts, Path, Query, Request, State};
 use axum::http::{HeaderMap, StatusCode, header, request::Parts};
@@ -86,6 +86,7 @@ pub fn router(app: Arc<App>) -> Router {
         .merge(podcasts::routes())
         .merge(backup::routes())
         .merge(crate::unused::routes())
+        .merge(together::routes())
         .layer(CompressionLayer::new().compress_when(
             // Sound is compressed already, and apps need to know the size of what they download.
             DefaultPredicate::new().and(NotForContentType::const_new("audio/")).and(NotForContentType::const_new("video/")).and(NotForContentType::const_new(backup::MIME)),
@@ -305,7 +306,7 @@ async fn change_password(State(app): S, u: User, Json(b): Json<NewPassword>) -> 
 // ---- Library ----
 
 /// SQL condition for the libraries a user may see. `?1` is the user id.
-const VISIBLE: &str = "(t.library_id IN (SELECT id FROM libraries WHERE (SELECT all_libraries FROM users WHERE id=?1)=1)
+pub const VISIBLE: &str = "(t.library_id IN (SELECT id FROM libraries WHERE (SELECT all_libraries FROM users WHERE id=?1)=1)
   OR t.library_id IN (SELECT library_id FROM library_access WHERE user_id=?1))";
 
 fn can_see(app: &App, u: &User, track: &str) -> Res<()> {
@@ -563,6 +564,7 @@ async fn unlike(State(app): S, u: User, Path(id): Path<String>) -> Res<StatusCod
 /// Likes, playlists and listening positions in one request, so an app can start quickly.
 async fn user_data(State(app): S, u: User) -> Res {
     let (away, spot, other) = (away::on(&app), away::here(&app), away::tailscale(&app));
+    let together = together::on(&app);
     let c = app.db.lock();
     // Only for apps. A browser has no use for it.
     let spot = spot.filter(|_| c.query_row("SELECT 1 FROM doors WHERE token_hash=?", [&u.token_hash], |_| Ok(())).is_ok());
@@ -593,7 +595,7 @@ async fn user_data(State(app): S, u: User) -> Res {
         playlists.push(json!({"id": id, "name": r.get::<_, String>(1)?, "sharing": r.get::<_, i64>(2)?, "updated": r.get::<_, i64>(3)?,
             "mine": r.get::<_, bool>(4)?, "owner": r.get::<_, String>(5)?, "tracks": tracks, "items": items}));
     }
-    Ok(Json(json!({"mixedPlaylists": true, "saveFiles": may_save(&c, u.id)?, "away": away, "spot": spot, "other": other, "likes": likes, "playlists": playlists, "progress": progress})))
+    Ok(Json(json!({"mixedPlaylists": true, "together": together::for_user(&c, together, u.id)?, "saveFiles": may_save(&c, u.id)?, "away": away, "spot": spot, "other": other, "likes": likes, "playlists": playlists, "progress": progress})))
 }
 
 #[derive(Deserialize)]
@@ -843,6 +845,7 @@ enum FromDevice {
     Hello { device: Device },
     State { state: Value },
     Command { to: String, command: Value },
+    Together { ask: Value },
 }
 
 async fn connect(State(app): S, u: User, ws: WebSocketUpgrade) -> Response {
@@ -852,16 +855,21 @@ async fn connect(State(app): S, u: User, ws: WebSocketUpgrade) -> Response {
 async fn device_link(app: Arc<App>, u: User, mut ws: WebSocket) {
     let (tx, mut rx) = tokio::sync::mpsc::channel(32);
     let mut tx = Some(tx);
-    let mut key = None;
+    let (mut key, mut its) = (None, String::new());
     let mut ping = tokio::time::interval(std::time::Duration::from_secs(25));
     let mut alive = true;
     loop {
         tokio::select! {
             m = ws.recv() => match m {
                 Some(Ok(Message::Text(t))) => match (serde_json::from_str(&t), key) {
-                    (Ok(FromDevice::Hello { device }), None) => key = tx.take().map(|tx| app.hub.join(u.id, device, tx)),
+                    (Ok(FromDevice::Hello { device }), None) => {
+                        its = device.id.clone();
+                        key = tx.take().map(|tx| app.hub.join(u.id, device, tx));
+                        key.into_iter().for_each(|k| together::came(&app, k));
+                    }
                     (Ok(FromDevice::State { state }), Some(k)) => app.hub.set_state(k, state),
                     (Ok(FromDevice::Command { to, command }), Some(k)) => app.hub.command(k, &to, command),
+                    (Ok(FromDevice::Together { ask }), Some(k)) => together::ask(&app, k, ask),
                     _ => break,
                 },
                 Some(Ok(Message::Close(_)) | Err(_)) | None => break,
@@ -880,6 +888,7 @@ async fn device_link(app: Arc<App>, u: User, mut ws: WebSocket) {
     }
     if let Some(k) = key {
         app.hub.leave(k);
+        together::left(&app, u.id, &its);
     }
 }
 
@@ -898,7 +907,7 @@ async fn admin_status(State(app): S, _a: Admin) -> Res {
         "name": server_name(&app), "version": env!("CARGO_PKG_VERSION"),
         "tracks": tracks, "durationMs": ms, "bytes": bytes, "devices": app.hub.online(), "scan": scan, "network": network::status(&app),
         "lookup": lookup::status(&app),
-        "ask": ask,
+        "ask": ask, "together": together::on(&app),
         "away": {"choice": away::choice(&app), "ready": app.away.ready.load(std::sync::atomic::Ordering::Relaxed)},
     })))
 }
@@ -908,6 +917,7 @@ struct Settings {
     name: Option<String>,
     lookup: Option<bool>,
     away: Option<String>,
+    together: Option<bool>,
 }
 
 async fn admin_settings(State(app): S, _a: Admin, Json(b): Json<Settings>) -> Res<StatusCode> {
@@ -925,6 +935,9 @@ async fn admin_settings(State(app): S, _a: Admin, Json(b): Json<Settings>) -> Re
         app.hub.library_changed(); // apps read there whether they may look for this server
         app.away.changed.notify_waiters();
         app.away.changed.notify_one();
+    }
+    if let Some(on) = b.together {
+        together::turn(&app, on)?;
     }
     if let Some(on) = b.lookup {
         app.db.set_setting("lookup", if on { "1" } else { "0" })?;

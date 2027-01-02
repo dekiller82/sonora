@@ -85,7 +85,7 @@ function signIn(info) {
 async function signOut() { try { await api("POST", "/logout") } catch {} delete localStorage.token; token = null; start(); }
 
 function dashboard() {
-  const title = el("h1"), stats = el("div", {class: "stats"}), backup = el("div"), apps = el("div", {style: "margin-top: 16px"}), scan = el("div"), libs = el("div"), users = el("div"), pods = el("div"), lookup = el("div"), update = el("div"), away = el("div"), unused = el("div");
+  const title = el("h1"), stats = el("div", {class: "stats"}), backup = el("div"), apps = el("div", {style: "margin-top: 16px"}), scan = el("div"), libs = el("div"), users = el("div"), pods = el("div"), lookup = el("div"), update = el("div"), away = el("div"), together = el("div"), unused = el("div");
   app.replaceChildren(
     el("header", {}, title, el("button", {class: "quiet", onclick: rename}, "Rename"), el("button", {class: "quiet", onclick: signOut}, "Sign out")),
     el("section", {}, stats, apps),
@@ -96,9 +96,10 @@ function dashboard() {
     el("section", {}, el("h2", {}, "Unused devices"), unused),
     el("section", {}, el("h2", {}, "Artwork, details and lyrics"), el("p", {}, "Finds missing covers, artist pictures, years, genres and lyrics at MusicBrainz, the Cover Art Archive, Wikimedia and LRCLIB. They receive the names of your albums, artists and songs. Your files are never changed."), lookup),
     el("section", {}, el("h2", {}, "Podcasts"), el("p", {}, "People follow podcasts in the Sonora app. This server checks the feeds and keeps each episode for a while after it was last played."), pods),
+    el("section", {}, el("h2", {}, "Listening together"), el("p", {}, "People with an account on this server can invite each other by name and hear the same song at the same time, each on their own device. Nobody else sees who listens with whom. Everyone still hears only what you gave them access to."), together),
     el("section", {}, el("h2", {}, "Updates"), update),
     el("section", {}, el("h2", {}, "Backup"), el("p", {}, "One encrypted file with the settings, users, sign-ins, playlists, likes, history and the key of this server. Music files are not included."), backup));
-  let updating = "", lastUpdate = "", known = [], last = "", lastApps = "", asked = false, lastLookup = "", lastAway = "";
+  let updating = "", lastUpdate = "", known = [], last = "", lastApps = "", asked = false, lastLookup = "", lastTogether = null, lastAway = "";
   async function rename() { open("Rename server", () => form("Save", [field("Server name", "name", {value: title.textContent})], async v => { await api("PUT", "/admin/settings", v); dlg.close(); status(); })); }
   async function status() {
     const s = await api("GET", "/admin/status"); title.textContent = s.name;
@@ -116,6 +117,10 @@ function dashboard() {
         el("label", {class: "check"}, el("input", {type: "checkbox", checked: s.lookup.enabled, onchange: async e => { try { await api("PUT", "/admin/settings", {lookup: e.target.checked}) } catch (x) { alertText(x.message) } lastLookup = ""; status(); }}), "Look up what is missing"),
         s.lookup.enabled && s.lookup.left > 0 && el("p", {}, `${s.lookup.left.toLocaleString()} albums and artists left`),
         ...(s.lookup.enabled && s.lookup.error ? s.lookup.error.split("\n").map(e => el("p", {class: "err"}, e)) : [])].filter(Boolean));
+    }
+    if (s.together !== lastTogether) {
+      lastTogether = s.together;
+      together.replaceChildren(el("label", {class: "check"}, el("input", {type: "checkbox", checked: s.together, onchange: async e => { try { await api("PUT", "/admin/settings", {together: e.target.checked}) } catch (x) { alertText(x.message) } lastTogether = null; status(); }}), "Allow listening together"));
     }
     const w = JSON.stringify([s.away, s.network.tailscale]);
     if (w !== lastAway) {

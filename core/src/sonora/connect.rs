@@ -8,7 +8,7 @@ use crate::player::Item;
 use std::time::Instant;
 
 /// How long a controlled device may be gone before this one lets go of it.
-const GONE: Duration = Duration::from_secs(20);
+pub(super) const GONE: Duration = Duration::from_secs(20);
 /// Most of what is sent about a queue, because servers take messages of at most 256 KB.
 const ROOM: usize = 100_000;
 
@@ -206,6 +206,11 @@ impl Sonora {
         self.settings.lock().unwrap().controllable
     }
 
+    /// A guest's music is the host's.
+    fn obeys(&self) -> bool {
+        self.controllable() && !self.is_guest()
+    }
+
     pub fn set_controllable(&self, on: bool) -> Result<()> {
         {
             let mut s = self.settings.lock().unwrap();
@@ -227,6 +232,7 @@ impl Sonora {
     pub fn control(&self, device: Option<&str>) -> Result<()> {
         let new = match device {
             Some(id) => {
+                ensure!(self.together().is_none(), "Stop listening together first.");
                 let d = self.device(id)?;
                 ensure!(d.controllable, "{} cannot be controlled. Update Sonora there, and check that it allows control in its Devices list.", d.name);
                 // Two songs at once, of which only one can be stopped from here, would be confusing.
@@ -270,7 +276,17 @@ impl Sonora {
             let mut control = self.connect.control.lock().unwrap();
             let Some(r) = &mut *control else {
                 drop(control);
-                return self.act(&c);
+                let on = match c["action"].as_str().unwrap_or_default() {
+                    "volume" => None,
+                    "pause" => Some(true),
+                    "resume" => Some(false),
+                    _ => return if self.allowed() { self.act(&c) },
+                };
+                // A guest can silence only their own device.
+                if on.is_none_or(|on| !self.hold(on)) {
+                    self.act(&c);
+                }
+                return;
             };
             r.error = None;
             r.expect(&c, || self.next_rev());
@@ -314,6 +330,11 @@ impl Sonora {
         self.refresh();
     }
 
+    /// Tells a guest why nothing happens.
+    fn allowed(&self) -> bool {
+        self.own_choice().map_err(|e| self.note(e.to_string())).is_ok()
+    }
+
     /// Plays songs on the device that is controlled, or else here. See [`Self::play`].
     pub fn start(&self, keys: &[String], index: usize, at_ms: Option<i64>) {
         let (device, shuffle) = match &mut *self.connect.control.lock().unwrap() {
@@ -323,7 +344,7 @@ impl Sonora {
             }
             None => (None, false),
         };
-        let Some(device) = device else { return self.play(keys, index, at_ms) };
+        let Some(device) = device else { return if self.allowed() { self.play(keys, index, at_ms) } };
         if index >= keys.len() {
             return;
         }
@@ -357,6 +378,7 @@ impl Sonora {
 
     /// Moves the music that the interface shows to another device, and controls it there.
     pub fn transfer(&self, device: &str) -> Result<()> {
+        ensure!(self.together().is_none(), "Stop listening together first.");
         match self.controlling() {
             Some(from) if from != device => self.send_command(&from, json!({"action": "hand_over", "to": device}))?,
             _ => self.hand_over(device)?,
@@ -367,6 +389,7 @@ impl Sonora {
 
     /// Moves what plays on another device to this one.
     pub fn take(&self, device: &str) -> Result<()> {
+        self.own_choice()?;
         let d = self.device(device)?;
         ensure!(d.controllable, "{} cannot hand over its music. Update Sonora there, and check that it allows control in its Devices list.", d.name);
         *self.connect.awaited.lock().unwrap() = Some((device.into(), Instant::now()));
@@ -402,7 +425,7 @@ impl Sonora {
             return self.answered(from, c);
         }
         let awaited = action == "play" && self.connect.awaited.lock().unwrap().take_if(|a| a.0 == from).is_some_and(|a| a.1.elapsed() < GONE);
-        if !awaited && !self.controllable() {
+        if !awaited && !self.obeys() {
             return;
         }
         match action {
@@ -513,7 +536,7 @@ impl Sonora {
 
     pub(super) fn state_json(&self) -> Value {
         let s = self.player().state().borrow().clone();
-        let mut v = json!({"playing": s.playing, "volume": s.volume, "controllable": self.controllable(), "shuffle": s.shuffle, "repeat": s.repeat,
+        let mut v = json!({"playing": s.playing, "volume": s.volume, "controllable": self.obeys(), "shuffle": s.shuffle, "repeat": s.repeat,
             "queue": self.token(&s), "index": s.index, "queueLen": s.queue_len, "failed": s.error.is_some()});
         if let Some(i) = &s.current {
             let more = json!({"key": i.song.key, "title": i.song.track().title, "artist": i.song.track().artist, "uid": i.uid, "speed": s.speed,
