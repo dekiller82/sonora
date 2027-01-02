@@ -11,6 +11,9 @@ import 'src/rust/api/app.dart' as core;
 import 'src/rust/api/app.dart';
 import 'src/rust/api/downloads.dart' as keep;
 import 'src/rust/api/downloads.dart' show KeptPlaylist;
+import 'src/rust/api/together.dart' as group;
+import 'src/rust/api/together.dart' show InvitationView, TogetherView;
+import 'widgets/common.dart' show say;
 import 'widgets/tempo.dart' show TempoFilter;
 
 class Album {
@@ -61,6 +64,17 @@ class Store extends ChangeNotifier {
   /// Another device that plays while nothing plays here.
   DeviceView? get playingElsewhere => (player.value?.playing ?? false) || (player.value?.device ?? '').isNotEmpty ? null : others.where((d) => d.playing).firstOrNull;
 
+  /// The session of several people that this device is in, and what it could join.
+  TogetherView? together;
+  List<InvitationView> invitations = [];
+  Set<String> togetherServers = {};
+
+  /// Servers with sessions, and whether others there may invite this person.
+  Map<String, bool> welcome = {};
+
+  /// Someone else chooses what plays here.
+  bool get guest => together != null && !together!.hosting;
+
   /// Where audiobook files stopped.
   Map<String, Progress> progress = {};
   Set<String> downloading = {};
@@ -110,8 +124,13 @@ class Store extends ChangeNotifier {
           reload();
         case AppEvent.userData:
           _reloadUserData();
+          _reloadTogether();
+        case AppEvent.together:
+          _reloadTogether();
+          group.takeNotes().forEach(say);
         case AppEvent.servers:
           servers = core.servers();
+          _reloadTogether();
           notifyListeners();
         case AppEvent.sent:
           playingFrom = '';
@@ -134,7 +153,18 @@ class Store extends ChangeNotifier {
       }
     });
     servers = core.servers();
+    _reloadTogether();
     await reload();
+  }
+
+  void _reloadTogether() {
+    final was = guest;
+    together = group.together();
+    invitations = group.invitations();
+    togetherServers = group.togetherServers().toSet();
+    welcome = {for (final s in servers) s.id: ?group.welcomesInvitations(server: s.id)};
+    if (guest || was) playingFrom = guest ? 'Listening with ${together!.host}' : '';
+    notifyListeners();
   }
 
   /// The name that Android shows for this phone, so that two phones can be told apart.
@@ -283,6 +313,7 @@ class Store extends ChangeNotifier {
 
   void playSongs(List<SongView> list, {int index = 0, bool shuffle = false, String from = ''}) {
     if (list.isEmpty) return;
+    if (guest) return say('${together!.host} chooses the music. Leave to play something yourself.');
     playingFrom = from;
     if (list.first.spoken) {
       if (index == 0 && !shuffle) index = resumeIndex(list);

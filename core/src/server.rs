@@ -80,6 +80,9 @@ pub struct UserData {
     /// This person may save songs as files outside the app.
     #[serde(default, rename = "saveFiles")]
     pub save_files: bool,
+    /// People can listen together on this server.
+    #[serde(default)]
+    pub together: Option<Together>,
     /// Another address of the server, on its owner's Tailscale network.
     #[serde(default)]
     pub other: Option<String>,
@@ -87,6 +90,12 @@ pub struct UserData {
     #[serde(default, skip_serializing)]
     pub spot: Option<Spot>,
     pub progress: Vec<Progress>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Together {
+    /// Others may invite this person.
+    pub invitations: bool,
 }
 
 #[derive(Clone, Serialize, Deserialize)]

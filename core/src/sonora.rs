@@ -1,5 +1,7 @@
 mod connect;
+mod together;
 pub use connect::{Device, View};
+pub use together::{Invitation, Listening, Person};
 
 use crate::cache::{self, Cache};
 use crate::downloads;
@@ -39,6 +41,8 @@ pub enum Event {
     Devices,
     /// Another device started music on this one.
     Sent,
+    /// A session of several people, an invitation to one, or a note about them. See [`Sonora::take_notes`].
+    Together,
 }
 
 #[derive(Clone, Debug)]
@@ -156,6 +160,7 @@ pub struct Sonora {
     events: broadcast::Sender<Event>,
     player: std::sync::OnceLock<Player>,
     connect: connect::Connect,
+    together: together::Together,
     pub(crate) home: Home,
     pub(crate) rt: tokio::runtime::Handle,
     metered: std::sync::atomic::AtomicBool,
@@ -213,6 +218,7 @@ impl Sonora {
             events: broadcast::channel(64).0,
             player: Default::default(),
             connect: Default::default(),
+            together: Default::default(),
             home: Default::default(),
             metered: Default::default(),
             joining: Default::default(),
@@ -249,12 +255,17 @@ impl Sonora {
         tokio::spawn(downloads::run(Arc::downgrade(&app)));
         tokio::spawn(report_state(Arc::downgrade(&app)));
         tokio::spawn(connect::show(Arc::downgrade(&app)));
+        tokio::spawn(together::keep(Arc::downgrade(&app)));
         Ok(app)
     }
 
     fn restore_queue(&self) {
         let Some(s) = std::fs::read(self.dir.join("queue.json")).ok().and_then(|b| serde_json::from_slice::<SavedQueue>(&b).ok()) else { return };
         self.player().set_volume(s.volume);
+        self.put_back(&s);
+    }
+
+    fn put_back(&self, s: &SavedQueue) {
         let songs: Vec<_> = s.songs.iter().enumerate().filter_map(|(i, (key, place))| Some((i, self.song(key)?, *place))).collect();
         // Without the song that played, the rest means little.
         if let Some(index) = songs.iter().position(|x| x.0 == s.index) {
@@ -262,17 +273,21 @@ impl Sonora {
         }
     }
 
-    fn save_queue(&self, s: &State) {
+    fn queue_now(&self, s: &State) -> SavedQueue {
         let songs = self.player().queue();
         let places = self.player().places();
-        let saved = SavedQueue {
+        SavedQueue {
             songs: songs.iter().map(|i| (i.song.key.clone(), places.get(&i.uid).copied().unwrap_or(places.len() as u64))).collect(),
             index: s.index,
             position_ms: s.position_ms,
             shuffle: s.shuffle,
             repeat: s.repeat,
             volume: self.player().own_volume(),
-        };
+        }
+    }
+
+    fn save_queue(&self, s: &State) {
+        let saved = self.queue_now(s);
         if let Err(e) = serde_json::to_vec(&saved).map_err(anyhow::Error::from).and_then(|b| Ok(write_atomic(&self.dir.join("queue.json"), &b)?)) {
             tracing::warn!("cannot save the queue: {e:#}");
         }
@@ -402,6 +417,8 @@ impl Sonora {
         let i = links.iter().position(|l| l.server.config.id == id)?;
         let l = links.remove(i);
         l.task.abort();
+        drop(links);
+        self.together_gone(id);
         Some(l.server)
     }
 
@@ -1174,6 +1191,7 @@ async fn link_loop(app: Weak<Sonora>, s: Arc<Server>, devices: Arc<Mutex<Vec<Dev
         let signed_out = r.as_ref().is_err_and(|e| e.is::<SignedOut>());
         *s.problem.write().unwrap() = r.err().map_or_else(|| "The connection was lost.".into(), |e| s.explain(e).to_string());
         devices.lock().unwrap().clear();
+        app.together_down(&s.config.id);
         if signed_out {
             app.signed_out(&s);
         }
@@ -1237,7 +1255,7 @@ async fn link(
     let me = {
         let app = app.upgrade().ok_or_else(|| anyhow!("closing"))?;
         let id = app.settings.lock().unwrap().device_id.clone();
-        let hello = json!({"type": "hello", "device": {"id": id, "name": app.device_name, "kind": app.device_kind}});
+        let hello = json!({"type": "hello", "device": {"id": id, "name": app.device_name, "kind": app.device_kind, "together": true}});
         ws.send(Message::text(hello.to_string())).await?;
         ws.send(Message::text(json!({"type": "state", "state": app.state_json()}).to_string())).await?;
         id
@@ -1280,6 +1298,8 @@ async fn link(
                         }
                     }
                     "command" => if let Some(app) = app.upgrade() { app.obey(v["from"].as_str().unwrap_or_default(), &v["command"]) },
+                    "together" => if let Some(app) = app.upgrade() { app.told(&s.config.id, &v) },
+                    "together_note" => if let Some(app) = app.upgrade() { app.note(v["text"].as_str().unwrap_or_default()) },
                     _ => {}
                 }
             }
@@ -1308,9 +1328,13 @@ async fn report_state(app: Weak<Sonora>) {
     while rx.changed().await.is_ok() {
         let s = rx.borrow_and_update().clone();
         let Some(app) = app.upgrade() else { return };
-        app.extend_queue(&s);
+        // What a guest hears belongs to the host, and their own queue comes back later.
+        let guest = app.is_guest();
+        if !guest {
+            app.extend_queue(&s);
+        }
         let queue = (s.playing, s.queue_rev, s.index, s.shuffle, s.repeat);
-        if s.current.is_some() && !s.loading && (kept != Some(queue) || (s.playing && now_ms() - kept_at > 5_000)) {
+        if !guest && s.current.is_some() && !s.loading && (kept != Some(queue) || (s.playing && now_ms() - kept_at > 5_000)) {
             (kept, kept_at) = (Some(queue), now_ms());
             app.save_queue(&s);
         }

@@ -17,6 +17,7 @@ mod podcasts;
 pub mod scan;
 mod small;
 mod tempo;
+mod together;
 mod unused;
 pub mod update;
 
@@ -49,6 +50,7 @@ pub struct App {
     pub updates: update::Updates,
     pub backup: backup::Turn,
     pub podcasts: podcasts::Podcasts,
+    together: together::Together,
 }
 
 impl App {
@@ -88,6 +90,7 @@ impl App {
             logins: Default::default(),
             updates: Default::default(),
             backup: Default::default(),
+            together: Default::default(),
         };
         Ok((Arc::new(app), scan_rx))
     }

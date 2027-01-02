@@ -53,6 +53,8 @@ pub enum AppEvent {
     Devices,
     /// Another device started music on this one.
     Sent,
+    /// A session of several people, an invitation to one, or a note about them.
+    Together,
 }
 
 pub fn events(sink: StreamSink<AppEvent>) {
@@ -66,6 +68,7 @@ pub fn events(sink: StreamSink<AppEvent>) {
                 Ok(Event::Downloads) => AppEvent::Downloads,
                 Ok(Event::Devices) => AppEvent::Devices,
                 Ok(Event::Sent) => AppEvent::Sent,
+                Ok(Event::Together) => AppEvent::Together,
                 Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => AppEvent::Library,
                 Err(_) => return,
             };
@@ -669,7 +672,9 @@ pub fn set_playing(on: bool) {
 /// Pauses or resumes this device's own player, also while another device is controlled.
 #[frb(sync)]
 pub fn set_playing_here(on: bool) {
-    app().player().set_playing(on);
+    if !app().hold(!on) {
+        app().player().set_playing(on);
+    }
 }
 
 #[frb(sync)]

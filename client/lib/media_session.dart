@@ -81,9 +81,10 @@ class SonoraHandler extends BaseAudioHandler with SeekHandler {
     if (s != null && mediaItem.value?.id != s.key) mediaItem.add(_item(s));
     playbackState.add(
       PlaybackState(
-        controls: [MediaControl.skipToPrevious, p.playing ? MediaControl.pause : MediaControl.play, MediaControl.skipToNext],
-        systemActions: const {MediaAction.seek},
-        androidCompactActionIndices: const [0, 1, 2],
+        // A guest of someone else's session can only silence this phone.
+        controls: [if (!store.guest) MediaControl.skipToPrevious, p.playing ? MediaControl.pause : MediaControl.play, if (!store.guest) MediaControl.skipToNext],
+        systemActions: {if (!store.guest) MediaAction.seek},
+        androidCompactActionIndices: store.guest ? const [0] : const [0, 1, 2],
         processingState: s == null ? AudioProcessingState.idle : (p.loading ? AudioProcessingState.loading : AudioProcessingState.ready),
         playing: p.playing,
         updatePosition: Duration(milliseconds: p.positionMs),

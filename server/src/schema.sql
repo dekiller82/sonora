@@ -115,5 +115,8 @@ CREATE TRIGGER IF NOT EXISTS recovery_ends AFTER DELETE ON sessions BEGIN
   DELETE FROM recovery WHERE maker=OLD.token_hash;
 END;
 
+-- People who do not want to be invited to listen together.
+CREATE TABLE IF NOT EXISTS no_invitations(user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE);
+
 -- The changes in db.rs that this database has had, and the version that made them.
 CREATE TABLE IF NOT EXISTS migrations(name TEXT PRIMARY KEY, version TEXT NOT NULL, at INTEGER NOT NULL);

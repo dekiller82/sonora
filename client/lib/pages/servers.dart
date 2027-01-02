@@ -6,6 +6,7 @@ import '../src/rust/api/app.dart' as core;
 import '../state.dart';
 import '../theme.dart';
 import '../widgets/common.dart';
+import '../widgets/together.dart';
 import 'sign_in.dart';
 import 'sound.dart';
 import 'stats.dart';
@@ -66,6 +67,7 @@ class _ServersPageState extends State<ServersPage> {
               ),
             if (Platform.isAndroid) ListTile(leading: const Icon(Icons.qr_code_scanner_rounded), title: const Text('Scan a QR code'), subtitle: const Text('Lets in a new device, or signs you in to another server.', style: TextStyle(color: C.dim)), onTap: scanAndOpen),
             ListTile(leading: const Icon(Icons.add_rounded), title: const Text('Add a server'), onTap: () => showDialog<void>(context: context, useRootNavigator: true, builder: (c) => Dialog(child: Padding(padding: const EdgeInsets.all(24), child: SignInForm(onDone: () => Navigator.pop(c)))))),
+            const InvitationSettings(),
             const _Heading('Playback'),
             FutureBuilder(
               future: _devices,

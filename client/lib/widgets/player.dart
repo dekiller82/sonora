@@ -15,6 +15,7 @@ import 'common.dart';
 import 'lyrics.dart';
 import 'spoken.dart';
 import 'tempo.dart';
+import 'together.dart';
 import 'waveform.dart';
 
 void togglePlay() => core.setPlaying(on_: !(store.player.value?.playing ?? false));
@@ -27,21 +28,21 @@ class TransportButtons extends StatelessWidget {
   Widget build(BuildContext context) {
     if (p.song?.spoken ?? false) return SpokenButtons(p, large: large);
     final side = large ? 28.0 : 20.0, skip = large ? 40.0 : 24.0;
-    final active = p.song != null;
+    final guest = store.guest, active = p.song != null && !guest;
     final parts = [
       IconButton(
         iconSize: side,
         tooltip: p.shuffle ? 'Shuffle is on' : 'Shuffle is off',
-        onPressed: () => core.setShuffle(on_: !p.shuffle),
+        onPressed: guest ? null : () => core.setShuffle(on_: !p.shuffle),
         icon: Icon(Icons.shuffle_rounded, color: p.shuffle ? C.accent : C.dim),
       ),
       IconButton(iconSize: skip, color: C.text, tooltip: 'Previous', onPressed: active ? core.previousSong : null, icon: const Icon(Icons.skip_previous_rounded)),
-      PlayButton(size: large ? 64 : 36, color: C.text, iconColor: Colors.black, playing: p.playing, onTap: active ? togglePlay : null),
+      PlayButton(size: large ? 64 : 36, color: C.text, iconColor: Colors.black, playing: p.playing, onTap: active || guest ? togglePlay : null),
       IconButton(iconSize: skip, color: C.text, tooltip: 'Next', onPressed: active ? core.nextSong : null, icon: const Icon(Icons.skip_next_rounded)),
       IconButton(
         iconSize: side,
         tooltip: switch (p.repeat) { RepeatMode.off => 'Repeat is off', RepeatMode.all => 'Repeats the queue', RepeatMode.one => 'Repeats this song' },
-        onPressed: () => core.setRepeat(mode: switch (p.repeat) { RepeatMode.off => RepeatMode.all, RepeatMode.all => RepeatMode.one, RepeatMode.one => RepeatMode.off }),
+        onPressed: guest ? null : () => core.setRepeat(mode: switch (p.repeat) { RepeatMode.off => RepeatMode.all, RepeatMode.all => RepeatMode.one, RepeatMode.one => RepeatMode.off }),
         icon: Icon(p.repeat == RepeatMode.one ? Icons.repeat_one_rounded : Icons.repeat_rounded, color: p.repeat == RepeatMode.off ? C.dim : C.accent),
       ),
     ];
@@ -115,7 +116,7 @@ class PlayerBar extends StatelessWidget {
                     builder: (_, on, _) => IconButton(iconSize: 20, tooltip: 'Lyrics', onPressed: toggleLyrics, icon: Icon(Icons.lyrics_outlined, color: on ? C.accent : C.dim)),
                   ),
                   for (final (kind, icon, name) in [if (width >= Sizes.rightPanelWidth) (SidePanelKind.playing, Icons.slideshow_rounded, 'Now playing'), (SidePanelKind.queue, Icons.queue_music_rounded, 'Queue'), (SidePanelKind.devices, Icons.speaker_group_outlined, 'Devices')])
-                    IconButton(iconSize: 20, tooltip: name, onPressed: () => onPanel(kind), icon: Icon(icon, color: panel == kind || (kind == SidePanelKind.devices && playingOn(p) != null) ? C.accent : C.dim)),
+                    IconButton(iconSize: 20, tooltip: name, onPressed: () => onPanel(kind), icon: Icon(icon, color: panel == kind || (kind == SidePanelKind.devices && (playingOn(p) != null || store.together != null)) ? C.accent : C.dim)),
                   VolumeControl(p),
                   const SizedBox(width: 16),
                 ],
@@ -410,6 +411,7 @@ class _DeviceListState extends State<DeviceList> {
         shrinkWrap: true,
         padding: const EdgeInsets.symmetric(vertical: 8),
         children: [
+          const TogetherSection(),
           ListTile(
             leading: Icon(here ? Icons.volume_up_rounded : (isPhone(context) ? Icons.smartphone_rounded : Icons.computer_rounded), color: here ? C.accent : null),
             title: Text('This device', style: here ? heading.copyWith(color: C.accent) : null),
@@ -497,7 +499,7 @@ class _OtherDevice extends StatelessWidget {
   }
 }
 
-/// Tells where the music plays, when that is not on this device alone.
+/// Tells where the music plays, when that is not on this device alone, and who listens along.
 class DeviceStrip extends StatelessWidget {
   const DeviceStrip({super.key, required this.onTap, this.height = 24});
   final VoidCallback onTap;
@@ -510,15 +512,16 @@ class DeviceStrip extends StatelessWidget {
   Widget build(BuildContext context) => ListenableBuilder(
     listenable: Listenable.merge([store, store.player]),
     builder: (_, _) {
+      final line = togetherLine();
       final on = playingOn(store.player.value), other = store.playingElsewhere;
-      final color = on == null ? C.text : C.onAccent;
+      final bright = on != null || line != null, color = bright ? C.onAccent : C.text;
       return AnimatedSize(
         duration: Motion.pageIn,
         curve: Motion.standard,
-        child: on == null && other == null
+        child: !bright && other == null
             ? const SizedBox(width: double.infinity)
             : Material(
-                color: on == null ? C.raised : C.accent,
+                color: bright ? C.accent : C.raised,
                 child: InkWell(
                   onTap: onTap,
                   child: Container(
@@ -527,9 +530,9 @@ class DeviceStrip extends StatelessWidget {
                     child: Row(
                       mainAxisAlignment: height > 24 ? MainAxisAlignment.start : MainAxisAlignment.end,
                       children: [
-                        Icon(on == null ? _deviceIcon(other!) : Icons.volume_up_rounded, size: 16, color: color),
+                        Icon(line != null ? Icons.group_rounded : on == null ? _deviceIcon(other!) : Icons.volume_up_rounded, size: 16, color: color),
                         const SizedBox(width: 6),
-                        Flexible(child: Text(on == null ? 'Playing on ${other!.name}: ${other.title}' : 'Playing on $on', maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: color))),
+                        Flexible(child: Text(line ?? (on == null ? 'Playing on ${other!.name}: ${other.title}' : 'Playing on $on'), maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: color))),
                       ],
                     ),
                   ),

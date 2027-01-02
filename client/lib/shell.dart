@@ -12,6 +12,7 @@ import 'state.dart';
 import 'theme.dart';
 import 'widgets/common.dart';
 import 'widgets/player.dart';
+import 'widgets/together.dart';
 import 'window_frame.dart';
 
 /// The frame around every page: panels on wide windows, tabs on phones.
@@ -247,7 +248,7 @@ class _ShellState extends State<Shell> with SingleTickerProviderStateMixin {
       final p = store.player.value;
       final has = p?.song != null;
       // The small player says itself which device it controls.
-      final strip = store.playingElsewhere != null || (!has && (p?.device ?? '').isNotEmpty);
+      final strip = togetherLine() != null || store.playingElsewhere != null || (!has && (p?.device ?? '').isNotEmpty);
       final bottom = MediaQuery.paddingOf(context).bottom;
       return Stack(
         fit: StackFit.expand,

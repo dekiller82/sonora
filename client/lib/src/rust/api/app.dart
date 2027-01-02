@@ -371,6 +371,9 @@ enum AppEvent {
 
   /// Another device started music on this one.
   sent,
+
+  /// A session of several people, an invitation to one, or a note about them.
+  together,
 }
 
 class ChapterView {

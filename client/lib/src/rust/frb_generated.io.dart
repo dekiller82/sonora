@@ -7,6 +7,7 @@ import 'api/app.dart';
 import 'api/cache.dart';
 import 'api/downloads.dart';
 import 'api/podcasts.dart';
+import 'api/together.dart';
 
 import 'dart:async';
 import 'dart:convert';
@@ -104,6 +105,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   TempoRange dco_decode_box_autoadd_tempo_range(dynamic raw);
 
   @protected
+  TogetherView dco_decode_box_autoadd_together_view(dynamic raw);
+
+  @protected
   int dco_decode_box_autoadd_u_32(dynamic raw);
 
   @protected
@@ -146,6 +150,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   Invitation dco_decode_invitation(dynamic raw);
 
   @protected
+  InvitationView dco_decode_invitation_view(dynamic raw);
+
+  @protected
   KeptPlaylist dco_decode_kept_playlist(dynamic raw);
 
   @protected
@@ -170,10 +177,16 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<FoundShow> dco_decode_list_found_show(dynamic raw);
 
   @protected
+  List<InvitationView> dco_decode_list_invitation_view(dynamic raw);
+
+  @protected
   List<KeptPlaylist> dco_decode_list_kept_playlist(dynamic raw);
 
   @protected
   List<MixView> dco_decode_list_mix_view(dynamic raw);
+
+  @protected
+  List<PersonView> dco_decode_list_person_view(dynamic raw);
 
   @protected
   List<PlaylistInfo> dco_decode_list_playlist_info(dynamic raw);
@@ -236,6 +249,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   TempoRange? dco_decode_opt_box_autoadd_tempo_range(dynamic raw);
 
   @protected
+  TogetherView? dco_decode_opt_box_autoadd_together_view(dynamic raw);
+
+  @protected
   int? dco_decode_opt_box_autoadd_u_32(dynamic raw);
 
   @protected
@@ -246,6 +262,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<String>? dco_decode_opt_list_String(dynamic raw);
+
+  @protected
+  PersonView dco_decode_person_view(dynamic raw);
 
   @protected
   Picture dco_decode_picture(dynamic raw);
@@ -303,6 +322,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   TempoRange dco_decode_tempo_range(dynamic raw);
+
+  @protected
+  TogetherView dco_decode_together_view(dynamic raw);
 
   @protected
   int dco_decode_u_32(dynamic raw);
@@ -413,6 +435,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   TempoRange sse_decode_box_autoadd_tempo_range(SseDeserializer deserializer);
 
   @protected
+  TogetherView sse_decode_box_autoadd_together_view(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   int sse_decode_box_autoadd_u_32(SseDeserializer deserializer);
 
   @protected
@@ -455,6 +482,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   Invitation sse_decode_invitation(SseDeserializer deserializer);
 
   @protected
+  InvitationView sse_decode_invitation_view(SseDeserializer deserializer);
+
+  @protected
   KeptPlaylist sse_decode_kept_playlist(SseDeserializer deserializer);
 
   @protected
@@ -479,12 +509,20 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<FoundShow> sse_decode_list_found_show(SseDeserializer deserializer);
 
   @protected
+  List<InvitationView> sse_decode_list_invitation_view(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   List<KeptPlaylist> sse_decode_list_kept_playlist(
     SseDeserializer deserializer,
   );
 
   @protected
   List<MixView> sse_decode_list_mix_view(SseDeserializer deserializer);
+
+  @protected
+  List<PersonView> sse_decode_list_person_view(SseDeserializer deserializer);
 
   @protected
   List<PlaylistInfo> sse_decode_list_playlist_info(
@@ -557,6 +595,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  TogetherView? sse_decode_opt_box_autoadd_together_view(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   int? sse_decode_opt_box_autoadd_u_32(SseDeserializer deserializer);
 
   @protected
@@ -569,6 +612,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<String>? sse_decode_opt_list_String(SseDeserializer deserializer);
+
+  @protected
+  PersonView sse_decode_person_view(SseDeserializer deserializer);
 
   @protected
   Picture sse_decode_picture(SseDeserializer deserializer);
@@ -632,6 +678,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   TempoRange sse_decode_tempo_range(SseDeserializer deserializer);
+
+  @protected
+  TogetherView sse_decode_together_view(SseDeserializer deserializer);
 
   @protected
   int sse_decode_u_32(SseDeserializer deserializer);
@@ -766,6 +815,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_box_autoadd_together_view(
+    TogetherView self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_box_autoadd_u_32(int self, SseSerializer serializer);
 
   @protected
@@ -811,6 +866,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_invitation(Invitation self, SseSerializer serializer);
 
   @protected
+  void sse_encode_invitation_view(
+    InvitationView self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_kept_playlist(KeptPlaylist self, SseSerializer serializer);
 
   @protected
@@ -850,6 +911,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_list_invitation_view(
+    List<InvitationView> self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_list_kept_playlist(
     List<KeptPlaylist> self,
     SseSerializer serializer,
@@ -857,6 +924,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_list_mix_view(List<MixView> self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_list_person_view(
+    List<PersonView> self,
+    SseSerializer serializer,
+  );
 
   @protected
   void sse_encode_list_playlist_info(
@@ -955,6 +1028,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_opt_box_autoadd_together_view(
+    TogetherView? self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_opt_box_autoadd_u_32(int? self, SseSerializer serializer);
 
   @protected
@@ -968,6 +1047,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_opt_list_String(List<String>? self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_person_view(PersonView self, SseSerializer serializer);
 
   @protected
   void sse_encode_picture(Picture self, SseSerializer serializer);
@@ -1034,6 +1116,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_tempo_range(TempoRange self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_together_view(TogetherView self, SseSerializer serializer);
 
   @protected
   void sse_encode_u_32(int self, SseSerializer serializer);

@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
@@ -13,6 +13,9 @@ pub struct Device {
     pub id: String,
     pub name: String,
     pub kind: String,
+    /// The app knows about listening together.
+    #[serde(default)]
+    pub together: bool,
 }
 
 struct Conn {
@@ -98,6 +101,29 @@ impl Hub {
     /// Closes the live links of a user whose access changed.
     pub fn drop_user(&self, user: i64) {
         self.conns.lock().unwrap().retain(|_, c| c.user != user);
+    }
+
+    /// The person and device behind a connection.
+    pub fn who(&self, key: u64) -> Option<(i64, String)> {
+        self.conns.lock().unwrap().get(&key).map(|c| (c.user, c.device.id.clone()))
+    }
+
+    pub fn has(&self, user: i64, device: &str) -> bool {
+        self.conns.lock().unwrap().values().any(|c| c.user == user && c.device.id == device)
+    }
+
+    /// The devices of a person whose app knows about listening together.
+    pub fn devices_of(&self, user: i64) -> impl Iterator<Item = String> + use<> {
+        let all: HashSet<_> = self.conns.lock().unwrap().values().filter(|c| c.user == user && c.device.together).map(|c| c.device.id.clone()).collect();
+        all.into_iter()
+    }
+
+    /// Sends a message to one device.
+    pub fn tell(&self, user: i64, device: &str, v: &Value) {
+        let conns = self.conns.lock().unwrap();
+        if let Some((_, c)) = conns.iter().filter(|(_, c)| c.user == user && c.device.id == device && c.device.together).max_by_key(|(k, _)| **k) {
+            let _ = c.tx.try_send(v.to_string());
+        }
     }
 
     pub fn playing(&self) -> bool {
