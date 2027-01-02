@@ -12,8 +12,10 @@ pub struct Heard {
     pub plays: i64,
     /// Plays in the last 30 days.
     pub recent: i64,
-    /// Milliseconds since 1970.
+    /// The last time it started, in milliseconds since 1970.
     pub last: i64,
+    /// The last time it was heard for at least 30 seconds, as `plays` counts, or 0.
+    pub played: i64,
 }
 
 #[derive(Clone, Debug)]
@@ -29,7 +31,7 @@ const LENGTH: usize = 50;
 /// A mix with fewer songs is not worth showing.
 const ENOUGH: usize = 5;
 
-fn genres(s: &Song) -> impl Iterator<Item = String> + '_ {
+pub(crate) fn genres(s: &Song) -> impl Iterator<Item = String> + '_ {
     s.track().genre.split([';', ',', '/']).map(|g| g.trim().to_lowercase()).filter(|g| !g.is_empty())
 }
 
@@ -188,7 +190,7 @@ mod tests {
             })
             .collect();
         let now = 20_000 * DAY + 1000;
-        let heard = |i: usize| (songs[i].key.clone(), Heard { plays: 9, recent: 3, last: now - DAY });
+        let heard = |i: usize| (songs[i].key.clone(), Heard { plays: 9, recent: 3, last: now - DAY, ..Default::default() });
         let heard: HashMap<_, _> = (40..50).map(heard).collect();
         let all = mixes(&songs, &heard, &HashSet::new(), now);
         let titles: Vec<_> = all.iter().map(|m| m.title.as_str()).collect();

@@ -11,6 +11,8 @@ import 'src/rust/api/app.dart' as core;
 import 'src/rust/api/app.dart';
 import 'src/rust/api/downloads.dart' as keep;
 import 'src/rust/api/downloads.dart' show KeptPlaylist;
+import 'src/rust/api/smart.dart' as rules;
+import 'src/rust/api/smart.dart' show SmartPlaylistInfo;
 import 'widgets/tempo.dart' show TempoFilter;
 
 class Album {
@@ -44,6 +46,11 @@ class Store extends ChangeNotifier {
   List<Album> albums = [];
   List<Artist> artists = [];
   List<PlaylistInfo> playlists = [];
+  /// Playlists that fill themselves.
+  List<SmartPlaylistInfo> smart = [];
+
+  /// What was in each of them when it was last opened.
+  final smartSongs = <String, List<String>>{};
   List<MixView> mixes = [];
   DateTime _mixed = DateTime(0);
   String _reached = '';
@@ -232,6 +239,7 @@ class Store extends ChangeNotifier {
 
   Future<void> _reloadUserData() async {
     playlists = await core.playlists();
+    smart = await rules.smartPlaylists();
     kept = keep.keptPlaylists();
     savable = keep.serversToSaveFrom().toSet();
     progress = await core.progress();
@@ -281,9 +289,28 @@ class Store extends ChangeNotifier {
   /// Name of the album or playlist that plays, for the top of the player.
   String playingFrom = '';
 
-  void playSongs(List<SongView> list, {int index = 0, bool shuffle = false, String from = ''}) {
+  /// The playlist that fills itself and plays now, with its name.
+  (String, String)? _playingSmart;
+
+  /// Whether it is being played. Then it must not change under the listener.
+  bool playsSmart(String id) => _playingSmart == (id, playingFrom) && (smartSongs[id]?.contains(player.value?.song?.key) ?? false);
+
+  /// Fills a smart playlist again, which happens when it is opened. [changed] says that its rules are new.
+  Future<void> fillSmart(String id, {bool changed = false}) async {
+    bool keep() => !changed && playsSmart(id);
+    final r = smart.where((p) => p.id == id).firstOrNull?.rules;
+    if (r == null || keep()) return;
+    final keys = await rules.fillSmart(rules: r, fresh: true);
+    if (keep()) return; // it started while the servers were asked
+    smartSongs[id] = keys;
+    notifyListeners();
+  }
+
+  /// [smart] is the id of a playlist that fills itself.
+  void playSongs(List<SongView> list, {int index = 0, bool shuffle = false, String from = '', String? smart}) {
     if (list.isEmpty) return;
     playingFrom = from;
+    _playingSmart = smart == null ? null : (smart, from);
     if (list.first.spoken) {
       if (index == 0 && !shuffle) index = resumeIndex(list);
       shuffle = false;

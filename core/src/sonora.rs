@@ -8,6 +8,7 @@ use crate::output::open_device;
 use crate::mixes::{self, Heard, Mix};
 use crate::player::{Listened, Player, Repeat, Sleep, Sound, State};
 use crate::podcasts;
+use crate::smart::{self, Rules};
 use crate::tempo;
 use crate::server::{self, Config, Play, Server};
 use crate::source::HttpSource;
@@ -51,6 +52,17 @@ pub struct PlaylistView {
     pub sharing: u8,
     pub updated: i64,
     pub songs: Vec<Arc<Song>>,
+}
+
+/// A playlist that fills itself. Only the person who made it has it.
+#[derive(Clone, Debug)]
+pub struct SmartView {
+    pub id: String,
+    pub server: String,
+    pub name: String,
+    pub updated: i64,
+    /// Nothing when a newer app made it, with rules that this one does not know.
+    pub rules: Option<Rules>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -121,6 +133,9 @@ fn default_cache(device_kind: &str) -> u32 {
 fn kept_name(c: &Source, kbps: u32) -> String {
     format!("{}+{}-{kbps}", c.track.id, c.track.size)
 }
+
+/// How long a playlist that fills itself waits for a server to tell what was played, before it goes by what it knew.
+const QUICK: Duration = Duration::from_secs(5);
 
 /// How long a server may be gone before its songs are hidden, so that a short drop does not change the lists.
 const GRACE: Duration = Duration::from_secs(15);
@@ -691,19 +706,82 @@ impl Sonora {
         Ok(())
     }
 
-    /// Asks every online server what was played, and remembers it for when they are offline.
-    async fn fetch_heard(&self) {
+    // ---- Playlists that fill themselves ----
+
+    pub fn smart_playlists(&self) -> Vec<SmartView> {
+        let mut out = vec![];
+        for s in self.servers() {
+            for p in s.user.read().unwrap().smart_playlists.iter().flatten() {
+                out.push(SmartView { id: p.id.clone(), server: s.config.id.clone(), name: p.name.clone(), updated: p.updated, rules: serde_json::from_value(p.rules.clone()).ok() });
+            }
+        }
+        out.sort_by_key(|p| std::cmp::Reverse(p.updated));
+        out
+    }
+
+    /// Servers that can keep such playlists. The person's first one comes first.
+    pub fn smart_servers(&self) -> Vec<String> {
+        self.servers().iter().filter(|s| s.user.read().unwrap().smart_playlists.is_some()).map(|s| s.config.id.clone()).collect()
+    }
+
+    /// The songs that match now, from all servers that can be reached and from downloads. `fresh` first asks the servers
+    /// what was played.
+    pub async fn fill(&self, rules: &Rules, fresh: bool) -> Vec<String> {
+        if fresh {
+            self.fetch_heard(Some(QUICK)).await;
+        }
+        smart::fill(&self.available(&self.all().songs), rules, &self.heard.read().unwrap(), &self.liked_at(), now_ms(), &mut rand::make_rng())
+    }
+
+    pub fn genres(&self) -> Vec<String> {
+        smart::all_genres(&self.all().songs)
+    }
+
+    /// Makes one without `id`, and changes one otherwise.
+    pub async fn save_smart(&self, server: &str, id: Option<&str>, name: Option<&str>, rules: Option<&Rules>) -> Result<()> {
+        let s = self.server(server)?;
+        let (method, path) = id.map_or((Method::POST, "/smart-playlists".into()), |id| (Method::PUT, format!("/smart-playlists/{id}")));
+        s.request(method, &path, Some(json!({"name": name, "rules": rules}))).await?;
+        s.sync_user().await?;
+        self.emit(Event::UserData);
+        Ok(())
+    }
+
+    pub async fn delete_smart(&self, server: &str, id: &str) -> Result<()> {
+        let s = self.server(server)?;
+        s.request(Method::DELETE, &format!("/smart-playlists/{id}"), None).await?;
+        s.sync_user().await?;
+        self.emit(Event::UserData);
+        Ok(())
+    }
+
+    /// Asks every online server what was played, and remembers it for when they are offline. Without `patience` it waits
+    /// for as long as connecting takes.
+    async fn fetch_heard(&self, patience: Option<Duration>) {
         #[derive(Serialize, Deserialize)]
         struct Row {
             track: String,
             plays: i64,
             recent: i64,
             last: i64,
+            /// Older servers do not tell it apart from `last`.
+            #[serde(default)]
+            played: Option<i64>,
         }
         let mut out: HashMap<String, Heard> = HashMap::new();
         for s in self.servers() {
             let file = format!("servers/{}/heard.json", s.config.id);
-            let fresh = async { Ok::<Vec<Row>, anyhow::Error>(s.request(Method::GET, "/heard", None).await?.json().await?) }.await;
+            let ask = async {
+                if patience.is_some() {
+                    ensure!(s.problem.read().unwrap().is_empty(), server::UNREACHABLE);
+                    s.send_plays().await?;
+                }
+                Ok::<Vec<Row>, anyhow::Error>(s.request(Method::GET, "/heard", None).await?.json().await?)
+            };
+            let fresh = match patience {
+                Some(p) => tokio::time::timeout(p, ask).await.unwrap_or_else(|e| Err(e.into())),
+                None => ask.await,
+            };
             let rows = match fresh {
                 Ok(r) => {
                     let _ = serde_json::to_vec(&r).map(|b| write_atomic(&self.dir.join(&file), &b));
@@ -714,7 +792,16 @@ impl Sonora {
             for r in rows {
                 if let Some(song) = self.song_by_id(&s.config.id, &r.track) {
                     let h = out.entry(song.key.clone()).or_default();
-                    *h = Heard { plays: h.plays + r.plays, recent: h.recent + r.recent, last: h.last.max(r.last) };
+                    let played = r.played.unwrap_or(if r.plays > 0 { r.last } else { 0 });
+                    *h = Heard { plays: h.plays + r.plays, recent: h.recent + r.recent, last: h.last.max(r.last), played: h.played.max(played) };
+                }
+            }
+            // Heard here, and the server does not know it yet.
+            for p in s.plays.lock().unwrap().iter().filter(|p| !podcasts::is_episode(&p.track)) {
+                if let Some(song) = self.song_by_id(&s.config.id, &p.track) {
+                    let (h, counts) = (out.entry(song.key.clone()).or_default(), p.ms >= 30_000);
+                    let n = counts as i64;
+                    *h = Heard { plays: h.plays + n, recent: h.recent + n, last: h.last.max(p.at), played: if counts { h.played.max(p.at) } else { h.played } };
                 }
             }
         }
@@ -723,7 +810,7 @@ impl Sonora {
 
     /// Playlists made from the listener's own history.
     pub async fn mixes(&self) -> Vec<Mix> {
-        self.fetch_heard().await;
+        self.fetch_heard(None).await;
         mixes::mixes(&self.available(&self.all().songs), &self.heard.read().unwrap(), &self.liked(), now_ms())
     }
 

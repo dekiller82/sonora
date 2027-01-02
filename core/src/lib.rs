@@ -11,6 +11,7 @@ pub mod player;
 pub mod podcasts;
 
 pub mod save;
+pub mod smart;
 pub mod source;
 pub mod speakers;
 pub mod tempo;

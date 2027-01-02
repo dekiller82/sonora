@@ -45,7 +45,7 @@ void main() {
       store.byKey = {for (final s in songs) s.key: s};
       store.downloading = downloading;
       store.downloadsWait = core.waits = waits;
-      store.playlists = [PlaylistInfo(id: 'p', server: 's', name: 'Road trip', owner: 'eren', mine: true, sharing: 0, songs: [for (final s in songs) s.key])];
+      store.playlists = [PlaylistInfo(id: 'p', server: 's', name: 'Road trip', owner: 'eren', mine: true, sharing: 0, updated: 0, songs: [for (final s in songs) s.key])];
       store.kept = [?core.kept];
       await t.pumpWidget(MaterialApp(debugShowCheckedModeBanner: false, scaffoldMessengerKey: messenger, theme: sonoraTheme(), home: Scaffold(body: CollectionPage.playlist('p', key: UniqueKey()))));
       await t.pump(const Duration(seconds: 1));

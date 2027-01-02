@@ -728,6 +728,9 @@ class PlaylistInfo {
 
   /// 0 is private, 1 is visible to everyone on the server, and 2 lets them change it too.
   final int sharing;
+
+  /// Seconds since 1970.
+  final int updated;
   final List<String> songs;
 
   const PlaylistInfo({
@@ -737,6 +740,7 @@ class PlaylistInfo {
     required this.owner,
     required this.mine,
     required this.sharing,
+    required this.updated,
     required this.songs,
   });
 
@@ -748,6 +752,7 @@ class PlaylistInfo {
       owner.hashCode ^
       mine.hashCode ^
       sharing.hashCode ^
+      updated.hashCode ^
       songs.hashCode;
 
   @override
@@ -761,6 +766,7 @@ class PlaylistInfo {
           owner == other.owner &&
           mine == other.mine &&
           sharing == other.sharing &&
+          updated == other.updated &&
           songs == other.songs;
 }
 

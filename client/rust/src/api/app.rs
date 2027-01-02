@@ -414,6 +414,8 @@ pub struct PlaylistInfo {
     pub mine: bool,
     /// 0 is private, 1 is visible to everyone on the server, and 2 lets them change it too.
     pub sharing: u8,
+    /// Seconds since 1970.
+    pub updated: i32,
     pub songs: Vec<String>,
 }
 
@@ -422,7 +424,7 @@ pub fn playlists() -> Vec<PlaylistInfo> {
         .playlists()
         .into_iter()
         .map(|p| PlaylistInfo {
-            id: p.id, server: p.server, name: p.name, owner: p.owner, mine: p.mine, sharing: p.sharing,
+            id: p.id, server: p.server, name: p.name, owner: p.owner, mine: p.mine, sharing: p.sharing, updated: (p.updated / 1000) as i32,
             songs: p.songs.iter().map(|s| s.key.clone()).collect(),
         })
         .collect()

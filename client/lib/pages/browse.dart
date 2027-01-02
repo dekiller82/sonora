@@ -19,6 +19,7 @@ import 'artist.dart';
 import 'collection.dart';
 import 'podcasts.dart';
 import 'servers.dart';
+import 'smart.dart';
 import 'stats.dart';
 
 /// Filters for the combined library. They apply everywhere until switched off.
@@ -494,10 +495,11 @@ class _LibraryViewState extends State<LibraryView> {
               ? sortByTempo(store.songs, byKey: sort == LibrarySort.key, backward: backward)
               : sorted(store.songs, (s) => s.title, (s) => s.artist, (s) => s.added);
           final showTempo = byTempo || store.tempo.on;
-          // Name, creator, date and row. Playlists arrive with the last changed one first.
+          // Name, creator, date and row.
           final playlists = [
-            for (final (i, p) in store.playlists.indexed)
-              (p.name, p.owner, -i, () => _row(p.songs.map((k) => store.byKey[k]).nonNulls.where((s) => s.art.isNotEmpty).firstOrNull?.picture, p.name, 'Playlist • ${p.owner}', () => openPage(CollectionPage.playlist(p.id)), Icons.queue_music_rounded)),
+            for (final p in store.smart) (p.name, '', p.updated, () => _row(null, p.name, 'Smart playlist', () => openPage(CollectionPage.smart(p.id)), smartIcon)),
+            for (final p in store.playlists)
+              (p.name, p.owner, p.updated, () => _row(p.songs.map((k) => store.byKey[k]).nonNulls.where((s) => s.art.isNotEmpty).firstOrNull?.picture, p.name, 'Playlist • ${p.owner}', () => openPage(CollectionPage.playlist(p.id)), Icons.queue_music_rounded)),
           ];
           final albums = [
             for (final a in store.albums) (a.title, a.artist, a.added, () => _row(a.cover.picture, a.title, '${store.audiobooks ? 'Audiobook' : 'Album'} • ${a.artist}', () => openAlbum(a.key), Icons.album_rounded)),
@@ -548,13 +550,29 @@ class _LibraryViewState extends State<LibraryView> {
                   children: [
                     Expanded(child: Text('Your Library', style: TextStyle(fontSize: widget.compact ? 16 : 24, fontWeight: FontWeight.w700))),
                     if (widget.compact) IconButton(tooltip: 'Collapse Your Library', onPressed: layout.toggle, icon: const Icon(Icons.keyboard_double_arrow_left_rounded, size: 20)),
-                    IconButton(
+                    PopupMenuButton<VoidCallback>(
                       tooltip: 'New playlist',
-                      onPressed: () async {
-                        final n = await askName('New playlist');
-                        if (n != null) await attempt(() => core.createPlaylist(name: n, keys: const []));
-                      },
                       icon: const Icon(Icons.add_rounded),
+                      useRootNavigator: true,
+                      onSelected: (run) => run(),
+                      itemBuilder: (_) => [
+                        for (final (icon, name, about, run) in [
+                          (Icons.queue_music_rounded, 'Playlist', 'You choose the songs', () async {
+                            final n = await askName('New playlist');
+                            if (n != null) await attempt(() => core.createPlaylist(name: n, keys: const []));
+                          }),
+                          (smartIcon, 'Smart playlist', 'Fills itself by your rules', newSmart),
+                        ])
+                          PopupMenuItem(
+                            value: run,
+                            height: 56,
+                            child: Row(children: [
+                              Icon(icon, size: 20),
+                              const SizedBox(width: 12),
+                              Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [Text(name), Text(about, style: const TextStyle(fontSize: 12, color: C.dim))]),
+                            ]),
+                          ),
+                      ],
                     ),
                   ],
                 ),

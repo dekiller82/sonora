@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:sonora/pages/browse.dart';
 import 'package:sonora/src/rust/api/app.dart';
 import 'package:sonora/src/rust/api/downloads.dart' show KeptPlaylist;
+import 'package:sonora/src/rust/api/smart.dart' show SmartPlaylistInfo;
 import 'package:sonora/src/rust/frb_generated.dart';
 import 'package:sonora/state.dart';
 import 'package:sonora/theme.dart';
@@ -36,6 +37,8 @@ class _Core implements RustLibApi {
   List<KeptPlaylist> crateApiDownloadsKeptPlaylists() => [];
   @override
   Future<List<PlaylistInfo>> crateApiAppPlaylists() async => [];
+  @override
+  Future<List<SmartPlaylistInfo>> crateApiSmartSmartPlaylists() async => [];
   @override
   Future<Map<String, Progress>> crateApiAppProgress() async => {};
   @override

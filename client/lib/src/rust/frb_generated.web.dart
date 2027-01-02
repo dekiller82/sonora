@@ -10,6 +10,7 @@ import 'api/app.dart';
 import 'api/cache.dart';
 import 'api/downloads.dart';
 import 'api/podcasts.dart';
+import 'api/smart.dart';
 
 import 'dart:async';
 import 'dart:convert';
@@ -92,6 +93,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   LibraryFilter dco_decode_box_autoadd_library_filter(dynamic raw);
+
+  @protected
+  SmartAge dco_decode_box_autoadd_smart_age(dynamic raw);
+
+  @protected
+  SmartRules dco_decode_box_autoadd_smart_rules(dynamic raw);
 
   @protected
   SongView dco_decode_box_autoadd_song_view(dynamic raw);
@@ -211,6 +218,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<ShowView> dco_decode_list_show_view(dynamic raw);
 
   @protected
+  List<SmartPlaylistInfo> dco_decode_list_smart_playlist_info(dynamic raw);
+
+  @protected
   List<SongView> dco_decode_list_song_view(dynamic raw);
 
   @protected
@@ -230,6 +240,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   int? dco_decode_opt_box_autoadd_i_32(dynamic raw);
+
+  @protected
+  SmartAge? dco_decode_opt_box_autoadd_smart_age(dynamic raw);
+
+  @protected
+  SmartRules? dco_decode_opt_box_autoadd_smart_rules(dynamic raw);
 
   @protected
   SongView? dco_decode_opt_box_autoadd_song_view(dynamic raw);
@@ -290,6 +306,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   ShowView dco_decode_show_view(dynamic raw);
+
+  @protected
+  SmartAge dco_decode_smart_age(dynamic raw);
+
+  @protected
+  SmartPlaylistInfo dco_decode_smart_playlist_info(dynamic raw);
+
+  @protected
+  SmartRules dco_decode_smart_rules(dynamic raw);
+
+  @protected
+  SmartSort dco_decode_smart_sort(dynamic raw);
 
   @protected
   SongView dco_decode_song_view(dynamic raw);
@@ -399,6 +427,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   LibraryFilter sse_decode_box_autoadd_library_filter(
     SseDeserializer deserializer,
   );
+
+  @protected
+  SmartAge sse_decode_box_autoadd_smart_age(SseDeserializer deserializer);
+
+  @protected
+  SmartRules sse_decode_box_autoadd_smart_rules(SseDeserializer deserializer);
 
   @protected
   SongView sse_decode_box_autoadd_song_view(SseDeserializer deserializer);
@@ -530,6 +564,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<ShowView> sse_decode_list_show_view(SseDeserializer deserializer);
 
   @protected
+  List<SmartPlaylistInfo> sse_decode_list_smart_playlist_info(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   List<SongView> sse_decode_list_song_view(SseDeserializer deserializer);
 
   @protected
@@ -549,6 +588,14 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   int? sse_decode_opt_box_autoadd_i_32(SseDeserializer deserializer);
+
+  @protected
+  SmartAge? sse_decode_opt_box_autoadd_smart_age(SseDeserializer deserializer);
+
+  @protected
+  SmartRules? sse_decode_opt_box_autoadd_smart_rules(
+    SseDeserializer deserializer,
+  );
 
   @protected
   SongView? sse_decode_opt_box_autoadd_song_view(SseDeserializer deserializer);
@@ -619,6 +666,20 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   ShowView sse_decode_show_view(SseDeserializer deserializer);
+
+  @protected
+  SmartAge sse_decode_smart_age(SseDeserializer deserializer);
+
+  @protected
+  SmartPlaylistInfo sse_decode_smart_playlist_info(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  SmartRules sse_decode_smart_rules(SseDeserializer deserializer);
+
+  @protected
+  SmartSort sse_decode_smart_sort(SseDeserializer deserializer);
 
   @protected
   SongView sse_decode_song_view(SseDeserializer deserializer);
@@ -740,6 +801,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_box_autoadd_library_filter(
     LibraryFilter self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_smart_age(
+    SmartAge self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_smart_rules(
+    SmartRules self,
     SseSerializer serializer,
   );
 
@@ -921,6 +994,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_list_show_view(List<ShowView> self, SseSerializer serializer);
 
   @protected
+  void sse_encode_list_smart_playlist_info(
+    List<SmartPlaylistInfo> self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_list_song_view(List<SongView> self, SseSerializer serializer);
 
   @protected
@@ -943,6 +1022,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_opt_box_autoadd_i_32(int? self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_opt_box_autoadd_smart_age(
+    SmartAge? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_autoadd_smart_rules(
+    SmartRules? self,
+    SseSerializer serializer,
+  );
 
   @protected
   void sse_encode_opt_box_autoadd_song_view(
@@ -1021,6 +1112,21 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_show_view(ShowView self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_smart_age(SmartAge self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_smart_playlist_info(
+    SmartPlaylistInfo self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_smart_rules(SmartRules self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_smart_sort(SmartSort self, SseSerializer serializer);
 
   @protected
   void sse_encode_song_view(SongView self, SseSerializer serializer);

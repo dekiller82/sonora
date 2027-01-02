@@ -73,7 +73,7 @@ void main() {
     addTearDown(t.view.reset);
     final songs = [_song(1), _song(2), _song(3)];
     store.byKey = {for (final s in songs) s.key: s};
-    store.playlists = [PlaylistInfo(id: 'p', server: 's', name: 'Road trip', owner: 'eren', mine: true, sharing: 0, songs: [for (final s in songs) s.key])];
+    store.playlists = [PlaylistInfo(id: 'p', server: 's', name: 'Road trip', owner: 'eren', mine: true, sharing: 0, updated: 0, songs: [for (final s in songs) s.key])];
     File('${dir.path}/Road trip/k1.flac').createSync(recursive: true);
 
     Future<void> open() async {

@@ -71,6 +71,9 @@ struct Changes {
 pub struct UserData {
     pub likes: Vec<Like>,
     pub playlists: Vec<Playlist>,
+    /// Playlists that fill themselves. Older servers cannot keep them.
+    #[serde(default, rename = "smartPlaylists")]
+    pub smart_playlists: Option<Vec<SmartPlaylist>>,
     /// The server can keep songs from other servers in a playlist.
     #[serde(default, rename = "mixedPlaylists")]
     pub mixed_playlists: bool,
@@ -109,6 +112,15 @@ pub struct Playlist {
     /// The tracks, with songs that only other servers have in between: `key:` and the key of the song.
     #[serde(default)]
     pub items: Vec<String>,
+}
+
+/// Rules that the app fills with songs. They stay as they came, because a newer app may have made them.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct SmartPlaylist {
+    pub id: String,
+    pub name: String,
+    pub rules: Value,
+    pub updated: i64,
 }
 
 #[derive(Clone, Serialize, Deserialize)]

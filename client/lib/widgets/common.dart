@@ -283,7 +283,7 @@ typedef _Action = (IconData, String, VoidCallback);
 
 /// Menu for songs: at the pointer on desktop, from the bottom on phones. [folder] names the songs when they are not an album.
 void songMenu(BuildContext context, List<SongView> songs, {Offset? at, String? folder, List<(IconData, String, VoidCallback)> extra = const []}) {
-  if (songs.isEmpty) return;
+  if (songs.isEmpty && extra.isEmpty) return;
   final one = songs.length == 1 ? songs.first : null;
   final gone = !songs.any((s) => s.available);
   if (gone && extra.isEmpty) return say(store.whyNot(songs.first));
