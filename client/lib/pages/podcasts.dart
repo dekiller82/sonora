@@ -714,7 +714,7 @@ class _ShowPageState extends State<ShowPage> {
         if (_searching)
           Padding(
             padding: EdgeInsets.fromLTRB(phone ? 16 : 24, 8, phone ? 16 : 24, 0),
-            child: TextField(controller: _text, autofocus: true, onChanged: (_) => setState(() {}), decoration: const InputDecoration(hintText: 'Find an episode', isDense: true, prefixIcon: Icon(Icons.search_rounded))),
+            child: TextField(controller: _text, autofocus: true, textAlignVertical: TextAlignVertical.center, onChanged: (_) => setState(() {}), decoration: const InputDecoration(hintText: 'Find an episode', isDense: true, prefixIcon: Icon(Icons.search_rounded))),
           ),
         Padding(
           padding: EdgeInsets.symmetric(horizontal: phone ? 8 : 16),

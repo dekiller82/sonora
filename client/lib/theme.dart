@@ -84,7 +84,8 @@ ThemeData sonoraTheme() {
     inputDecorationTheme: InputDecorationThemeData(
       filled: true,
       fillColor: C.raisedHover,
-      border: OutlineInputBorder(borderRadius: BorderRadius.circular(8), borderSide: BorderSide.none),
+      // An outline would have the label on its edge, half outside of the box.
+      border: UnderlineInputBorder(borderRadius: BorderRadius.circular(8), borderSide: BorderSide.none),
     ),
     filledButtonTheme: FilledButtonThemeData(
       style: FilledButton.styleFrom(
