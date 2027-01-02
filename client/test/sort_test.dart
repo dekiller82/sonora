@@ -13,7 +13,7 @@ SongView _song(String album, String artist, int added) => SongView(
 void main() {
   setUp(() {
     store.albums = [for (final (t, a, n) in [('Beta', 'Zoe', 3), ('alpha', 'Yan', 1), ('Gamma', 'Xia', 2)]) Album(t, [_song(t, a, n)])];
-    store.playlists = [for (final n in ['Delta', 'Aardvark']) PlaylistInfo(id: n, server: 's', name: n, owner: 'Me', mine: true, sharing: 0, songs: const [])];
+    store.playlists = [for (final (n, at) in [('Delta', 2), ('Aardvark', 1)]) PlaylistInfo(id: n, server: 's', name: n, owner: 'Me', mine: true, sharing: 0, updated: at, songs: const [])];
   });
 
   for (final (name, size, compact) in [('phone', const Size(320, 640), false), ('desktop', const Size(1200, 900), true)]) {

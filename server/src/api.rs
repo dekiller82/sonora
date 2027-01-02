@@ -86,6 +86,7 @@ pub fn router(app: Arc<App>) -> Router {
         .merge(podcasts::routes())
         .merge(backup::routes())
         .merge(crate::unused::routes())
+        .merge(crate::smart::routes())
         .layer(CompressionLayer::new().compress_when(
             // Sound is compressed already, and apps need to know the size of what they download.
             DefaultPredicate::new().and(NotForContentType::const_new("audio/")).and(NotForContentType::const_new("video/")).and(NotForContentType::const_new(backup::MIME)),
@@ -593,7 +594,7 @@ async fn user_data(State(app): S, u: User) -> Res {
         playlists.push(json!({"id": id, "name": r.get::<_, String>(1)?, "sharing": r.get::<_, i64>(2)?, "updated": r.get::<_, i64>(3)?,
             "mine": r.get::<_, bool>(4)?, "owner": r.get::<_, String>(5)?, "tracks": tracks, "items": items}));
     }
-    Ok(Json(json!({"mixedPlaylists": true, "saveFiles": may_save(&c, u.id)?, "away": away, "spot": spot, "other": other, "likes": likes, "playlists": playlists, "progress": progress})))
+    Ok(Json(json!({"mixedPlaylists": true, "saveFiles": may_save(&c, u.id)?, "away": away, "spot": spot, "other": other, "likes": likes, "playlists": playlists, "smartPlaylists": crate::smart::of(&c, u.id)?, "progress": progress})))
 }
 
 #[derive(Deserialize)]
@@ -820,16 +821,17 @@ async fn stats(State(app): S, u: User, Query(q): Query<StatsQuery>) -> Res {
     })))
 }
 
-/// Plays per track, for the mixes that apps make.
+/// Plays per track, for the mixes and smart playlists that apps make. `last` is any play, and `played` the last one of
+/// at least 30 seconds.
 async fn heard(State(app): S, u: User) -> Res {
     let c = app.db.lock();
     let rows = c
         .prepare(
-            "SELECT track_id,COUNT(CASE WHEN ms>=30000 THEN 1 END),COUNT(CASE WHEN ms>=30000 AND at>=?2 THEN 1 END),MAX(at)
+            "SELECT track_id,COUNT(CASE WHEN ms>=30000 THEN 1 END),COUNT(CASE WHEN ms>=30000 AND at>=?2 THEN 1 END),MAX(at),MAX(CASE WHEN ms>=30000 THEN at END)
              FROM plays WHERE user_id=?1 GROUP BY track_id",
         )?
         .query_map(params![u.id, now_ms() - 30 * 86_400_000], |r| {
-            Ok(json!({"track": r.get::<_, String>(0)?, "plays": r.get::<_, i64>(1)?, "recent": r.get::<_, i64>(2)?, "last": r.get::<_, i64>(3)?}))
+            Ok(json!({"track": r.get::<_, String>(0)?, "plays": r.get::<_, i64>(1)?, "recent": r.get::<_, i64>(2)?, "last": r.get::<_, i64>(3)?, "played": r.get::<_, Option<i64>>(4)?}))
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     Ok(Json(json!(rows)))

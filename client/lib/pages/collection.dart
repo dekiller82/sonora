@@ -4,6 +4,7 @@ import '../src/rust/api/app.dart' as core;
 import '../src/rust/api/app.dart' show MixView, PlaylistInfo, SongView;
 import '../src/rust/api/downloads.dart' as keep;
 import '../src/rust/api/downloads.dart' show KeptPlaylist;
+import '../src/rust/api/smart.dart' show SmartPlaylistInfo, deleteSmart, saveSmart;
 import '../state.dart';
 import '../theme.dart';
 import '../widgets/artwork.dart';
@@ -11,17 +12,22 @@ import '../widgets/chapters.dart';
 import '../widgets/common.dart';
 import '../widgets/spoken.dart';
 import 'artist.dart';
+import 'smart.dart';
 
-/// Page of an album, a playlist or the liked songs.
+/// Page of an album, a playlist, the liked songs or a playlist that fills itself.
 class CollectionPage extends StatefulWidget {
-  const CollectionPage.album(String this.album, {super.key}) : playlist = null, liked = false, mix = null;
-  const CollectionPage.playlist(String this.playlist, {super.key}) : album = null, liked = false, mix = null;
-  const CollectionPage.liked({super.key}) : album = null, playlist = null, liked = true, mix = null;
-  const CollectionPage.mix(MixView this.mix, {super.key}) : album = null, playlist = null, liked = false;
+  const CollectionPage.album(String this.album, {super.key}) : playlist = null, liked = false, mix = null, smart = null;
+  const CollectionPage.playlist(String this.playlist, {super.key}) : album = null, liked = false, mix = null, smart = null;
+  const CollectionPage.liked({super.key}) : album = null, playlist = null, liked = true, mix = null, smart = null;
+  const CollectionPage.mix(MixView this.mix, {super.key}) : album = null, playlist = null, liked = false, smart = null;
+  const CollectionPage.smart(String this.smart, {super.key}) : album = null, playlist = null, liked = false, mix = null;
   final String? album;
   final String? playlist;
   final bool liked;
   final MixView? mix;
+
+  /// Id of a playlist that fills itself.
+  final String? smart;
   @override
   State<CollectionPage> createState() => _CollectionPageState();
 }
@@ -34,6 +40,7 @@ class _CollectionPageState extends State<CollectionPage> {
   void initState() {
     super.initState();
     _scroll.addListener(() => _stuck.value = _scroll.offset > (isPhone(context) ? 250 : 190));
+    if (widget.smart case final id?) attempt(() => store.fillSmart(id));
   }
 
   @override
@@ -48,6 +55,7 @@ class _CollectionPageState extends State<CollectionPage> {
 
   Widget _page(BuildContext context) {
     final PlaylistInfo? list = store.playlists.where((p) => p.id == widget.playlist).firstOrNull;
+    final SmartPlaylistInfo? smart = store.smart.where((p) => p.id == widget.smart).firstOrNull;
     final List<SongView> songs;
     final String title, kind;
     String by = '';
@@ -61,6 +69,10 @@ class _CollectionPageState extends State<CollectionPage> {
       songs = [for (final k in m.songs) ?store.byKey[k]];
       title = m.title;
       kind = m.about;
+    } else if (widget.smart case final id?) {
+      songs = [for (final k in store.smartSongs[id] ?? const <String>[]) ?store.byKey[k]];
+      title = smart?.name ?? 'Smart playlist';
+      kind = ['Smart playlist', if (smart?.rules case final r?) describe(r)].join(' • ');
     } else if (widget.liked) {
       songs = store.likedSongs;
       title = 'Liked Songs';
@@ -77,7 +89,7 @@ class _CollectionPageState extends State<CollectionPage> {
     final phone = isPhone(context), spoken = songs.firstOrNull?.spoken ?? false;
     final year = songs.fold(0, (m, s) => s.year > m ? s.year : m);
     final facts = [if (widget.album != null && year > 0) '$year', count(songs.length, spoken ? 'part' : 'song'), longTime(songs.fold(0, (t, s) => t + s.durationMs))].join(' • ');
-    final icon = widget.liked ? Icons.favorite_rounded : (widget.album != null ? Icons.album_rounded : Icons.queue_music_rounded);
+    final icon = widget.smart != null ? smartIcon : widget.liked ? Icons.favorite_rounded : (widget.album != null ? Icons.album_rounded : Icons.queue_music_rounded);
     final discs = {for (final s in songs) s.discNo < 1 ? 1 : s.discNo}.length;
 
     final art = DecoratedBox(
@@ -150,7 +162,7 @@ class _CollectionPageState extends State<CollectionPage> {
         final here = p?.song != null && store.playingFrom == title && songs.any((s) => s.key == p!.song!.key);
         return PlayButton(
           playing: here && p!.playing,
-          onTap: can.isEmpty ? null : () => here ? core.setPlaying(on_: !p!.playing) : store.playSongs(songs, from: title),
+          onTap: can.isEmpty ? null : () => here ? core.setPlaying(on_: !p!.playing) : store.playSongs(songs, from: title, smart: widget.smart),
         );
       },
     );
@@ -160,7 +172,7 @@ class _CollectionPageState extends State<CollectionPage> {
     // Playlists and the liked songs can stay downloaded.
     final (server, id) = widget.liked ? ('', 'liked') : (list?.server ?? '', list?.id ?? '');
     final keeps = store.keeps(server, id);
-    final shuffle = spoken ? const SizedBox.shrink() : IconButton(iconSize: 28, tooltip: 'Shuffle play', onPressed: can.isEmpty ? null : () => store.playSongs(can, shuffle: true, from: title), icon: const Icon(Icons.shuffle_rounded));
+    final shuffle = spoken ? const SizedBox.shrink() : IconButton(iconSize: 28, tooltip: 'Shuffle play', onPressed: can.isEmpty ? null : () => store.playSongs(can, shuffle: true, from: title, smart: widget.smart), icon: const Icon(Icons.shuffle_rounded));
     final actions = Padding(
       padding: EdgeInsets.symmetric(horizontal: phone ? 8 : 24, vertical: phone ? 8 : 20),
       child: Row(
@@ -184,6 +196,7 @@ class _CollectionPageState extends State<CollectionPage> {
                 ? const SizedBox.square(dimension: 24, child: CircularProgressIndicator(strokeWidth: 2))
                 : Icon(downloaded || keeps != null ? Icons.arrow_circle_down_rounded : Icons.arrow_circle_down_outlined, color: downloaded || keeps != null ? C.accent : C.dim),
           ),
+          if (smart?.rules != null) IconButton(iconSize: 28, tooltip: 'Edit rules', onPressed: () => editSmart(smart!), icon: const Icon(Icons.tune_rounded)),
           Builder(
             builder: (c) => IconButton(
               iconSize: 28,
@@ -194,6 +207,18 @@ class _CollectionPageState extends State<CollectionPage> {
                 folder: widget.album == null ? title : null,
                 extra: [
                   if (widget.mix != null) (Icons.playlist_add_rounded, 'Save as a playlist', () => attempt(() => core.createPlaylist(name: title, keys: all), done: 'Playlist saved')),
+                  if (smart != null) ...[
+                    if (songs.isNotEmpty)
+                      (Icons.playlist_add_rounded, 'Save as a normal playlist', () async {
+                        final n = await askName('Save as a normal playlist', value: title);
+                        if (n != null) await attempt(() => core.createPlaylist(name: n, keys: all), done: 'Playlist saved');
+                      }),
+                    (Icons.edit_outlined, 'Rename smart playlist', () async {
+                      final n = await askName('Rename smart playlist', value: smart.name);
+                      if (n != null) await attempt(() => saveSmart(server: smart.server, id: smart.id, name: n));
+                    }),
+                    (Icons.delete_forever_outlined, 'Delete smart playlist', () => _delete(smart.name, () => deleteSmart(server: smart.server, id: smart.id))),
+                  ],
                   if (id.isNotEmpty && keeps == null) (Icons.sync_rounded, 'Keep downloaded', () => _keep(KeptPlaylist(server: server, id: id))),
                   if (keeps != null) (Icons.sync_disabled_rounded, 'Stop keeping downloaded', () => _stopKeeping(keeps, title)),
                   if (list != null && list.mine) ...[
@@ -207,7 +232,7 @@ class _CollectionPageState extends State<CollectionPage> {
                       final n = await askName('Rename playlist', value: list.name);
                       if (n != null) await attempt(() => core.savePlaylist(server: list.server, id: list.id, name: n));
                     }),
-                    (Icons.delete_forever_outlined, 'Delete playlist', () => _delete(list)),
+                    (Icons.delete_forever_outlined, 'Delete playlist', () => _delete(list.name, () => core.deletePlaylist(server: list.server, id: list.id))),
                   ],
                 ],
               ),
@@ -239,7 +264,11 @@ class _CollectionPageState extends State<CollectionPage> {
                   SliverToBoxAdapter(
                     child: Padding(
                       padding: const EdgeInsets.all(32),
-                      child: Text(widget.liked ? 'Songs you like will appear here.' : 'There are no songs here yet.', textAlign: TextAlign.center, style: const TextStyle(color: C.dim)),
+                      child: Text(switch (smart) {
+                        null => widget.liked ? 'Songs you like will appear here.' : 'There are no songs here yet.',
+                        SmartPlaylistInfo(rules: null) => 'A newer version of Sonora made this playlist. Update the app to open it.',
+                        _ => store.smartSongs.containsKey(smart.id) ? 'No songs match these rules now.' : 'Finding songs…',
+                      }, textAlign: TextAlign.center, style: const TextStyle(color: C.dim)),
                     ),
                   ),
                 SliverPadding(
@@ -255,7 +284,7 @@ class _CollectionPageState extends State<CollectionPage> {
                         showCover: widget.album == null,
                         showAlbum: widget.album == null,
                         showTempo: widget.mix?.id.startsWith('tempo') ?? false,
-                        onPlay: () => s.spoken ? core.play(keys: all.toList(), index: i) : store.playSongs(songs, index: i, from: title),
+                        onPlay: () => s.spoken ? core.play(keys: all.toList(), index: i) : store.playSongs(songs, index: i, from: title, smart: widget.smart),
                         menu: [
                           if (list != null && (list.mine || list.sharing == 2))
                             (Icons.remove_circle_outline, 'Remove from this playlist', () {
@@ -313,12 +342,12 @@ class _CollectionPageState extends State<CollectionPage> {
     if (yes == true) await attempt(() => keep.stopKeeping(server: k.server, id: k.id));
   }
 
-  Future<void> _delete(PlaylistInfo p) async {
+  Future<void> _delete(String name, Future<void> Function() run) async {
     final yes = await showDialog<bool>(
       context: context,
       useRootNavigator: true,
       builder: (c) => AlertDialog(
-        title: Text('Delete ${p.name}?'),
+        title: Text('Delete $name?'),
         content: const Text('The songs stay in your library.'),
         actions: [
           TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('Cancel')),
@@ -327,7 +356,7 @@ class _CollectionPageState extends State<CollectionPage> {
       ),
     );
     if (yes != true) return;
-    if (await attempt(() => core.deletePlaylist(server: p.server, id: p.id), done: 'Playlist deleted')) pages.currentState?.maybePop();
+    if (await attempt(run, done: 'Playlist deleted')) pages.currentState?.maybePop();
   }
 }
 

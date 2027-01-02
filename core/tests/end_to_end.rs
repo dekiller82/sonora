@@ -680,3 +680,80 @@ async fn guessing_passwords_does_not_keep_others_out() {
     }
     assert!(change("correct horse").await.unwrap_err().to_string().contains("Too many"));
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn playlists_fill_themselves_from_every_server() {
+    use sonora_core::smart::{Age, Rules, Sort};
+    let mut one = host("smart-one", &[("a.flac", "Band/Album/01 First.flac"), ("b.flac", "Band/Album/02 Second.flac")]).await;
+    let two = host("smart-two", &[("b.opus", "Other/Record/01 Third.opus")]).await;
+    let (app, dir) = app("desktop");
+    for h in [&one, &two] {
+        sign_in(&app, &h.base, "eren", "correct horse").await.unwrap();
+        add_library(&app, h).await;
+    }
+    until("both libraries", async || app.songs(&Filter::default()).len() == 3).await;
+    let songs = app.songs(&Filter::default());
+    let key = |title: &str| songs.iter().find(|s| s.track().title == title).unwrap().key.clone();
+    let (first, second, third) = (key("First"), key("Second"), key("Third"));
+    let home = app.servers()[0].config.id.clone();
+    assert_eq!(app.smart_servers(), app.servers().iter().map(|s| s.config.id.clone()).collect::<Vec<_>>());
+
+    // Liked, and not played in the last week. The list comes from both servers.
+    let rules = Rules { liked: Some(true), played: Some(Age { days: 7, longer: true }), sort: Sort::Title, ..Default::default() };
+    assert!(app.save_smart(&home, None, Some("  "), Some(&rules)).await.is_err());
+    app.save_smart(&home, None, Some("Forgotten"), Some(&rules)).await.unwrap();
+    for k in [&first, &third] {
+        app.set_liked(k, true).await.unwrap();
+    }
+    assert_eq!(app.fill(&rules, true).await, [first.clone(), third.clone()]);
+    // A skipped song was not played.
+    let hear = |key: &str, ms: i64| {
+        let c = app.song(key).unwrap().sources[0].clone();
+        let play = sonora_core::server::Play { id: sonora_core::random_id(), track: c.track.id, at: sonora_core::now_ms(), ms, device: "desktop".into() };
+        app.server(&c.server).unwrap().add_play(play);
+    };
+    hear(&first, 29_000);
+    assert_eq!(app.fill(&rules, true).await, [first.clone(), third.clone()]);
+    hear(&third, 30_000);
+    assert_eq!(app.fill(&rules, true).await, std::slice::from_ref(&first));
+    assert_eq!(app.fill(&Rules { plays_from: Some(1), ..Default::default() }, false).await, std::slice::from_ref(&third));
+
+    // The person's other device has it too, and nobody else does.
+    let body = json!({"name": "sam", "password": "correct horse", "allLibraries": true});
+    app.server(&home).unwrap().request("POST".parse().unwrap(), "/admin/users", Some(body)).await.unwrap();
+    let ((phone, d2), (other, d3)) = (self::app("phone"), self::app("other"));
+    sign_in(&phone, &one.base, "eren", "correct horse").await.unwrap();
+    sign_in(&other, &one.base, "sam", "correct horse").await.unwrap();
+    until("the playlist", async || phone.smart_playlists().len() == 1).await;
+    let p = phone.smart_playlists().remove(0);
+    assert_eq!((p.name.as_str(), p.rules.as_ref()), ("Forgotten", Some(&rules)));
+    assert!(other.smart_playlists().is_empty() && phone.playlists().is_empty());
+    assert!(other.save_smart(&home, Some(&p.id), Some("Mine now"), None).await.is_err());
+    assert!(other.delete_smart(&home, &p.id).await.is_err());
+
+    // Rules from a newer app stay as they are, also when this one changes the name.
+    let path = format!("/smart-playlists/{}", p.id);
+    phone.servers()[0].request("PUT".parse().unwrap(), &path, Some(json!({"rules": {"bpm": 120}}))).await.unwrap();
+    app.save_smart(&home, Some(&p.id), Some("Fast"), None).await.unwrap();
+    assert_eq!(app.server(&home).unwrap().user.read().unwrap().smart_playlists.as_ref().unwrap()[0].rules, json!({"bpm": 120}));
+    until("the new name", async || phone.smart_playlists().iter().any(|p| p.name == "Fast" && p.rules.is_none())).await;
+
+    // Without its server the list is made from what is left, and plays from now count at once.
+    one.proc.kill().unwrap();
+    one.proc.wait().unwrap();
+    until("the songs to be hidden", async || app.is_away(&home)).await;
+    hear(&second, 30_000);
+    let heard = Rules { plays_from: Some(1), ..Default::default() };
+    assert_eq!(app.fill(&heard, true).await, std::slice::from_ref(&third));
+    assert_eq!(app.smart_playlists().len(), 1);
+    one.proc = spawn(&one.dir, one.port);
+    app.reconnect();
+    until("the server", async || !app.is_away(&home)).await;
+    assert_eq!(app.fill(&Rules { sort: Sort::Title, ..heard }, true).await, [second, third]);
+    app.delete_smart(&home, &p.id).await.unwrap();
+    until("the end of it", async || phone.smart_playlists().is_empty()).await;
+    drop((app, phone, other));
+    for d in [dir, d2, d3] {
+        let _ = std::fs::remove_dir_all(d);
+    }
+}

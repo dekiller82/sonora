@@ -51,6 +51,10 @@ CREATE TABLE IF NOT EXISTS playlist_elsewhere(
   key TEXT NOT NULL,
   PRIMARY KEY(playlist_id,pos)
 ) WITHOUT ROWID;
+-- Playlists that apps fill by themselves. Only the rules are kept here, as JSON.
+CREATE TABLE IF NOT EXISTS smart_playlists(
+  id TEXT PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  name TEXT NOT NULL, rules TEXT NOT NULL, updated INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS plays(
   id TEXT NOT NULL, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   track_id TEXT NOT NULL REFERENCES tracks(id) ON DELETE CASCADE,
